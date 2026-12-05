@@ -2,29 +2,18 @@ import crypto from 'node:crypto';
 import {
   coarsenTimestampToBucket,
   computeSha256Hex,
-  decryptBiometricReference,
-  encryptBiometricReference,
+  generateNumericOtp,
   generateOpaqueSessionToken,
-  generatePublicCredentialId,
   generateReceiptCode,
-  generateVotingAccessCode,
-  hashDeviceToken,
   hashOpaqueToken,
   hashPasswordWithSalt,
-  hashSecretWithSalt,
-  isVotingCodePepperConfigured,
-  MissingPepperConfigError,
-  normalizeVotingCode,
-  scrubCredentialFromText,
+  maskEmail,
+  maskPhone,
+  scrubSensitiveText,
   verifyPasswordWithSalt,
-  verifySecretWithSalt,
 } from './crypto.ts';
+import { evaluateOfficialRegisterMatch } from './approvalHelpers.ts';
 import { canTransitionStatus, hasPermission, ROLE_PERMISSIONS } from './rbac.ts';
-import {
-  BIOMETRIC_PROVIDER_EVALUATION_MATRIX,
-  getBiometricProvider,
-  type BiometricProvider,
-} from './providers/biometric.ts';
 import {
   isResendConfigured,
   isTermiiConfigured,
@@ -36,15 +25,14 @@ import { isSafePhotoReference, sanitizePlainText, sanitizeStringArray, validateP
 import type {
   AccreditationStatus,
   AdminRoleType,
+  AdminStudentVerificationDashboardPayload,
   AdminUserAccount,
-  AdminVerificationDashboardPayload,
   Announcement,
   AuditLogEntry,
   AuthSessionUser,
   BallotChoiceType,
   BallotPositionItem,
   BallotSelectionInput,
-  BiometricPrivacyNoticeSummary,
   CandidateApplication,
   CandidateApplicationRevision,
   CandidateApplicationStatus,
@@ -53,153 +41,117 @@ import type {
   CandidateLockPreview,
   CandidateReviewAction,
   CandidateReviewRecord,
-  CredentialAuditEventView,
   Department,
   Election,
+  ElectionAccessCheckResult,
+  ElectionEligibilityStatus,
   ElectionStatus,
-  FacialVerificationOutcome,
-  FacialVerificationResultView,
   Faculty,
   IntegrationStatus,
   ManifestoSections,
-  ManualVerificationReviewView,
   NotificationItem,
-  Phase5SecurityEventView,
+  ParticipationStatus,
   PhotoPosition,
   Position,
   PositionResultSummary,
   PublicCandidateProfile,
+  RegisterMatchDiscrepancy,
+  RegisterMatchStatus,
   ResultPublicationReport,
-  StudentPhase5VerificationState,
+  StudentAccountStatus,
+  StudentApprovalActionType,
+  StudentApprovalHistoryEntry,
+  StudentApprovalPortalState,
+  StudentBatchApprovalPreview,
+  StudentBatchApprovalRecord,
+  StudentCorrectionRequest,
   StudentRecord,
-  VotingAuthSessionView,
-  VotingCredentialMetaView,
-  VotingCredentialStatus,
+  StudentVerificationRowView,
   VotingReceipt,
 } from '../shared/types.ts';
+import { STUDENT_ACCOUNT_STATUS_LABELS } from '../shared/types.ts';
 
-// Internal private domain entities (NEVER linked to AnonymousBallot)
 interface AccreditationRecord {
   id: string;
   electionId: string;
   studentId: string;
   status: AccreditationStatus;
-  ndpaConsentAccepted: boolean;
-  ndpaConsentAt: string | null;
-  verificationMethod: 'biometric' | 'manual_recovery';
-  manualRecoveryReason: string | null;
+  verificationMethod: 'admin_approval';
   accreditedAt: string | null;
   updatedAt: string;
 }
 
-interface BiometricReferenceRecord {
+interface StudentAccountInternal {
   id: string;
-  accreditationId: string;
   studentId: string;
-  providerName: string;
-  providerReferenceToken: string;
-  livenessPassed: boolean;
-  confidence: number;
-  enrolledAt: string;
-  retentionExpiresAt: string;
-  deletedAt: string | null;
-}
-
-interface DeviceCredentialRecord {
-  id: string;
-  electionId: string;
-  studentId: string;
-  deviceTokenHash: string;
-  deviceLabel: string;
-  isActive: boolean;
-  revokedReason: string | null;
+  email: string;
+  phone: string | null;
+  emailVerified: boolean;
+  phoneVerified: boolean;
+  passwordHash: string | null;
+  passwordSalt: string | null;
+  accountStatus: StudentAccountStatus;
+  registerMatchStatus: RegisterMatchStatus;
+  matchLabel: string;
+  submittedSnapshot: {
+    fullName?: string;
+    departmentId?: string;
+    academicLevel?: number;
+    email?: string;
+    phone?: string | null;
+  };
+  discrepancies: RegisterMatchDiscrepancy[];
+  assignedReviewerId: string | null;
+  assignedReviewerName: string | null;
+  latestDecisionReason: string | null;
+  approvedById: string | null;
+  approvedByName: string | null;
+  approvedAt: string | null;
+  recommendation: {
+    decision: 'approve' | 'reject';
+    byId: string;
+    byName: string;
+    reason: string;
+    at: string;
+  } | null;
   registeredAt: string;
+  updatedAt: string;
 }
 
-interface VotingCredentialRecord {
-  id: string;
-  publicCredentialId?: string;
+interface ElectionVoterEligibilityInternal {
   electionId: string;
   studentId: string;
-  codeHash: string;
-  codeSalt: string;
-  status?: VotingCredentialStatus;
-  isActive: boolean;
-  failedAttempts: number;
-  lockedUntil: number | null;
-  issuedAt: string;
-  expiresAt?: string | null;
-  lastValidatedAt?: string | null;
-  suspendedAt?: string | null;
-  suspendedReason?: string | null;
-  revokedAt: string | null;
-  revokeReason: string | null;
-  replacesCredentialId?: string | null;
-  replacedByCredentialId?: string | null;
-  redeemedAt?: string | null;
-  verificationSessionId?: string | null;
-  issuanceIdempotencyKey?: string | null;
+  eligibilityStatus: ElectionEligibilityStatus;
+  participationStatus: ParticipationStatus;
+  exclusionReason: string | null;
+  evaluatedByName: string | null;
+  evaluatedAt: string;
+  votedAt: string | null;
 }
 
-interface FacialSessionInternal {
+interface StudentOtpChallengeInternal {
   id: string;
-  sessionReference: string;
-  electionId: string;
-  studentId: string;
-  purpose: 'enrollment' | 'credential_recovery' | 'voting_auth';
-  providerName: string;
-  providerSessionId: string | null;
-  status: FacialVerificationOutcome | 'created';
-  privacyNoticeAcknowledged: boolean;
-  clientIpHash: string | null;
+  studentAccountId: string;
+  email: string;
+  channel: 'email' | 'sms';
+  purpose: 'verify_contact' | 'login' | 'password_recovery';
+  otpHash: string;
+  otpSalt: string;
+  attempts: number;
+  maxAttempts: number;
+  expiresAtMs: number;
+  consumedAt: string | null;
   createdAt: string;
-  expiresAt: string;
-  completedAt: string | null;
-  consumedForRecovery?: boolean;
 }
 
-interface FacialResultInternal extends FacialVerificationResultView {
-  electionId: string;
-  studentId: string;
-  confidence: number;
-}
-
-interface ManualReviewInternal extends ManualVerificationReviewView {
-  studentId: string;
-  departmentId: string;
-}
-
-interface VoteDayChallengeInternal {
+interface AnonymousBallotAuthInternal {
   id: string;
   electionId: string;
   studentId: string;
-  credentialId: string;
-  publicCredentialId: string;
-  createdAt: string;
-  expiresAt: number;
-  used: boolean;
-  requiresBiometric: boolean;
-  manualOverrideActive: boolean;
-}
-
-interface VoteAuthSessionInternal {
-  id: string;
   tokenHash: string;
-  electionId: string;
-  studentId: string;
-  credentialId: string;
-  publicCredentialId: string;
-  verificationSessionId: string | null;
-  nonce: string;
-  authMethod: 'credential_and_biometric' | 'credential_and_manual_override';
-  clientIpHash: string | null;
-  userAgentHash: string | null;
-  issuedAt: string;
-  expiresAt: number;
-  expiresAtIso: string;
-  invalidatedAt: string | null;
-  invalidationReason: string | null;
-  replayDetected: boolean;
+  expiresAtMs: number;
+  consumedAt: string | null;
+  createdAt: string;
 }
 
 interface VotingEntitlementRecord {
@@ -207,9 +159,6 @@ interface VotingEntitlementRecord {
   electionId: string;
   studentId: string;
   canVote: boolean;
-  biometricVerifiedForVoting: boolean;
-  biometricRetryCount: number;
-  manualBiometricOverride: boolean;
   votingAuthUnlockedAt: string | null;
   consumedAt: string | null;
 }
@@ -338,15 +287,22 @@ export class ElectionEngine {
   private announcements: Announcement[] = [];
   private adminUsers: AdminUserAccount[] = [];
   private accreditations: AccreditationRecord[] = [];
-  private biometricRefs: BiometricReferenceRecord[] = [];
-  private deviceCreds: DeviceCredentialRecord[] = [];
-  private votingCreds: VotingCredentialRecord[] = [];
   private entitlements: VotingEntitlementRecord[] = [];
   private participations: VoterParticipationRecord[] = [];
 
-  // Detached anonymous ballot storage
+  // Detached anonymous ballot storage (ZERO voter identity!)
   private anonymousBallots: AnonymousBallotRecord[] = [];
   private ballotSelections: BallotSelectionRecord[] = [];
+
+  // Administrator-Controlled Student Approval, OTP & Anonymous Authorization state
+  private studentAccounts: StudentAccountInternal[] = [];
+  private approvalHistory: StudentApprovalHistoryEntry[] = [];
+  private approvalBatches: StudentBatchApprovalRecord[] = [];
+  private correctionRequests: StudentCorrectionRequest[] = [];
+  private electionEligibilities: ElectionVoterEligibilityInternal[] = [];
+  private otpChallenges: StudentOtpChallengeInternal[] = [];
+  private anonymousBallotAuths: AnonymousBallotAuthInternal[] = [];
+  private loginFailedBuckets = new Map<string, { attempts: number; lockedUntilMs: number | null }>();
 
   // Reconciled reports & publications
   private publications = new Map<string, ResultPublicationReport>();
@@ -355,32 +311,15 @@ export class ElectionEngine {
   private notifications: NotificationItem[] = [];
   private securityAlerts: SecurityAlert[] = [];
 
-  // In-flight ballot & credential issuance mutexes to serialize simultaneous concurrent hits
+  // In-flight ballot mutex to serialize simultaneous concurrent hits
   private activeBallotLocks = new Set<string>();
-  private activeCredentialLocks = new Set<string>();
-
-  // Phase 5 — Facial Verification, Credential Audit, Recovery & Voting-Day Auth Sessions
-  private facialSessions: FacialSessionInternal[] = [];
-  private facialResults: FacialResultInternal[] = [];
-  private manualReviews: ManualReviewInternal[] = [];
-  private credentialEvents: CredentialAuditEventView[] = [];
-  private securityEvents: Phase5SecurityEventView[] = [];
-  private voteDayChallenges: VoteDayChallengeInternal[] = [];
-  private voteAuthSessions: VoteAuthSessionInternal[] = [];
-  private verificationRetryState = new Map<
-    string,
-    { failedAttempts: number; cooldownUntil: number | null; manualReviewApproved: boolean; recoveryAuthorized: boolean }
-  >();
-  private credentialIdempotencyKeys = new Map<string, { publicCredentialId: string; issuedAt: string }>();
 
   // First-run admin passcode claim hash (used only when ADMIN_BOOTSTRAP_PASSCODE env var is unset)
   private claimedAdminPasscode: { hash: string; salt: string } | null = null;
 
-  private readonly biometricProvider: BiometricProvider;
   private nowProvider: () => Date;
 
-  constructor(options?: { biometricProvider?: BiometricProvider; nowProvider?: () => Date }) {
-    this.biometricProvider = options?.biometricProvider ?? getBiometricProvider();
+  constructor(options?: { nowProvider?: () => Date }) {
     this.nowProvider = options?.nowProvider ?? (() => new Date());
     this.seedInitialData();
   }
@@ -411,37 +350,9 @@ export class ElectionEngine {
       action: input.action,
       targetType: input.targetType,
       targetId: input.targetId ?? null,
-      details: scrubCredentialFromText(input.details),
+      details: scrubSensitiveText(input.details),
       createdAt: this.now().toISOString(),
     });
-  }
-
-  private recordSecurityEvent(input: {
-    electionId?: string | null;
-    severity: Phase5SecurityEventView['severity'];
-    category: string;
-    actorLabel?: string | null;
-    actorRole?: string | null;
-    summary: string;
-  }): void {
-    const cleanSummary = scrubCredentialFromText(input.summary);
-    this.securityEvents.unshift({
-      id: `sec_${crypto.randomUUID().slice(0, 8)}`,
-      electionId: input.electionId ?? null,
-      severity: input.severity,
-      category: input.category,
-      actorLabel: input.actorLabel ?? null,
-      actorRole: input.actorRole ?? null,
-      summary: cleanSummary,
-      createdAt: this.now().toISOString(),
-    });
-    if (input.severity === 'high' || input.severity === 'critical' || input.severity === 'warning') {
-      this.recordAlert(
-        input.severity === 'warning' ? 'warning' : 'high',
-        input.category,
-        cleanSummary
-      );
-    }
   }
 
   private recordAlert(severity: SecurityAlert['severity'], category: string, message: string): void {
@@ -1159,77 +1070,187 @@ export class ElectionEngine {
       createdAt: pendingSubmittedAt,
     });
 
-    // Pre-accredit 8 sample students for realistic dashboard metrics
+    // Tag all seeded official register records with academicSession & active studentStatus
+    for (const s of this.students) {
+      s.academicSession = '2025/2026';
+      s.studentStatus = 'active';
+    }
+
+    // Seed 8 pre-approved student accounts (admin-approved — NO biometric refs, NO voting codes)
     for (let i = 0; i < 8; i++) {
       const stu = this.students[i];
-      const accId = `acc_seed_${i + 1}`;
+      const approvedIso = new Date(nowMs - 2 * day).toISOString();
+      const accountId = `sacc_seed_${i + 1}`;
+      this.studentAccounts.push({
+        id: accountId,
+        studentId: stu.id,
+        email: (stu.verifiedEmail ?? `student${i + 1}@nuesa.edu.ng`).toLowerCase(),
+        phone: stu.verifiedPhone,
+        emailVerified: true,
+        phoneVerified: Boolean(stu.verifiedPhone),
+        passwordHash: null,
+        passwordSalt: null,
+        accountStatus: 'approved',
+        registerMatchStatus: 'exact_match',
+        matchLabel: 'Eligible for Administrative Approval',
+        submittedSnapshot: {
+          fullName: stu.fullName,
+          departmentId: stu.departmentId,
+          academicLevel: stu.academicLevel,
+          email: stu.verifiedEmail ?? undefined,
+          phone: stu.verifiedPhone,
+        },
+        discrepancies: [],
+        assignedReviewerId: 'adm_reg',
+        assignedReviewerName: 'Engr. Musa Ibrahim',
+        latestDecisionReason: 'Verified against official 2025/2026 HOD student register.',
+        approvedById: 'adm_reg',
+        approvedByName: 'Engr. Musa Ibrahim',
+        approvedAt: approvedIso,
+        recommendation: null,
+        registeredAt: new Date(nowMs - 3 * day).toISOString(),
+        updatedAt: approvedIso,
+      });
+      this.approvalHistory.push(
+        Object.freeze({
+          id: `ah_seed_${i + 1}`,
+          studentAccountId: accountId,
+          studentId: stu.id,
+          studentMatric: stu.matricNumber,
+          studentName: stu.fullName,
+          departmentCode: stu.departmentCode,
+          officerId: 'adm_reg',
+          officerName: 'Engr. Musa Ibrahim',
+          officerRole: 'registration_officer',
+          action: 'approved',
+          previousStatus: 'pending_admin_approval',
+          newStatus: 'approved',
+          reason: 'Verified against official 2025/2026 HOD student register.',
+          batchId: null,
+          createdAt: approvedIso,
+        })
+      );
       this.accreditations.push({
-        id: accId,
+        id: `acc_seed_${i + 1}`,
         electionId: activeElectionId,
         studentId: stu.id,
         status: 'accredited',
-        ndpaConsentAccepted: true,
-        ndpaConsentAt: new Date(nowMs - 2 * day).toISOString(),
-        verificationMethod: 'biometric',
-        manualRecoveryReason: null,
-        accreditedAt: new Date(nowMs - 2 * day).toISOString(),
-        updatedAt: new Date(nowMs - 2 * day).toISOString(),
+        verificationMethod: 'admin_approval',
+        accreditedAt: approvedIso,
+        updatedAt: approvedIso,
       });
-      this.biometricRefs.push({
-        id: `bio_seed_${i + 1}`,
-        accreditationId: accId,
+      this.electionEligibilities.push({
+        electionId: activeElectionId,
         studentId: stu.id,
-        providerName: 'sandbox_interface',
-        providerReferenceToken: encryptBiometricReference(`bio_sbx_seeded_${i + 1}`),
-        livenessPassed: true,
-        confidence: 0.986,
-        enrolledAt: new Date(nowMs - 2 * day).toISOString(),
-        retentionExpiresAt: new Date(nowMs + 40 * day).toISOString(),
-        deletedAt: null,
+        eligibilityStatus: 'eligible',
+        participationStatus: 'not_yet_voted',
+        exclusionReason: null,
+        evaluatedByName: 'Engr. Musa Ibrahim',
+        evaluatedAt: approvedIso,
+        votedAt: null,
       });
-      if (isVotingCodePepperConfigured()) {
-        const code = generateVotingAccessCode();
-        const { hash, salt } = hashSecretWithSalt(normalizeVotingCode(code));
-        const pubCredId = `CRD-2026-SEED0${i + 1}`;
-        this.votingCreds.push({
-          id: `vc_seed_${i + 1}`,
-          publicCredentialId: pubCredId,
-          electionId: activeElectionId,
-          studentId: stu.id,
-          codeHash: hash,
-          codeSalt: salt,
-          status: 'active',
-          isActive: true,
-          failedAttempts: 0,
-          lockedUntil: null,
-          issuedAt: new Date(nowMs - 2 * day).toISOString(),
-          expiresAt: null,
-          lastValidatedAt: null,
-          revokedAt: null,
-          revokeReason: null,
-        });
-        this.credentialEvents.push({
-          id: `cev_seed_${i + 1}`,
-          eventType: 'issued',
-          publicCredentialId: pubCredId,
-          studentMatric: stu.matricNumber,
-          departmentCode: stu.departmentCode,
-          actorLabel: stu.fullName,
-          actorRole: 'student',
-          details: 'Initial seeded voting credential issued (stored as salted scrypt hash only).',
-          createdAt: new Date(nowMs - 2 * day).toISOString(),
-        });
-      }
       this.entitlements.push({
         id: `ent_seed_${i + 1}`,
         electionId: activeElectionId,
         studentId: stu.id,
         canVote: true,
-        biometricVerifiedForVoting: false,
-        biometricRetryCount: 0,
-        manualBiometricOverride: false,
         votingAuthUnlockedAt: null,
         consumedAt: null,
+      });
+    }
+
+    // Seed 2 pending accounts so the Admin Approval Dashboard shows live Exact-Match & Exception queues
+    const pendingExactStu = this.students[12]; // stu_013 (CVE 200L)
+    if (pendingExactStu) {
+      const regIso = new Date(nowMs - 6 * 3600 * 1000).toISOString();
+      this.studentAccounts.push({
+        id: 'sacc_seed_pending_exact',
+        studentId: pendingExactStu.id,
+        email: (pendingExactStu.verifiedEmail ?? 'ifeoma.obi@nuesa.edu.ng').toLowerCase(),
+        phone: pendingExactStu.verifiedPhone,
+        emailVerified: true,
+        phoneVerified: false,
+        passwordHash: null,
+        passwordSalt: null,
+        accountStatus: 'pending_admin_approval',
+        registerMatchStatus: 'exact_match',
+        matchLabel: 'Eligible for Administrative Approval',
+        submittedSnapshot: {
+          fullName: pendingExactStu.fullName,
+          departmentId: pendingExactStu.departmentId,
+          academicLevel: pendingExactStu.academicLevel,
+          email: pendingExactStu.verifiedEmail ?? undefined,
+          phone: pendingExactStu.verifiedPhone,
+        },
+        discrepancies: [],
+        assignedReviewerId: null,
+        assignedReviewerName: null,
+        latestDecisionReason: null,
+        approvedById: null,
+        approvedByName: null,
+        approvedAt: null,
+        recommendation: null,
+        registeredAt: regIso,
+        updatedAt: regIso,
+      });
+    }
+
+    const pendingDiscStu = this.students[13]; // stu_014 (MEE 200L)
+    if (pendingDiscStu) {
+      const regIso = new Date(nowMs - 4 * 3600 * 1000).toISOString();
+      const match = evaluateOfficialRegisterMatch(pendingDiscStu, {
+        fullName: pendingDiscStu.fullName,
+        departmentId: pendingDiscStu.departmentId,
+        academicLevel: 300, // Discrepancy vs 200L on register
+        email: 'tobi.fashola.personal@gmail.com',
+        phone: pendingDiscStu.verifiedPhone,
+      });
+      this.studentAccounts.push({
+        id: 'sacc_seed_pending_disc',
+        studentId: pendingDiscStu.id,
+        email: 'tobi.fashola.personal@gmail.com',
+        phone: pendingDiscStu.verifiedPhone,
+        emailVerified: true,
+        phoneVerified: false,
+        passwordHash: null,
+        passwordSalt: null,
+        accountStatus: 'pending_admin_approval',
+        registerMatchStatus: match.matchStatus,
+        matchLabel: match.matchLabel,
+        submittedSnapshot: {
+          fullName: pendingDiscStu.fullName,
+          departmentId: pendingDiscStu.departmentId,
+          academicLevel: 300,
+          email: 'tobi.fashola.personal@gmail.com',
+          phone: pendingDiscStu.verifiedPhone,
+        },
+        discrepancies: match.discrepancies,
+        assignedReviewerId: null,
+        assignedReviewerName: null,
+        latestDecisionReason: null,
+        approvedById: null,
+        approvedByName: null,
+        approvedAt: null,
+        recommendation: null,
+        registeredAt: regIso,
+        updatedAt: regIso,
+      });
+      this.correctionRequests.push({
+        id: 'corr_seed_1',
+        studentId: pendingDiscStu.id,
+        studentMatric: pendingDiscStu.matricNumber,
+        studentName: pendingDiscStu.fullName,
+        departmentCode: pendingDiscStu.departmentCode,
+        fieldName: 'academic_level',
+        currentValue: '200 Level',
+        requestedValue: '300 Level',
+        supportingNote: 'Promoted to 300 Level after 2024/2025 second semester senate approval.',
+        status: 'pending',
+        reviewedBy: null,
+        reviewedByName: null,
+        reviewNote: null,
+        reviewedAt: null,
+        createdAt: regIso,
       });
     }
 
@@ -1371,7 +1392,7 @@ export class ElectionEngine {
         electionId: activeElectionId,
         title: 'Voter Accreditation Window Now Open for 2025/2026 General Election',
         category: 'Accreditation',
-        body: 'All bonafide undergraduate students across Civil, Mechanical, Electrical & Electronics, Computer, and Chemical Engineering are advised to verify their matriculation numbers and complete biometric accreditation before the announced deadline. Unique voting access codes are issued strictly during the open accreditation window.',
+        body: 'All bonafide undergraduate students across Civil, Mechanical, Electrical & Electronics, Computer, and Chemical Engineering are advised to create their individual student accounts using their matriculation number and a valid email address so the Election Committee can verify and approve their accounts before voting opens.',
         isPublished: true,
         publishedAt: new Date(nowMs - 2 * day).toISOString(),
         authorLabel: 'Office of the Election Chairperson',
@@ -1422,23 +1443,19 @@ export class ElectionEngine {
   // INTEGRATION STATUS & SERVER TIME
   // ==========================================================================
   getIntegrationStatus(): IntegrationStatus {
+    const resendConfigured = isResendConfigured();
+    const termiiConfigured = isTermiiConfigured();
     return {
       supabaseConfigured: isSupabaseConfigured(),
-      resendConfigured: isResendConfigured(),
-      termiiConfigured: isTermiiConfigured(),
-      biometricProvider: this.biometricProvider.name,
-      biometricConfigured: this.biometricProvider.isLiveConfigured,
-      votingCodePepperConfigured: isVotingCodePepperConfigured(),
+      resendConfigured,
+      termiiConfigured,
+      otpEmailAvailable: resendConfigured,
+      otpSmsAvailable: termiiConfigured,
+      otpRequired: process.env.STUDENT_AUTH_REQUIRE_OTP?.trim().toLowerCase() === 'true',
       adminPasscodeConfigured: Boolean(process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim()),
       adminClaimed: Boolean(this.claimedAdminPasscode),
       serverTimeIso: this.now().toISOString(),
     };
-  }
-
-  private assertVotingCodePepperConfigured(): void {
-    if (!isVotingCodePepperConfigured()) {
-      throw new MissingPepperConfigError();
-    }
   }
 
   // ==========================================================================
@@ -1813,412 +1830,8 @@ export class ElectionEngine {
   }
 
   // ==========================================================================
-  // STUDENT ACCREDITATION & CRYPTOGRAPHIC VOTING ACCESS CODE ENGINE
+  // STUDENT APPROVAL PORTAL STATE (See bottom section for full approval engine)
   // ==========================================================================
-  getStudentPortalState(studentId: string, electionId?: string) {
-    const student = this.students.find((s) => s.id === studentId);
-    if (!student) throw new DomainError('Student record not found.', 404);
-    const election = this.elections.find((e) => e.id === (electionId || this.elections[0]?.id));
-    if (!election) throw new DomainError('Election not found.', 404);
-
-    const acc = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === student.id
-    );
-    const bio = acc
-      ? this.biometricRefs.find((b) => b.accreditationId === acc.id && !b.deletedAt)
-      : undefined;
-    const device = this.deviceCreds.find(
-      (d) => d.electionId === election.id && d.studentId === student.id && d.isActive
-    );
-    const entitlement = this.entitlements.find(
-      (en) => en.electionId === election.id && en.studentId === student.id
-    );
-    const participation = this.participations.find(
-      (p) => p.electionId === election.id && p.studentId === student.id
-    );
-    const cred = this.votingCreds.find(
-      (vc) => vc.electionId === election.id && vc.studentId === student.id && vc.isActive
-    );
-
-    const receipt: VotingReceipt | null = participation
-      ? {
-          receiptCode: participation.receiptCode,
-          electionTitle: election.title,
-          academicSession: election.academicSession,
-          votedAt: participation.votedAt,
-          departmentName: student.departmentName,
-          status: 'accepted_immutable',
-        }
-      : null;
-
-    return {
-      student,
-      election,
-      serverTimeIso: this.now().toISOString(),
-      accreditation: {
-        status: (acc?.status ?? 'not_accredited') as AccreditationStatus,
-        ndpaConsentAccepted: acc?.ndpaConsentAccepted ?? false,
-        verificationMethod: acc?.verificationMethod ?? null,
-        accreditedAt: acc?.accreditedAt ?? null,
-        biometricEnrolled: Boolean(bio),
-        biometricProvider: bio?.providerName ?? this.biometricProvider.name,
-        biometricRetentionExpiresAt: bio?.retentionExpiresAt ?? null,
-      },
-      device: device
-        ? { registered: true, deviceLabel: device.deviceLabel, registeredAt: device.registeredAt }
-        : { registered: false, deviceLabel: null, registeredAt: null },
-      votingCredential: {
-        issued: Boolean(cred),
-        issuedAt: cred?.issuedAt ?? null,
-        isLocked: Boolean(cred?.lockedUntil && cred.lockedUntil > this.now().getTime()),
-        lockedUntilIso: cred?.lockedUntil ? new Date(cred.lockedUntil).toISOString() : null,
-        failedAttempts: cred?.failedAttempts ?? 0,
-      },
-      voting: {
-        canVote: Boolean(entitlement?.canVote && !entitlement?.consumedAt),
-        ballotUnlocked: Boolean(entitlement?.votingAuthUnlockedAt && !entitlement?.consumedAt),
-        manualBiometricOverride: Boolean(entitlement?.manualBiometricOverride),
-        hasVoted: Boolean(participation),
-        receipt,
-      },
-    };
-  }
-
-  async completeStudentAccreditation(input: {
-    studentId: string;
-    electionId: string;
-    ndpaConsentAccepted: boolean;
-    livenessCaptureToken: string;
-    deviceLabel: string;
-    deviceFingerprint: string;
-  }): Promise<{
-    accreditationStatus: AccreditationStatus;
-    votingAccessCode: string; // Shown ONCE, never stored in plaintext!
-    biometricMode: 'live' | 'sandbox';
-    message: string;
-  }> {
-    this.assertVotingCodePepperConfigured();
-    const election = this.elections.find((e) => e.id === input.electionId);
-    if (!election) throw new DomainError('Election not found.', 404);
-
-    if (election.status !== 'accreditation_open') {
-      throw new DomainError(
-        `Accreditation is closed. Current election status: ${election.status.replace(/_/g, ' ')}.`,
-        403
-      );
-    }
-
-    const now = this.now();
-    if (now < new Date(election.accreditationOpensAt) || now > new Date(election.accreditationClosesAt)) {
-      throw new DomainError(
-        'Accreditation deadline has passed according to trusted server time. New voting access codes are blocked.',
-        403
-      );
-    }
-
-    const student = this.students.find((s) => s.id === input.studentId);
-    if (!student || !student.isEligible) {
-      throw new DomainError('Student is not eligible in the official faculty register.', 403);
-    }
-    if (!election.participatingDepartmentIds.includes(student.departmentId)) {
-      throw new DomainError('Your department is not listed as participating in this election.', 403);
-    }
-
-    if (!input.ndpaConsentAccepted) {
-      throw new DomainError('Explicit NDPA biometric privacy consent is required before enrollment.', 400);
-    }
-
-    // Prevent duplicate accreditation for the same student and election
-    const existingAcc = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === student.id && a.status === 'accredited'
-    );
-    if (existingAcc) {
-      throw new DomainError(
-        'Duplicate accreditation blocked: you are already accredited for this election. Request an audited code recovery from a Registration Officer if you lost your voting code.',
-        409
-      );
-    }
-
-    // Specialist biometric enrollment + liveness via abstraction
-    const enroll = await this.biometricProvider.enrollFace({
-      studentId: student.id,
-      captureToken: input.livenessCaptureToken,
-    });
-    if (!enroll.success || !enroll.referenceToken) {
-      this.recordAlert(
-        'warning',
-        'biometric_enrollment',
-        `Liveness/enrollment failed for ${student.matricNumber} (${student.departmentCode}).`
-      );
-      throw new DomainError(enroll.message, 422);
-    }
-
-    const nowIso = now.toISOString();
-    const accId = `acc_${crypto.randomUUID().slice(0, 8)}`;
-    const accRecord: AccreditationRecord = {
-      id: accId,
-      electionId: election.id,
-      studentId: student.id,
-      status: 'accredited',
-      ndpaConsentAccepted: true,
-      ndpaConsentAt: nowIso,
-      verificationMethod: 'biometric',
-      manualRecoveryReason: null,
-      accreditedAt: nowIso,
-      updatedAt: nowIso,
-    };
-    this.accreditations = this.accreditations.filter(
-      (a) => !(a.electionId === election.id && a.studentId === student.id)
-    );
-    this.accreditations.push(accRecord);
-
-    const retentionDate = new Date(
-      now.getTime() + election.settings.biometricRetentionDays * 24 * 60 * 60 * 1000
-    ).toISOString();
-    this.biometricRefs.push({
-      id: `bio_${crypto.randomUUID().slice(0, 8)}`,
-      accreditationId: accId,
-      studentId: student.id,
-      providerName: enroll.providerName,
-      providerReferenceToken: enroll.referenceToken,
-      livenessPassed: enroll.livenessPassed,
-      confidence: enroll.confidence,
-      enrolledAt: nowIso,
-      retentionExpiresAt: retentionDate,
-      deletedAt: null,
-    });
-
-    // Register trusted device hash
-    const deviceHash = hashDeviceToken(input.deviceFingerprint);
-    this.deviceCreds.forEach((d) => {
-      if (d.electionId === election.id && d.studentId === student.id) d.isActive = false;
-    });
-    this.deviceCreds.push({
-      id: `dev_${crypto.randomUUID().slice(0, 8)}`,
-      electionId: election.id,
-      studentId: student.id,
-      deviceTokenHash: deviceHash,
-      deviceLabel: input.deviceLabel,
-      isActive: true,
-      revokedReason: null,
-      registeredAt: nowIso,
-    });
-
-    // Issue unique cryptographically secure access code — store HASH ONLY
-    const plainCode = this.issueUniqueHashedVotingCode(election.id, student.id);
-
-    // Activate entitlement
-    this.entitlements = this.entitlements.filter(
-      (en) => !(en.electionId === election.id && en.studentId === student.id)
-    );
-    this.entitlements.push({
-      id: `ent_${crypto.randomUUID().slice(0, 8)}`,
-      electionId: election.id,
-      studentId: student.id,
-      canVote: true,
-      biometricVerifiedForVoting: false,
-      biometricRetryCount: 0,
-      manualBiometricOverride: false,
-      votingAuthUnlockedAt: null,
-      consumedAt: null,
-    });
-
-    this.recordAudit({
-      electionId: election.id,
-      actorName: student.fullName,
-      actorRole: 'student',
-      action: 'accreditation.completed',
-      targetType: 'accreditation',
-      targetId: accId,
-      details: `Accredited ${student.matricNumber} (${student.departmentCode}) via ${enroll.providerName}; hashed voting code issued.`,
-    });
-
-    await this.dispatchNotification({
-      eventType: 'accreditation_confirmed',
-      recipientLabel: student.matricNumber,
-      email: student.verifiedEmail,
-      phone: student.verifiedPhone,
-      title: 'Voter Accreditation Confirmed',
-      body: `You are accredited for ${election.title}. Keep your unique voting access code confidential for voting day.`,
-    });
-
-    return {
-      accreditationStatus: 'accredited',
-      votingAccessCode: plainCode,
-      biometricMode: enroll.mode,
-      message:
-        'Accreditation complete. Copy and store your unique voting access code now—it is stored only as a cryptographic hash and cannot be viewed again.',
-    };
-  }
-
-  private issueUniqueHashedVotingCode(electionId: string, studentId: string): string {
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const code = generateVotingAccessCode();
-      const normalized = normalizeVotingCode(code);
-      const { hash, salt } = hashSecretWithSalt(normalized);
-      const collision = this.votingCreds.some(
-        (vc) => vc.electionId === electionId && vc.codeHash === hash
-      );
-      if (!collision) {
-        this.votingCreds.push({
-          id: `vc_${crypto.randomUUID().slice(0, 8)}`,
-          electionId,
-          studentId,
-          codeHash: hash,
-          codeSalt: salt,
-          isActive: true,
-          failedAttempts: 0,
-          lockedUntil: null,
-          issuedAt: this.now().toISOString(),
-          revokedAt: null,
-          revokeReason: null,
-        });
-        return code;
-      }
-    }
-    throw new DomainError('Unable to allocate unique voting code. Please retry.', 500);
-  }
-
-  // ==========================================================================
-  // VOTING-DAY AUTHENTICATION & AUTO-TYPED ATOMIC BALLOT ENGINE
-  // ==========================================================================
-  async authenticateForBallot(input: {
-    studentId: string;
-    electionId: string;
-    votingCode: string;
-    livenessCaptureToken: string;
-    deviceFingerprint: string;
-  }): Promise<{ unlocked: boolean; ballot: BallotPositionItem[]; warnings: string[] }> {
-    this.assertVotingCodePepperConfigured();
-    const election = this.elections.find((e) => e.id === input.electionId);
-    if (!election) throw new DomainError('Election not found.', 404);
-    if (election.status !== 'voting_open') {
-      throw new DomainError('Voting is not currently open according to trusted server status.', 403);
-    }
-
-    const now = this.now();
-    if (now < new Date(election.votingOpensAt) || now > new Date(election.votingClosesAt)) {
-      throw new DomainError('Current server time is outside the official voting window.', 403);
-    }
-
-    const acc = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === input.studentId
-    );
-    if (!acc || acc.status !== 'accredited') {
-      throw new DomainError('You must hold an active Accredited status to enter the ballot booth.', 403);
-    }
-
-    const entitlement = this.entitlements.find(
-      (en) => en.electionId === election.id && en.studentId === input.studentId
-    );
-    if (!entitlement || !entitlement.canVote) {
-      throw new DomainError('Voting entitlement is not active for your account.', 403);
-    }
-    if (entitlement.consumedAt) {
-      throw new DomainError('You have already submitted your ballot for this election.', 409);
-    }
-
-    // Verify voting access code bound strictly to THIS student & election (rate-limited)
-    const cred = this.votingCreds.find(
-      (vc) => vc.electionId === election.id && vc.studentId === input.studentId && vc.isActive
-    );
-    if (!cred) {
-      throw new DomainError('No active voting access code found. Contact a Registration Officer.', 403);
-    }
-    if (cred.lockedUntil && cred.lockedUntil > now.getTime()) {
-      const waitSec = Math.ceil((cred.lockedUntil - now.getTime()) / 1000);
-      throw new DomainError(
-        `Too many invalid voting code attempts. Locked for ${waitSec}s to prevent brute-force guessing.`,
-        429
-      );
-    }
-
-    const normalizedCode = normalizeVotingCode(input.votingCode);
-    const codeValid = verifySecretWithSalt(normalizedCode, cred.codeHash, cred.codeSalt);
-    if (!codeValid) {
-      cred.failedAttempts += 1;
-      if (cred.failedAttempts >= election.settings.maxCodeAttempts) {
-        cred.lockedUntil = now.getTime() + 15 * 60 * 1000;
-        this.recordAlert(
-          'high',
-          'code_rate_limit',
-          `Voting access code locked after ${cred.failedAttempts} failed attempts (studentId: ${input.studentId}).`
-        );
-        throw new DomainError(
-          'Maximum invalid code attempts reached. Account temporarily locked for 15 minutes.',
-          429
-        );
-      }
-      throw new DomainError(
-        `Invalid voting access code for this account (${election.settings.maxCodeAttempts - cred.failedAttempts} attempts remaining).`,
-        401
-      );
-    }
-    cred.failedAttempts = 0;
-    cred.lockedUntil = null;
-
-    // Device security check (secondary layer; device change flags warning or requires recovery)
-    const warnings: string[] = [];
-    const activeDevice = this.deviceCreds.find(
-      (d) => d.electionId === election.id && d.studentId === input.studentId && d.isActive
-    );
-    const incomingHash = hashDeviceToken(input.deviceFingerprint);
-    if (election.settings.requireDeviceBinding && activeDevice && activeDevice.deviceTokenHash !== incomingHash) {
-      this.recordAlert(
-        'warning',
-        'device_mismatch',
-        `Unrecognized device detected during voting authentication for studentId ${input.studentId}.`
-      );
-      throw new DomainError(
-        'Unrecognized device detected. Because device security is enabled, ask a Technical Officer to approve an audited Device Recovery before voting from this device.',
-        403
-      );
-    }
-
-    // Live facial verification (unless authorized manual recovery override exists)
-    if (election.settings.requireBiometricVoting && !entitlement.manualBiometricOverride) {
-      if (entitlement.biometricRetryCount >= election.settings.maxBiometricRetries) {
-        throw new DomainError(
-          'Facial verification retry limit reached. Please request an audited Manual Identity Recovery from a Technical Officer.',
-          403
-        );
-      }
-      const bioRef = this.biometricRefs.find(
-        (b) => b.accreditationId === acc.id && !b.deletedAt
-      );
-      if (!bioRef) {
-        throw new DomainError(
-          'No enrolled biometric reference found. Request Manual Identity Recovery from a Technical Officer.',
-          403
-        );
-      }
-      const verify = await this.biometricProvider.verifyFace({
-        studentId: input.studentId,
-        referenceToken: bioRef.providerReferenceToken,
-        captureToken: input.livenessCaptureToken,
-      });
-      if (!verify.success || !verify.matched || !verify.livenessPassed) {
-        entitlement.biometricRetryCount += 1;
-        this.recordAlert(
-          'warning',
-          'biometric_voting_failed',
-          `Voting facial verification failed (attempt ${entitlement.biometricRetryCount}/${election.settings.maxBiometricRetries}).`
-        );
-        throw new DomainError(verify.message, 401);
-      }
-      entitlement.biometricVerifiedForVoting = true;
-    } else if (entitlement.manualBiometricOverride) {
-      warnings.push('Authenticated using Committee-authorized Manual Identity Recovery.');
-    }
-
-    entitlement.votingAuthUnlockedAt = now.toISOString();
-    return {
-      unlocked: true,
-      ballot: this.buildDynamicBallot(election.id),
-      warnings,
-    };
-  }
-
   /**
    * Automatically determines ballot structure from approved candidate counts:
    *  - 0 candidates -> omitted completely
@@ -2303,15 +1916,30 @@ export class ElectionEngine {
         };
       }
 
-      if (election.status !== 'voting_open') {
-        throw new DomainError('Voting has closed. No further ballots can be accepted.', 403);
+      const access = this.evaluateElectionAccess(student.id, election.id);
+      if (access.hasVoted) {
+        throw new DomainError('Duplicate vote rejected: a ballot has already been recorded for this voter.', 409);
+      }
+      if (!access.allowed) {
+        throw new DomainError(
+          access.reasons[0] || 'You are not currently authorized to submit a ballot for this election.',
+          403
+        );
       }
 
-      const entitlement = this.entitlements.find(
+      let entitlement = this.entitlements.find(
         (en) => en.electionId === election.id && en.studentId === student.id
       );
-      if (!entitlement || !entitlement.canVote || !entitlement.votingAuthUnlockedAt) {
-        throw new DomainError('Complete voting-day authentication before submitting a ballot.', 403);
+      if (!entitlement) {
+        entitlement = {
+          id: `ent_${crypto.randomUUID().slice(0, 8)}`,
+          electionId: election.id,
+          studentId: student.id,
+          canVote: true,
+          votingAuthUnlockedAt: this.now().toISOString(),
+          consumedAt: null,
+        };
+        this.entitlements.push(entitlement);
       }
       if (entitlement.consumedAt) {
         throw new DomainError('Duplicate vote rejected: a ballot has already been recorded for this voter.', 409);
@@ -2397,6 +2025,25 @@ export class ElectionEngine {
         receiptCode,
         votedAt: nowIso,
       });
+
+      const eligRec = this.electionEligibilities.find(
+        (ev) => ev.electionId === election.id && ev.studentId === student.id
+      );
+      if (eligRec) {
+        eligRec.participationStatus = 'vote_submitted';
+        eligRec.votedAt = nowIso;
+      } else {
+        this.electionEligibilities.push({
+          electionId: election.id,
+          studentId: student.id,
+          eligibilityStatus: 'eligible',
+          participationStatus: 'vote_submitted',
+          exclusionReason: null,
+          evaluatedByName: 'System Access Control',
+          evaluatedAt: nowIso,
+          votedAt: nowIso,
+        });
+      }
 
       // ---- ATOMIC COMMIT: 2. Detached anonymous ballot (ZERO voter identity!) ----
       const ballotId = crypto.randomUUID();
@@ -2652,6 +2299,20 @@ export class ElectionEngine {
       message: studentStandingOk
         ? 'Student record is marked active and eligible in the official register.'
         : 'Student record is not marked eligible in the official register.',
+    });
+
+    // 2b. Student account approval (separate from candidate approval — Section 10)
+    const studentAccount = authStudent
+      ? this.studentAccounts.find((a) => a.studentId === authStudent.id)
+      : null;
+    const accountBlocked = Boolean(studentAccount && studentAccount.accountStatus !== 'approved');
+    checks.push({
+      key: 'account_approval',
+      label: 'Approved Student Account',
+      passed: !accountBlocked,
+      message: !accountBlocked
+        ? 'Student account approval requirement satisfied.'
+        : `Student account status is "${STUDENT_ACCOUNT_STATUS_LABELS[studentAccount!.accountStatus]}". Election Committee approval is required before contesting.`,
     });
 
     // 3. Faculty match (strictly Engineering Faculty)
@@ -4272,114 +3933,6 @@ export class ElectionEngine {
     return ann;
   }
 
-  // ---- AUDITED RECOVERY ACTIONS (Voting Code, Device, Manual Biometric) ----
-  async recoverVotingCode(
-    actor: AuthSessionUser,
-    input: { electionId: string; studentId: string; reason: string }
-  ): Promise<{ newVotingAccessCode: string }> {
-    this.assertAdminPerm(actor, 'recover_voting_code');
-    this.assertVotingCodePepperConfigured();
-    const student = this.students.find((s) => s.id === input.studentId);
-    if (!student) throw new DomainError('Student not found.', 404);
-    if (actor.departmentId && student.departmentId !== actor.departmentId) {
-      throw new DomainError('Student is outside your assigned department scope.', 403);
-    }
-
-    const acc = this.accreditations.find(
-      (a) => a.electionId === input.electionId && a.studentId === student.id && a.status === 'accredited'
-    );
-    if (!acc) throw new DomainError('Student must be accredited before a voting code can be re-issued.', 400);
-
-    // Revoke all old voting codes immediately
-    const nowIso = this.now().toISOString();
-    this.votingCreds.forEach((vc) => {
-      if (vc.electionId === input.electionId && vc.studentId === student.id && vc.isActive) {
-        vc.isActive = false;
-        vc.revokedAt = nowIso;
-        vc.revokeReason = input.reason;
-      }
-    });
-
-    const replacement = this.issueUniqueHashedVotingCode(input.electionId, student.id);
-    this.recordAudit({
-      electionId: input.electionId,
-      actorName: actor.fullName,
-      actorRole: actor.role!,
-      action: 'voting_code.recovered',
-      targetType: 'student',
-      targetId: student.id,
-      details: `Revoked previous voting code and issued replacement for ${student.matricNumber}. Reason: ${input.reason}`,
-    });
-
-    await this.dispatchNotification({
-      eventType: 'voting_code_recovered',
-      recipientLabel: student.matricNumber,
-      email: student.verifiedEmail,
-      phone: student.verifiedPhone,
-      title: 'Replacement Voting Access Code Issued',
-      body: `Your previous voting access code has been invalidated after authorized recovery. Reason recorded: ${input.reason}.`,
-    });
-
-    return { newVotingAccessCode: replacement };
-  }
-
-  recoverStudentDevice(
-    actor: AuthSessionUser,
-    input: { electionId: string; studentId: string; reason: string }
-  ): { reset: boolean } {
-    this.assertAdminPerm(actor, 'recover_device');
-    const student = this.students.find((s) => s.id === input.studentId);
-    if (!student) throw new DomainError('Student not found.', 404);
-
-    this.deviceCreds.forEach((d) => {
-      if (d.electionId === input.electionId && d.studentId === student.id && d.isActive) {
-        d.isActive = false;
-        d.revokedReason = input.reason;
-      }
-    });
-
-    this.recordAudit({
-      electionId: input.electionId,
-      actorName: actor.fullName,
-      actorRole: actor.role!,
-      action: 'device.recovered',
-      targetType: 'student',
-      targetId: student.id,
-      details: `Cleared registered device binding for ${student.matricNumber}. Reason: ${input.reason}`,
-    });
-    return { reset: true };
-  }
-
-  authorizeManualBiometricRecovery(
-    actor: AuthSessionUser,
-    input: { electionId: string; studentId: string; reason: string }
-  ): { authorized: boolean } {
-    this.assertAdminPerm(actor, 'manual_biometric_recovery');
-    const student = this.students.find((s) => s.id === input.studentId);
-    if (!student) throw new DomainError('Student not found.', 404);
-
-    const entitlement = this.entitlements.find(
-      (en) => en.electionId === input.electionId && en.studentId === student.id
-    );
-    if (!entitlement) {
-      throw new DomainError('Student must be accredited before authorizing manual voting-day recovery.', 400);
-    }
-
-    entitlement.manualBiometricOverride = true;
-    entitlement.biometricRetryCount = 0;
-
-    this.recordAudit({
-      electionId: input.electionId,
-      actorName: actor.fullName,
-      actorRole: actor.role!,
-      action: 'biometric.manual_recovery_authorized',
-      targetType: 'student',
-      targetId: student.id,
-      details: `Authorized manual identity verification override for ${student.matricNumber}. Reason: ${input.reason}`,
-    });
-    return { authorized: true };
-  }
-
   // ---- RESULTS RECONCILIATION, VERIFICATION & PUBLICATION ----
   /**
    * STRICT RULE: No administrator may view candidate standings before voting closes!
@@ -4676,1950 +4229,1128 @@ export class ElectionEngine {
       .slice(0, 30);
   }
 
-  purgeExpiredBiometrics(actor: AuthSessionUser): { purgedCount: number } {
-    this.assertAdminPerm(actor, 'manage_system');
-    const nowIso = this.now().toISOString();
-    let count = 0;
-    for (const ref of this.biometricRefs) {
-      if (!ref.deletedAt && ref.retentionExpiresAt <= nowIso) {
-        ref.deletedAt = nowIso;
-        count++;
-      }
-    }
-    this.recordAudit({
-      actorName: actor.fullName,
-      actorRole: actor.role!,
-      action: 'biometrics.retention_purge',
-      targetType: 'biometric_references',
-      details: `Executed NDPA biometric retention sweep (${count} expired reference token(s) deleted).`,
-    });
-    return { purgedCount: count };
-  }
-
   // ==========================================================================
-  // PHASE 5 — FACIAL VERIFICATION, CREDENTIAL ENGINE, RECOVERY & AUTH GATE
+  // ADMINISTRATOR-CONTROLLED STUDENT APPROVAL, PASSWORD/OTP AUTH & ACCESS GATE
   // ==========================================================================
 
-  private getRetryBucket(electionId: string, studentId: string) {
-    const key = `${electionId}:${studentId}`;
-    let bucket = this.verificationRetryState.get(key);
-    if (!bucket) {
-      bucket = {
-        failedAttempts: 0,
-        cooldownUntil: null,
-        manualReviewApproved: false,
-        recoveryAuthorized: false,
-      };
-      this.verificationRetryState.set(key, bucket);
-    }
-    return bucket;
-  }
-
-  private resolveCredentialStatus(vc: VotingCredentialRecord): VotingCredentialStatus {
-    if (vc.status) {
-      if (vc.status === 'active' && vc.expiresAt && new Date(vc.expiresAt).getTime() <= this.now().getTime()) {
-        return 'expired';
-      }
-      return vc.status;
-    }
-    if (vc.redeemedAt) return 'redeemed';
-    if (vc.revokedAt) return 'revoked';
-    if (!vc.isActive) return 'revoked';
-    return 'active';
-  }
-
-  private toCredentialMetaView(vc: VotingCredentialRecord): VotingCredentialMetaView {
-    const replaces = vc.replacesCredentialId
-      ? this.votingCreds.find((x) => x.id === vc.replacesCredentialId)?.publicCredentialId ?? null
-      : null;
-    const replacedBy = vc.replacedByCredentialId
-      ? this.votingCreds.find((x) => x.id === vc.replacedByCredentialId)?.publicCredentialId ?? null
-      : null;
-    return {
-      publicCredentialId: vc.publicCredentialId ?? `CRD-${vc.id.toUpperCase()}`,
-      electionId: vc.electionId,
-      status: this.resolveCredentialStatus(vc),
-      issuedAt: vc.issuedAt,
-      expiresAt: vc.expiresAt ?? null,
-      lastValidatedAt: vc.lastValidatedAt ?? null,
-      suspendedAt: vc.suspendedAt ?? null,
-      suspendedReason: vc.suspendedReason ?? null,
-      revokedAt: vc.revokedAt,
-      revokedReason: vc.revokeReason,
-      replacesPublicCredentialId: replaces,
-      replacedByPublicCredentialId: replacedBy,
-      redeemedAt: vc.redeemedAt ?? null,
-      failedAttempts: vc.failedAttempts,
-      cooldownUntilIso:
-        vc.lockedUntil && vc.lockedUntil > this.now().getTime()
-          ? new Date(vc.lockedUntil).toISOString()
-          : null,
-    };
-  }
-
-  private buildPrivacyNotice(election: Election): BiometricPrivacyNoticeSummary {
-    return {
-      version: 'NDPA-2023-BIO-v1.0',
-      purpose:
-        'Prevent impersonation and duplicate voting by confirming one-to-one identity during voter credential issuance, credential recovery, and election-day authentication.',
-      dataProcessed:
-        'A live camera capture session for passive/active liveness detection and one-to-one facial template comparison. DEPT-VOTE does not store raw facial photographs in general student tables or public storage buckets.',
-      providerDisplayName: this.biometricProvider.displayName,
-      providerMode: this.biometricProvider.providerMode,
-      retentionPolicy:
-        'Only an AES-256-GCM encrypted opaque provider reference token is stored by DEPT-VOTE, strictly isolated from public candidate profiles and anonymous ballots.',
-      processingRegion: this.biometricProvider.processingRegion,
-      accessControl:
-        'Restricted strictly to automated backend verification services. Election officers cannot browse raw facial images, facial templates, or plaintext voting credentials.',
-      retentionDays: election.settings.biometricRetentionDays,
-      deletionGuidance:
-        'Enrolled biometric references are scheduled for deletion after the retention period. You may also request deletion/revocation from this verification page or through the Faculty Election Committee.',
-      alternativeProcess:
-        'Students who cannot complete facial verification or experience technical issues will not be permanently excluded automatically. Submit an Authorized Manual Verification Review request for Election Committee assessment.',
-      legalAuthorizationNote:
-        'Acknowledging this notice confirms you have read how facial verification works. Production biometric processing additionally requires formal Engineering Faculty Election Authority sign-off, a completed NDPA 2023 DPIA, and an executed vendor Data Processing Agreement (DPA).',
-    };
-  }
-
-  private async safeNotify(input: {
-    eventType: string;
-    recipientLabel: string;
-    email: string | null;
-    phone: string | null;
-    title: string;
-    body: string;
-  }): Promise<void> {
-    try {
-      await this.dispatchNotification({
-        ...input,
-        body: scrubCredentialFromText(input.body),
-      });
-    } catch {
-      // Never allow notification provider failure to corrupt verification or credential transactions
+  private getStudentStatusBannerMessage(status: StudentAccountStatus): string {
+    switch (status) {
+      case 'approved':
+        return 'Your student account has been approved. You can access eligible election activities when the relevant election opens.';
+      case 'rejected':
+        return "Your registration could not be approved. Please review the committee's feedback or submit a correction request.";
+      case 'suspended':
+        return 'Your account is temporarily restricted. Contact the Election Committee for assistance.';
+      case 'revoked':
+        return 'Your student account access has been revoked by the Election Committee.';
+      case 'pending_verification':
+        return 'Please verify your registered email or phone number with the OTP code sent to you. Afterwards, your account awaits Election Committee approval.';
+      case 'registered':
+      case 'pending_admin_approval':
+        return 'Your account is awaiting verification by the Election Committee.';
+      case 'unregistered':
+      default:
+        return 'Your official register record does not yet have a registered student account.';
     }
   }
 
-  /**
-   * Register-only accreditation step (no biometrics, no voting credential issued).
-   * Lets an eligible student complete accreditation first before entering Phase 5 verification.
-   */
-  async registerStudentAccreditationOnly(
-    studentId: string,
-    electionId: string
-  ): Promise<{ accreditationStatus: AccreditationStatus; accreditedAt: string; message: string }> {
-    const election = this.elections.find((e) => e.id === electionId);
-    if (!election) throw new DomainError('Election not found.', 404);
-    if (election.status !== 'accreditation_open') {
-      throw new DomainError(
-        `Accreditation is currently closed (${election.status.replace(/_/g, ' ')}).`,
-        403
-      );
-    }
-    const now = this.now();
-    if (now < new Date(election.accreditationOpensAt) || now > new Date(election.accreditationClosesAt)) {
-      throw new DomainError('Accreditation window is not active according to trusted server time.', 403);
-    }
-    const student = this.students.find((s) => s.id === studentId);
-    if (!student || !student.isEligible) {
-      throw new DomainError('Student is not eligible in the official Engineering Faculty register.', 403);
-    }
-    if (!election.participatingDepartmentIds.includes(student.departmentId)) {
-      throw new DomainError('Your department is not participating in this election.', 403);
-    }
-    const existing = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === student.id
-    );
-    if (existing?.status === 'accredited') {
-      return {
-        accreditationStatus: 'accredited',
-        accreditedAt: existing.accreditedAt ?? existing.updatedAt,
-        message: 'You are already accredited. Proceed to facial verification to obtain your voting credential.',
-      };
-    }
-    if (existing && (existing.status === 'suspended' || existing.status === 'revoked')) {
-      throw new DomainError(
-        `Your accreditation status is ${existing.status}. Contact the Election Committee for review.`,
-        403
-      );
-    }
-
-    const nowIso = now.toISOString();
-    const accId = `acc_${crypto.randomUUID().slice(0, 8)}`;
-    this.accreditations = this.accreditations.filter(
-      (a) => !(a.electionId === election.id && a.studentId === student.id)
-    );
-    this.accreditations.push({
-      id: accId,
-      electionId: election.id,
-      studentId: student.id,
-      status: 'accredited',
-      ndpaConsentAccepted: false,
-      ndpaConsentAt: null,
-      verificationMethod: 'biometric',
-      manualRecoveryReason: null,
-      accreditedAt: nowIso,
-      updatedAt: nowIso,
-    });
-
-    this.recordAudit({
-      electionId: election.id,
-      actorName: student.fullName,
-      actorRole: 'student',
-      action: 'accreditation.register_verified',
-      targetType: 'accreditation',
-      targetId: accId,
-      details: `Completed register accreditation for ${student.matricNumber} (${student.departmentCode}). Facial verification pending.`,
-    });
-
-    await this.safeNotify({
-      eventType: 'facial_verification_required',
-      recipientLabel: student.matricNumber,
-      email: student.verifiedEmail,
-      phone: student.verifiedPhone,
-      title: 'Accreditation Completed — Facial Verification Required',
-      body: `Your student accreditation for ${election.title} is complete. Complete facial identity verification in the Student Portal before receiving a voting credential.`,
-    });
-
-    return {
-      accreditationStatus: 'accredited',
-      accreditedAt: nowIso,
-      message: 'Accreditation completed. Proceed to /student-portal/verification for facial identity verification.',
-    };
-  }
-
-  /** Step 1 server-side eligibility gate before any facial verification session opens. */
-  private evaluatePhase5EligibilityGate(student: StudentRecord | undefined, election: Election) {
-    const reasons: string[] = [];
-    if (!student) {
-      return { allowed: false, accreditationStatus: 'not_accredited' as AccreditationStatus, accreditedAt: null, reasons: ['Student record not found in the official faculty register.'] };
-    }
-    if (!student.isEligible) {
-      reasons.push('Student is marked ineligible in the official Engineering Faculty register.');
-    }
-    if (!election.participatingDepartmentIds.includes(student.departmentId)) {
-      reasons.push('Student department is not participating in the active election.');
-    }
-    const acc = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === student.id
-    );
-    const accStatus: AccreditationStatus = acc?.status ?? 'not_accredited';
-    if (!acc || accStatus === 'not_accredited' || accStatus === 'pending_verification') {
-      reasons.push('Completed student accreditation is required before facial verification.');
-    } else if (accStatus === 'suspended' || accStatus === 'revoked' || accStatus === 'rejected') {
-      reasons.push(`Accreditation has been ${accStatus}. Contact the Election Committee.`);
-    }
-    if (election.status === 'draft' || election.status === 'published' || election.status === 'voting_closed' || election.status === 'results_under_review' || election.status === 'results_verified') {
-      reasons.push(`Election phase (${election.status.replace(/_/g, ' ')}) does not allow verification.`);
-    }
-    return {
-      allowed: reasons.length === 0,
-      accreditationStatus: accStatus,
-      accreditedAt: acc?.accreditedAt ?? null,
-      reasons,
-    };
-  }
-
-  getStudentPhase5VerificationState(
-    studentId: string,
-    electionId?: string
-  ): StudentPhase5VerificationState {
-    const student = this.students.find((s) => s.id === studentId);
-    if (!student) throw new DomainError('Student record not found.', 404);
-    const election = this.elections.find((e) => e.id === (electionId || this.elections[0]?.id));
-    if (!election) throw new DomainError('Election not found.', 404);
-
-    const gate = this.evaluatePhase5EligibilityGate(student, election);
-    const acc = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === student.id
-    );
-    const bio = acc
-      ? this.biometricRefs.find((b) => b.accreditationId === acc.id && !b.deletedAt)
-      : undefined;
-    const retry = this.getRetryBucket(election.id, student.id);
-    const entitlement = this.entitlements.find(
-      (en) => en.electionId === election.id && en.studentId === student.id
-    );
-    const manualApproved = Boolean(retry.manualReviewApproved || entitlement?.manualBiometricOverride);
-
-    const nowMs = this.now().getTime();
-    const activeSession = this.facialSessions.find(
-      (s) =>
-        s.electionId === election.id &&
-        s.studentId === student.id &&
-        s.status === 'created' &&
-        new Date(s.expiresAt).getTime() > nowMs
-    );
-    const history: FacialVerificationResultView[] = this.facialResults
-      .filter((r) => r.electionId === election.id && r.studentId === student.id)
-      .slice(0, 15)
-      .map(({ electionId: _e, studentId: _s, confidence: _c, ...safe }) => safe);
-    const pendingReview =
-      this.manualReviews.find(
-        (m) => m.electionId === election.id && m.studentId === student.id && m.status === 'pending'
-      ) ?? null;
-
-    const studentCreds = this.votingCreds
-      .filter((vc) => vc.electionId === election.id && vc.studentId === student.id)
-      .sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
-    const activeCred = studentCreds.find((vc) => {
-      const st = this.resolveCredentialStatus(vc);
-      return st === 'active' || st === 'issued';
-    });
-
-    let verStatus: FacialVerificationOutcome | 'not_started' = 'not_started';
-    if (bio && bio.livenessPassed) {
-      verStatus = 'verified';
-    } else if (manualApproved) {
-      verStatus = 'verified';
-    } else if (pendingReview) {
-      verStatus = 'requires_manual_review';
-    } else if (history[0]) {
-      verStatus = history[0].overallStatus;
-    }
-
-    const pepperConfigured = isVotingCodePepperConfigured();
-    const canIssue =
-      pepperConfigured &&
-      gate.allowed &&
-      !activeCred &&
-      (!election.settings.requireBiometricAccreditation || Boolean(bio?.livenessPassed) || manualApproved);
-
-    return {
-      student: {
-        fullName: student.fullName,
-        matricNumber: student.matricNumber,
-        departmentCode: student.departmentCode,
-        departmentName: student.departmentName,
-        academicLevel: student.academicLevel,
-        isEligible: student.isEligible,
-      },
-      election: {
-        id: election.id,
-        title: election.title,
-        academicSession: election.academicSession,
-        status: election.status,
-        accreditationClosesAt: election.accreditationClosesAt,
-        votingOpensAt: election.votingOpensAt,
-        votingClosesAt: election.votingClosesAt,
-        requireBiometricAccreditation: election.settings.requireBiometricAccreditation,
-        requireBiometricVoting: election.settings.requireBiometricVoting,
-        maxBiometricRetries: election.settings.maxBiometricRetries,
-        maxCodeAttempts: election.settings.maxCodeAttempts,
-        biometricRetentionDays: election.settings.biometricRetentionDays,
-      },
-      serverTimeIso: this.now().toISOString(),
-      eligibilityGate: gate,
-      provider: {
-        name: this.biometricProvider.name,
-        displayName: this.biometricProvider.displayName,
-        isLiveConfigured: this.biometricProvider.isLiveConfigured,
-        mode: this.biometricProvider.providerMode,
-        processingRegion: this.biometricProvider.processingRegion,
-      },
-      privacyNotice: this.buildPrivacyNotice(election),
-      verification: {
-        status: verStatus,
-        enrolled: Boolean(bio),
-        enrolledAt: bio?.enrolledAt ?? null,
-        retentionExpiresAt: bio?.retentionExpiresAt ?? null,
-        manualReviewApproved: manualApproved,
-        recoveryAuthorizedByOfficer: retry.recoveryAuthorized,
-        failedAttempts: retry.failedAttempts,
-        maxAttempts: election.settings.maxBiometricRetries,
-        cooldownUntilIso:
-          retry.cooldownUntil && retry.cooldownUntil > nowMs
-            ? new Date(retry.cooldownUntil).toISOString()
-            : null,
-        activeSessionId: activeSession?.id ?? null,
-        activeSessionReference: activeSession?.sessionReference ?? null,
-        activeSessionExpiresAt: activeSession?.expiresAt ?? null,
-        latestResult: history[0] ?? null,
-        history,
-        pendingManualReview: pendingReview
-          ? {
-              id: pendingReview.id,
-              electionId: pendingReview.electionId,
-              studentMatric: pendingReview.studentMatric,
-              studentName: pendingReview.studentName,
-              departmentCode: pendingReview.departmentCode,
-              academicLevel: pendingReview.academicLevel,
-              reason: pendingReview.reason,
-              status: pendingReview.status,
-              reviewedBy: pendingReview.reviewedBy,
-              reviewedRole: pendingReview.reviewedRole,
-              reviewReason: pendingReview.reviewReason,
-              reviewedAt: pendingReview.reviewedAt,
-              createdAt: pendingReview.createdAt,
-            }
-          : null,
-      },
-      credential: {
-        serviceConfigured: pepperConfigured,
-        hasActive: Boolean(activeCred),
-        canIssue,
-        active: activeCred ? this.toCredentialMetaView(activeCred) : null,
-        history: studentCreds.map((vc) => this.toCredentialMetaView(vc)),
-      },
-    };
-  }
-
-  async createFacialVerificationSession(
-    studentId: string,
-    input: {
-      electionId: string;
-      purpose: 'enrollment' | 'credential_recovery' | 'voting_auth';
-      privacyNoticeAcknowledged: boolean;
-      clientIp?: string;
-    }
-  ): Promise<{
-    sessionId: string;
-    sessionReference: string;
-    purpose: 'enrollment' | 'credential_recovery' | 'voting_auth';
-    providerName: string;
-    providerMode: StudentPhase5VerificationState['provider']['mode'];
-    status: FacialVerificationOutcome | 'created';
-    expiresAt: string;
-    message: string;
-  }> {
-    const election = this.elections.find((e) => e.id === input.electionId);
-    if (!election) throw new DomainError('Election not found.', 404);
-    const student = this.students.find((s) => s.id === studentId);
-    const gate = this.evaluatePhase5EligibilityGate(student, election);
-    if (!gate.allowed || !student) {
-      throw new DomainError(gate.reasons[0] || 'You are not eligible to start facial verification.', 403);
-    }
-    if (!input.privacyNoticeAcknowledged) {
-      throw new DomainError('Biometric privacy notice acknowledgement is required before starting capture.', 400);
-    }
-
-    const nowMs = this.now().getTime();
-    const retry = this.getRetryBucket(election.id, student.id);
-    if (retry.cooldownUntil && retry.cooldownUntil > nowMs) {
-      const waitSec = Math.ceil((retry.cooldownUntil - nowMs) / 1000);
-      throw new DomainError(
-        `Too many failed verification attempts. Temporary cooldown active (${waitSec}s remaining), or request Manual Verification Review.`,
-        429
-      );
-    }
-
-    // Expire any stale open sessions for this student to prevent multiple concurrent capture sessions
-    for (const s of this.facialSessions) {
-      if (s.electionId === election.id && s.studentId === student.id && s.status === 'created') {
-        s.status = 'expired';
-      }
-    }
-
-    const init = await this.biometricProvider.createEnrollmentSession({
-      subjectId: student.id,
-      purpose: input.purpose,
-      ttlSeconds: 300,
-    });
-
-    const sessionId = `fvs_${crypto.randomUUID().slice(0, 10)}`;
-    const sessionRef = `VER-2026-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const nowIso = this.now().toISOString();
-    const expiresAt = init.success
-      ? new Date(nowMs + 5 * 60 * 1000).toISOString()
-      : nowIso;
-
-    this.facialSessions.unshift({
-      id: sessionId,
-      sessionReference: sessionRef,
-      electionId: election.id,
-      studentId: student.id,
-      purpose: input.purpose,
-      providerName: init.providerName,
-      providerSessionId: init.providerSessionId,
-      status: init.success ? 'created' : 'provider_unavailable',
-      privacyNoticeAcknowledged: true,
-      clientIpHash: input.clientIp ? hashOpaqueToken(input.clientIp) : null,
-      createdAt: nowIso,
-      expiresAt,
-      completedAt: init.success ? null : nowIso,
-    });
-
-    if (!init.success) {
-      this.recordSecurityEvent({
-        electionId: election.id,
-        severity: 'warning',
-        category: 'biometric_provider_unavailable',
-        actorLabel: student.matricNumber,
-        actorRole: 'student',
-        summary: `Facial verification session (${input.purpose}) unavailable for ${student.matricNumber}: provider ${init.providerName} not configured or offline.`,
-      });
-      return {
-        sessionId,
-        sessionReference: sessionRef,
-        purpose: input.purpose,
-        providerName: init.providerName,
-        providerMode: init.mode,
-        status: 'provider_unavailable',
-        expiresAt,
-        message: init.message,
-      };
-    }
-
-    this.recordAudit({
-      electionId: election.id,
-      actorName: student.fullName,
-      actorRole: 'student',
-      action: 'verification.session_created',
-      targetType: 'facial_verification_session',
-      targetId: sessionId,
-      details: `Started ${input.purpose} facial verification session ${sessionRef} via ${init.providerName} (${init.mode}).`,
-    });
-
-    return {
-      sessionId,
-      sessionReference: sessionRef,
-      purpose: input.purpose,
-      providerName: init.providerName,
-      providerMode: init.mode,
-      status: 'created',
-      expiresAt,
-      message: init.message,
-    };
-  }
-
-  async submitFacialVerificationCapture(
-    studentId: string,
-    input: { sessionId: string; captureToken: string; clientIp?: string }
-  ): Promise<FacialVerificationResultView> {
-    const session = this.facialSessions.find((s) => s.id === input.sessionId);
-    if (!session) throw new DomainError('Verification session not found.', 404);
-    if (session.studentId !== studentId) {
-      throw new DomainError('You are not authorized to submit a capture for this session.', 403);
-    }
-
-    const election = this.elections.find((e) => e.id === session.electionId);
-    const student = this.students.find((s) => s.id === studentId);
-    if (!election || !student) throw new DomainError('Election or student record not found.', 404);
-
-    const gate = this.evaluatePhase5EligibilityGate(student, election);
-    if (!gate.allowed) {
-      throw new DomainError(gate.reasons[0] || 'Student is not eligible for verification.', 403);
-    }
-
-    if (session.status !== 'created') {
-      throw new DomainError(
-        `Verification session ${session.sessionReference} is already finalized (${session.status.replace(/_/g, ' ')}). Start a new session.`,
-        409
-      );
-    }
-
-    const now = this.now();
-    const nowIso = now.toISOString();
-    if (now.getTime() > new Date(session.expiresAt).getTime()) {
-      session.status = 'expired';
-      session.completedAt = nowIso;
-      throw new DomainError('Verification session has expired. Please start a fresh session.', 410);
-    }
-
-    const retry = this.getRetryBucket(election.id, student.id);
-    if (retry.cooldownUntil && retry.cooldownUntil > now.getTime()) {
-      throw new DomainError('Temporary verification cooldown is active. Please wait before retrying.', 429);
-    }
-
-    const acc = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === student.id && a.status === 'accredited'
-    );
-    if (!acc) throw new DomainError('Active accreditation record not found.', 403);
-
-    const existingBio = this.biometricRefs.find(
-      (b) => b.accreditationId === acc.id && !b.deletedAt
-    );
-
-    let overallStatus: FacialVerificationOutcome = 'failed';
-    let livenessOutcome: FacialVerificationResultView['livenessOutcome'] = 'failed';
-    let matchOutcome: FacialVerificationResultView['matchOutcome'] = 'not_applicable';
-    let failureCategory: string | null = null;
-    let providerResultRef: string | null = null;
-    let confidence = 0;
-    let message = '';
-
-    if (session.purpose === 'enrollment') {
-      const enroll = await this.biometricProvider.enrollFace({
-        studentId: student.id,
-        captureToken: input.captureToken,
-        providerSessionId: session.providerSessionId,
-      });
-      overallStatus = enroll.outcome;
-      providerResultRef = enroll.providerResultRef;
-      confidence = enroll.confidence;
-      failureCategory = enroll.failureCategory;
-      message = enroll.message;
-      livenessOutcome =
-        enroll.outcome === 'provider_unavailable'
-          ? 'unavailable'
-          : enroll.livenessPassed
-            ? 'passed'
-            : 'failed';
-      matchOutcome = enroll.success
-        ? 'enrolled'
-        : enroll.outcome === 'provider_unavailable'
-          ? 'unavailable'
-          : 'not_applicable';
-
-      if (enroll.success && enroll.referenceToken) {
-        // Retire any previous biometric ref for this accreditation
-        for (const oldRef of this.biometricRefs) {
-          if (oldRef.accreditationId === acc.id && !oldRef.deletedAt) {
-            oldRef.deletedAt = nowIso;
-          }
-        }
-        const retentionDate = new Date(
-          now.getTime() + election.settings.biometricRetentionDays * 24 * 60 * 60 * 1000
-        ).toISOString();
-        this.biometricRefs.push({
-          id: `bio_${crypto.randomUUID().slice(0, 8)}`,
-          accreditationId: acc.id,
-          studentId: student.id,
-          providerName: enroll.providerName,
-          providerReferenceToken: encryptBiometricReference(enroll.referenceToken),
-          livenessPassed: true,
-          confidence: enroll.confidence,
-          enrolledAt: nowIso,
-          retentionExpiresAt: retentionDate,
-          deletedAt: null,
-        });
-        acc.ndpaConsentAccepted = true;
-        acc.ndpaConsentAt = nowIso;
-        acc.updatedAt = nowIso;
-      }
-    } else {
-      // 1:1 Facial Matching against student's own enrolled encrypted reference ONLY
-      if (!existingBio) {
-        throw new DomainError(
-          'No enrolled biometric reference found. Complete facial enrollment first or request manual review.',
-          400
-        );
-      }
-      const decryptedRef = decryptBiometricReference(existingBio.providerReferenceToken);
-      const verify = await this.biometricProvider.verifyFace({
-        studentId: student.id,
-        referenceToken: decryptedRef,
-        captureToken: input.captureToken,
-        providerSessionId: session.providerSessionId,
-      });
-      overallStatus = verify.outcome;
-      providerResultRef = verify.providerResultRef;
-      confidence = verify.confidence;
-      failureCategory = verify.failureCategory;
-      message = verify.message;
-      livenessOutcome =
-        verify.outcome === 'provider_unavailable'
-          ? 'unavailable'
-          : verify.livenessPassed
-            ? 'passed'
-            : 'failed';
-      matchOutcome =
-        verify.outcome === 'provider_unavailable'
-          ? 'unavailable'
-          : verify.matched
-            ? 'matched'
-            : verify.livenessPassed
-              ? 'mismatch'
-              : 'not_applicable';
-    }
-
-    session.status = overallStatus;
-    session.completedAt = nowIso;
-
-    const resultRecord: FacialResultInternal = {
-      id: `fvr_${crypto.randomUUID().slice(0, 10)}`,
-      sessionId: session.id,
-      sessionReference: session.sessionReference,
-      electionId: election.id,
-      studentId: student.id,
-      purpose: session.purpose,
-      providerName: session.providerName,
-      providerResultRef,
-      livenessOutcome,
-      matchOutcome,
-      overallStatus,
-      failureCategory,
-      confidence,
-      verifiedAt: nowIso,
-      message,
-    };
-    this.facialResults.unshift(resultRecord);
-
-    if (overallStatus === 'verified') {
-      retry.failedAttempts = 0;
-      retry.cooldownUntil = null;
-      this.recordAudit({
-        electionId: election.id,
-        actorName: student.fullName,
-        actorRole: 'student',
-        action: `verification.${session.purpose}_verified`,
-        targetType: 'facial_verification_session',
-        targetId: session.id,
-        details: `Facial verification (${session.purpose}) succeeded for ${student.matricNumber} via ${session.providerName} (ref ${session.sessionReference}).`,
-      });
-      await this.safeNotify({
-        eventType: 'facial_verification_completed',
-        recipientLabel: student.matricNumber,
-        email: student.verifiedEmail,
-        phone: student.verifiedPhone,
-        title: 'Facial Identity Verification Completed',
-        body: `Your ${session.purpose.replace(/_/g, ' ')} facial check for ${election.title} was recorded as Verified (Ref: ${session.sessionReference}).`,
-      });
-    } else if (overallStatus === 'provider_unavailable') {
-      this.recordSecurityEvent({
-        electionId: election.id,
-        severity: 'warning',
-        category: 'biometric_provider_unavailable',
-        actorLabel: student.matricNumber,
-        actorRole: 'student',
-        summary: `Biometric provider unavailable during ${session.purpose} for ${student.matricNumber} (${failureCategory ?? 'unavailable'}).`,
-      });
-    } else {
-      retry.failedAttempts += 1;
-      const maxRetries = Math.max(2, election.settings.maxBiometricRetries);
-      if (retry.failedAttempts >= maxRetries) {
-        // Temporary 2-minute cooldown (never permanent lockout on accidental failures)
-        retry.cooldownUntil = now.getTime() + 2 * 60 * 1000;
-        this.recordSecurityEvent({
-          electionId: election.id,
-          severity: 'high',
-          category: 'biometric_retry_limit',
-          actorLabel: student.matricNumber,
-          actorRole: 'student',
-          summary: `${student.matricNumber} reached ${retry.failedAttempts} failed facial verification attempts (${failureCategory ?? 'failed'}). Temporary cooldown applied.`,
-        });
-        await this.safeNotify({
-          eventType: 'verification_requires_assistance',
-          recipientLabel: student.matricNumber,
-          email: student.verifiedEmail,
-          phone: student.verifiedPhone,
-          title: 'Verification Assistance Available',
-          body: `Multiple failed facial verification attempts occurred on your account for ${election.title}. Wait for the short cooldown or submit a Manual Verification Review request.`,
-        });
-      } else {
-        this.recordSecurityEvent({
-          electionId: election.id,
-          severity: 'warning',
-          category: 'biometric_verification_failed',
-          actorLabel: student.matricNumber,
-          actorRole: 'student',
-          summary: `Facial verification (${session.purpose}) failed for ${student.matricNumber}: ${failureCategory ?? 'failed'} (attempt ${retry.failedAttempts}/${maxRetries}).`,
-        });
-      }
-    }
-
-    const { electionId: _e, studentId: _s, confidence: _c, ...safeView } = resultRecord;
-    return safeView;
-  }
-
-  async requestManualVerificationReview(
-    studentId: string,
-    input: { electionId: string; reason: string }
-  ): Promise<ManualVerificationReviewView> {
-    const election = this.elections.find((e) => e.id === input.electionId);
-    if (!election) throw new DomainError('Election not found.', 404);
-    const student = this.students.find((s) => s.id === studentId);
-    const gate = this.evaluatePhase5EligibilityGate(student, election);
-    if (!gate.allowed || !student) {
-      throw new DomainError(gate.reasons[0] || 'Student is not eligible to request manual review.', 403);
-    }
-
-    const existingPending = this.manualReviews.find(
-      (m) => m.electionId === election.id && m.studentId === student.id && m.status === 'pending'
-    );
-    if (existingPending) {
-      throw new DomainError('You already have a pending manual verification review request.', 409);
-    }
-
-    const cleanReason = sanitizePlainText(input.reason, 600);
-    const review: ManualReviewInternal = {
-      id: `mvr_${crypto.randomUUID().slice(0, 8)}`,
-      electionId: election.id,
-      studentId: student.id,
-      departmentId: student.departmentId,
-      studentMatric: student.matricNumber,
-      studentName: student.fullName,
-      departmentCode: student.departmentCode,
-      academicLevel: student.academicLevel,
-      reason: cleanReason,
-      status: 'pending',
-      reviewedBy: null,
-      reviewedRole: null,
-      reviewReason: null,
-      reviewedAt: null,
+  private appendApprovalHistory(input: {
+    studentAccountId: string;
+    student: StudentRecord;
+    officerId: string | null;
+    officerName: string;
+    officerRole: string;
+    action: StudentApprovalActionType;
+    previousStatus: StudentAccountStatus;
+    newStatus: StudentAccountStatus;
+    reason: string;
+    batchId?: string | null;
+  }): StudentApprovalHistoryEntry {
+    const entry: StudentApprovalHistoryEntry = Object.freeze({
+      id: `ah_${crypto.randomUUID().slice(0, 8)}`,
+      studentAccountId: input.studentAccountId,
+      studentId: input.student.id,
+      studentMatric: input.student.matricNumber,
+      studentName: input.student.fullName,
+      departmentCode: input.student.departmentCode,
+      officerId: input.officerId,
+      officerName: input.officerName,
+      officerRole: input.officerRole,
+      action: input.action,
+      previousStatus: input.previousStatus,
+      newStatus: input.newStatus,
+      reason: sanitizePlainText(input.reason, 500),
+      batchId: input.batchId ?? null,
       createdAt: this.now().toISOString(),
-    };
-    this.manualReviews.unshift(review);
-
-    this.recordAudit({
-      electionId: election.id,
-      actorName: student.fullName,
-      actorRole: 'student',
-      action: 'verification.manual_review_requested',
-      targetType: 'manual_verification_review',
-      targetId: review.id,
-      details: `Manual verification assistance requested by ${student.matricNumber} (${student.departmentCode}).`,
     });
-
-    await this.safeNotify({
-      eventType: 'verification_requires_assistance',
-      recipientLabel: student.matricNumber,
-      email: student.verifiedEmail,
-      phone: student.verifiedPhone,
-      title: 'Manual Verification Review Requested',
-      body: `Your assistance request (${review.id}) for ${election.title} has been queued for an authorized Election Officer.`,
-    });
-
-    const { studentId: _sid, departmentId: _did, ...safe } = review;
-    return safe;
+    this.approvalHistory.unshift(entry);
+    return entry;
   }
 
-  async deleteStudentBiometricReference(
-    studentId: string,
-    input: { electionId: string; reason: string }
-  ): Promise<{ deletedCount: number; message: string }> {
-    const student = this.students.find((s) => s.id === studentId);
-    if (!student) throw new DomainError('Student record not found.', 404);
-    const acc = this.accreditations.find(
-      (a) => a.electionId === input.electionId && a.studentId === student.id
-    );
-    if (!acc) return { deletedCount: 0, message: 'No active biometric reference found.' };
-
-    const activeRefs = this.biometricRefs.filter(
-      (b) => b.accreditationId === acc.id && !b.deletedAt
-    );
-    const nowIso = this.now().toISOString();
-    for (const ref of activeRefs) {
-      try {
-        await this.biometricProvider.deleteReference(
-          decryptBiometricReference(ref.providerReferenceToken)
-        );
-      } catch {
-        // Record local deletion regardless of remote timeout
-      }
-      ref.deletedAt = nowIso;
+  /**
+   * Look up non-PII official register match preview for registration (anti-enumeration safe:
+   * only confirms faculty/department/level format when exact matric exists without revealing emails/phones).
+   */
+  lookupRegisterForRegistration(matricNumber: string): {
+    found: boolean;
+    alreadyRegistered: boolean;
+    official: {
+      fullName: string;
+      matricNumber: string;
+      departmentId: string;
+      departmentCode: string;
+      departmentName: string;
+      academicLevel: number;
+      academicSession: string;
+      studentStatus: string;
+    } | null;
+  } {
+    const norm = matricNumber.trim().toUpperCase();
+    const stu = this.students.find((s) => s.matricNumber.toUpperCase() === norm);
+    if (!stu) {
+      return { found: false, alreadyRegistered: false, official: null };
     }
-
-    this.recordAudit({
-      electionId: input.electionId,
-      actorName: student.fullName,
-      actorRole: 'student',
-      action: 'biometrics.student_deletion_executed',
-      targetType: 'biometric_reference',
-      targetId: acc.id,
-      details: `Student requested biometric reference deletion for ${student.matricNumber} (${activeRefs.length} reference(s) revoked). Reason: ${sanitizePlainText(input.reason, 300)}`,
-    });
-
+    const existingAcc = this.studentAccounts.find((a) => a.studentId === stu.id);
     return {
-      deletedCount: activeRefs.length,
-      message:
-        activeRefs.length > 0
-          ? 'Your encrypted biometric reference token has been marked deleted. You will need fresh verification before voting-day authentication unless manual review is approved.'
-          : 'No active biometric reference token was present.',
-    };
-  }
-
-  /**
-   * Transactional Voting Credential Issuance (Section 6).
-   * - Requires official register eligibility, active accreditation, and passed facial verification (or approved manual review).
-   * - Uses mutex lock + idempotency key to prevent duplicate issuance during simultaneous requests.
-   * - Enforces strictly ONE active credential per student per election and UNIQUE credential hashes.
-   * - Returns plaintext credential ONCE — NEVER stored in plaintext, NEVER sent via SMS/email, NEVER logged.
-   */
-  async issueVotingCredential(
-    studentId: string,
-    input: { electionId: string; idempotencyKey: string; deviceLabel?: string }
-  ): Promise<{
-    credential: VotingCredentialMetaView;
-    votingAccessCredential: string;
-    displayedOnceWarning: string;
-  }> {
-    this.assertVotingCodePepperConfigured();
-    const lockKey = `${input.electionId}:${studentId}`;
-    if (this.activeCredentialLocks.has(lockKey)) {
-      throw new DomainError('A credential issuance transaction is already in progress. Please wait.', 409);
-    }
-    this.activeCredentialLocks.add(lockKey);
-
-    try {
-      const election = this.elections.find((e) => e.id === input.electionId);
-      if (!election) throw new DomainError('Election not found.', 404);
-      const student = this.students.find((s) => s.id === studentId);
-      const gate = this.evaluatePhase5EligibilityGate(student, election);
-      if (!gate.allowed || !student) {
-        throw new DomainError(gate.reasons[0] || 'Student is not eligible for a voting credential.', 403);
-      }
-
-      if (this.credentialIdempotencyKeys.has(input.idempotencyKey)) {
-        throw new DomainError(
-          'Duplicate credential issuance request detected (idempotency key already used). Plaintext credentials cannot be re-displayed.',
-          409
-        );
-      }
-
-      const existingActive = this.votingCreds.find((vc) => {
-        if (vc.electionId !== election.id || vc.studentId !== student.id) return false;
-        const st = this.resolveCredentialStatus(vc);
-        return st === 'active' || st === 'issued';
-      });
-      if (existingActive) {
-        throw new DomainError(
-          `An active voting credential (${existingActive.publicCredentialId ?? existingActive.id}) already exists for this election. Use the secure recovery flow if you lost it.`,
-          409
-        );
-      }
-
-      const acc = this.accreditations.find(
-        (a) => a.electionId === election.id && a.studentId === student.id && a.status === 'accredited'
-      );
-      if (!acc) throw new DomainError('Completed accreditation is required before credential issuance.', 403);
-
-      const bio = this.biometricRefs.find((b) => b.accreditationId === acc.id && !b.deletedAt && b.livenessPassed);
-      const retry = this.getRetryBucket(election.id, student.id);
-      const entitlement = this.entitlements.find(
-        (en) => en.electionId === election.id && en.studentId === student.id
-      );
-      const manualApproved = Boolean(retry.manualReviewApproved || entitlement?.manualBiometricOverride);
-
-      if (election.settings.requireBiometricAccreditation && !bio && !manualApproved) {
-        throw new DomainError(
-          'Successful facial identity verification (or an approved manual verification review) is required before a voting credential can be issued.',
-          403
-        );
-      }
-
-      const latestVerifiedSession = this.facialSessions.find(
-        (s) => s.electionId === election.id && s.studentId === student.id && s.status === 'verified'
-      );
-
-      const { record, plainCode } = this.mintUniqueVotingCredential({
-        electionId: election.id,
-        studentId: student.id,
-        expiresAt: election.votingClosesAt,
-        verificationSessionId: latestVerifiedSession?.id ?? null,
-        idempotencyKey: input.idempotencyKey,
-        replacesCredentialId: null,
-      });
-
-      this.credentialIdempotencyKeys.set(input.idempotencyKey, {
-        publicCredentialId: record.publicCredentialId!,
-        issuedAt: record.issuedAt,
-      });
-
-      // Ensure voting entitlement exists (still NOT consumed/redeemed until Phase 6)
-      if (!entitlement) {
-        this.entitlements.push({
-          id: `ent_${crypto.randomUUID().slice(0, 8)}`,
-          electionId: election.id,
-          studentId: student.id,
-          canVote: true,
-          biometricVerifiedForVoting: false,
-          biometricRetryCount: 0,
-          manualBiometricOverride: manualApproved,
-          votingAuthUnlockedAt: null,
-          consumedAt: null,
-        });
-      } else {
-        entitlement.canVote = true;
-      }
-
-      this.credentialEvents.unshift({
-        id: `cev_${crypto.randomUUID().slice(0, 8)}`,
-        eventType: 'issued',
-        publicCredentialId: record.publicCredentialId!,
-        studentMatric: student.matricNumber,
-        departmentCode: student.departmentCode,
-        actorLabel: student.fullName,
-        actorRole: 'student',
-        details: bio
-          ? 'Voting credential issued after 1:1 facial enrollment & liveness verification.'
-          : 'Voting credential issued after approved manual verification review.',
-        createdAt: record.issuedAt,
-      });
-
-      this.recordAudit({
-        electionId: election.id,
-        actorName: student.fullName,
-        actorRole: 'student',
-        action: 'credential.issued',
-        targetType: 'voting_credential',
-        targetId: record.publicCredentialId!,
-        details: `Issued unique hashed voting credential ${record.publicCredentialId} for ${student.matricNumber} (${student.departmentCode}). Plaintext not stored or logged.`,
-      });
-
-      await this.safeNotify({
-        eventType: 'voting_credential_issued',
-        recipientLabel: student.matricNumber,
-        email: student.verifiedEmail,
-        phone: student.verifiedPhone,
-        title: 'Voting Credential Issued',
-        body: `Your unique voting credential (${record.publicCredentialId}) for ${election.title} has been issued. For your security, the secret credential is never sent via email or SMS.`,
-      });
-
-      return {
-        credential: this.toCredentialMetaView(record),
-        votingAccessCredential: plainCode,
-        displayedOnceWarning:
-          'Save this voting credential securely right now. It is displayed only once, stored strictly as a salted cryptographic hash, never sent via SMS/email, and cannot be viewed by administrators.',
-      };
-    } finally {
-      this.activeCredentialLocks.delete(lockKey);
-    }
-  }
-
-  private mintUniqueVotingCredential(input: {
-    electionId: string;
-    studentId: string;
-    expiresAt: string | null;
-    verificationSessionId: string | null;
-    idempotencyKey: string | null;
-    replacesCredentialId: string | null;
-  }): { record: VotingCredentialRecord; plainCode: string } {
-    for (let attempt = 0; attempt < 12; attempt++) {
-      const plainCode = generateVotingAccessCode(16);
-      const normalized = normalizeVotingCode(plainCode);
-      const { hash, salt } = hashSecretWithSalt(normalized);
-      const collision = this.votingCreds.some(
-        (vc) => vc.electionId === input.electionId && vc.codeHash === hash
-      );
-      if (!collision) {
-        const nowIso = this.now().toISOString();
-        const record: VotingCredentialRecord = {
-          id: `vc_${crypto.randomUUID().slice(0, 10)}`,
-          publicCredentialId: generatePublicCredentialId(2026),
-          electionId: input.electionId,
-          studentId: input.studentId,
-          codeHash: hash,
-          codeSalt: salt,
-          status: 'active',
-          isActive: true,
-          failedAttempts: 0,
-          lockedUntil: null,
-          issuedAt: nowIso,
-          expiresAt: input.expiresAt,
-          lastValidatedAt: null,
-          suspendedAt: null,
-          suspendedReason: null,
-          revokedAt: null,
-          revokeReason: null,
-          replacesCredentialId: input.replacesCredentialId,
-          replacedByCredentialId: null,
-          redeemedAt: null,
-          verificationSessionId: input.verificationSessionId,
-          issuanceIdempotencyKey: input.idempotencyKey,
-        };
-        this.votingCreds.push(record);
-        return { record, plainCode };
-      }
-    }
-    throw new DomainError('Unable to generate a unique voting credential hash. Please retry.', 500);
-  }
-
-  /**
-   * Student Self-Service Credential Recovery (Section 8).
-   * Requires fresh identity re-verification (or officer-authorized recovery).
-   * Atomically revokes the previous credential and records the replacement chain.
-   */
-  async recoverStudentVotingCredential(
-    studentId: string,
-    input: {
-      electionId: string;
-      verificationSessionId?: string;
-      captureToken?: string;
-      confirmRevokePrevious: boolean;
-      reason: string;
-      idempotencyKey: string;
-    }
-  ): Promise<{
-    previousPublicCredentialId: string | null;
-    credential: VotingCredentialMetaView;
-    votingAccessCredential: string;
-    message: string;
-  }> {
-    this.assertVotingCodePepperConfigured();
-    const lockKey = `${input.electionId}:${studentId}`;
-    if (this.activeCredentialLocks.has(lockKey)) {
-      throw new DomainError('A credential transaction is already in progress. Please wait.', 409);
-    }
-    this.activeCredentialLocks.add(lockKey);
-
-    try {
-      if (!input.confirmRevokePrevious) {
-        throw new DomainError('You must confirm revocation of your previous credential.', 400);
-      }
-      if (this.credentialIdempotencyKeys.has(input.idempotencyKey)) {
-        throw new DomainError('Duplicate recovery request blocked (idempotency key already used).', 409);
-      }
-
-      const election = this.elections.find((e) => e.id === input.electionId);
-      if (!election) throw new DomainError('Election not found.', 404);
-      const student = this.students.find((s) => s.id === studentId);
-      const gate = this.evaluatePhase5EligibilityGate(student, election);
-      if (!gate.allowed || !student) {
-        throw new DomainError(gate.reasons[0] || 'Student is not eligible for credential recovery.', 403);
-      }
-
-      const participation = this.participations.find(
-        (p) => p.electionId === election.id && p.studentId === student.id
-      );
-      if (participation) {
-        throw new DomainError('A ballot has already been recorded for this account. Credential recovery is blocked.', 409);
-      }
-
-      const retry = this.getRetryBucket(election.id, student.id);
-      let usedSessionId: string | null = null;
-
-      if (input.verificationSessionId) {
-        const sess = this.facialSessions.find(
-          (s) =>
-            s.id === input.verificationSessionId &&
-            s.studentId === student.id &&
-            s.electionId === election.id &&
-            s.purpose === 'credential_recovery' &&
-            s.status === 'verified' &&
-            !s.consumedForRecovery
-        );
-        if (!sess) {
-          throw new DomainError(
-            'Fresh passed facial re-verification is required for credential recovery. Matriculation number alone is not sufficient.',
-            403
-          );
-        }
-        sess.consumedForRecovery = true;
-        usedSessionId = sess.id;
-      } else if (input.captureToken) {
-        const acc = this.accreditations.find(
-          (a) => a.electionId === election.id && a.studentId === student.id && a.status === 'accredited'
-        );
-        const bio = acc
-          ? this.biometricRefs.find((b) => b.accreditationId === acc.id && !b.deletedAt)
-          : undefined;
-        if (!bio) {
-          throw new DomainError(
-            'No enrolled biometric reference found. Request authorized manual recovery from an Election Officer.',
-            403
-          );
-        }
-        const verify = await this.biometricProvider.verifyFace({
-          studentId: student.id,
-          referenceToken: decryptBiometricReference(bio.providerReferenceToken),
-          captureToken: input.captureToken,
-        });
-        if (!verify.success) {
-          throw new DomainError(verify.message, verify.outcome === 'provider_unavailable' ? 503 : 401);
-        }
-      } else if (!retry.recoveryAuthorized) {
-        throw new DomainError(
-          'Identity re-verification is required before recovering your voting credential. Complete a fresh facial check or request officer authorization.',
-          403
-        );
-      }
-
-      // Limit excessive recoveries (suspicious activity monitoring)
-      const priorRevocations = this.votingCreds.filter(
-        (vc) =>
-          vc.electionId === election.id &&
-          vc.studentId === student.id &&
-          this.resolveCredentialStatus(vc) === 'revoked'
-      ).length;
-      if (priorRevocations >= 3) {
-        this.recordSecurityEvent({
-          electionId: election.id,
-          severity: 'high',
-          category: 'excessive_credential_recovery',
-          actorLabel: student.matricNumber,
-          actorRole: 'student',
-          summary: `${student.matricNumber} exceeded self-service credential recovery threshold (${priorRevocations} prior revocations).`,
-        });
-        await this.safeNotify({
-          eventType: 'suspicious_account_activity',
-          recipientLabel: student.matricNumber,
-          email: student.verifiedEmail,
-          phone: student.verifiedPhone,
-          title: 'Security Notice: Repeated Recovery Attempts',
-          body: `Repeated credential recovery requests were blocked on your account for ${election.title}. Contact the Election Committee directly if this was you.`,
-        });
-        throw new DomainError(
-          'Maximum self-service recovery limit reached. Please contact the Election Committee for authorized assistance.',
-          429
-        );
-      }
-
-      const nowIso = this.now().toISOString();
-      const cleanReason = sanitizePlainText(input.reason, 400);
-      let previousCred: VotingCredentialRecord | null = null;
-
-      // Revoke ALL currently active/issued/suspended credentials for this student+election
-      for (const vc of this.votingCreds) {
-        if (vc.electionId === election.id && vc.studentId === student.id) {
-          const st = this.resolveCredentialStatus(vc);
-          if (st === 'active' || st === 'issued' || st === 'suspended') {
-            previousCred = vc;
-            vc.status = 'revoked';
-            vc.isActive = false;
-            vc.revokedAt = nowIso;
-            vc.revokeReason = `Superseded by recovery: ${cleanReason}`;
-          }
-        }
-      }
-
-      const { record, plainCode } = this.mintUniqueVotingCredential({
-        electionId: election.id,
-        studentId: student.id,
-        expiresAt: election.votingClosesAt,
-        verificationSessionId: usedSessionId,
-        idempotencyKey: input.idempotencyKey,
-        replacesCredentialId: previousCred?.id ?? null,
-      });
-
-      if (previousCred) {
-        previousCred.replacedByCredentialId = record.id;
-        this.credentialEvents.unshift({
-          id: `cev_${crypto.randomUUID().slice(0, 8)}`,
-          eventType: 'revoked',
-          publicCredentialId: previousCred.publicCredentialId ?? previousCred.id,
-          studentMatric: student.matricNumber,
-          departmentCode: student.departmentCode,
-          actorLabel: student.fullName,
-          actorRole: 'student',
-          details: `Old credential permanently revoked during recovery (${cleanReason}).`,
-          createdAt: nowIso,
-        });
-      }
-
-      // Invalidate any live voting auth sessions bound to the old revoked credential
-      for (const vas of this.voteAuthSessions) {
-        if (vas.electionId === election.id && vas.studentId === student.id && !vas.invalidatedAt) {
-          vas.invalidatedAt = nowIso;
-          vas.invalidationReason = 'credential_recovered_and_rotated';
-        }
-      }
-
-      // Consume one-time officer recovery authorization if used
-      retry.recoveryAuthorized = false;
-      this.credentialIdempotencyKeys.set(input.idempotencyKey, {
-        publicCredentialId: record.publicCredentialId!,
-        issuedAt: nowIso,
-      });
-
-      this.credentialEvents.unshift({
-        id: `cev_${crypto.randomUUID().slice(0, 8)}`,
-        eventType: 'recovered',
-        publicCredentialId: record.publicCredentialId!,
-        studentMatric: student.matricNumber,
-        departmentCode: student.departmentCode,
-        actorLabel: student.fullName,
-        actorRole: 'student',
-        details: `Replacement credential issued (replaced ${previousCred?.publicCredentialId ?? 'none'}). Reason: ${cleanReason}`,
-        createdAt: nowIso,
-      });
-
-      this.recordAudit({
-        electionId: election.id,
-        actorName: student.fullName,
-        actorRole: 'student',
-        action: 'credential.recovered',
-        targetType: 'voting_credential',
-        targetId: record.publicCredentialId!,
-        details: `Recovered voting credential for ${student.matricNumber}. Previous credential ${previousCred?.publicCredentialId ?? 'none'} revoked; replacement ${record.publicCredentialId} issued.`,
-      });
-
-      await this.safeNotify({
-        eventType: 'voting_credential_revoked',
-        recipientLabel: student.matricNumber,
-        email: student.verifiedEmail,
-        phone: student.verifiedPhone,
-        title: 'Previous Voting Credential Revoked',
-        body: `Your previous voting credential for ${election.title} was revoked and replaced with ${record.publicCredentialId}. If you did not request this, contact the Election Committee immediately.`,
-      });
-
-      return {
-        previousPublicCredentialId: previousCred?.publicCredentialId ?? null,
-        credential: this.toCredentialMetaView(record),
-        votingAccessCredential: plainCode,
-        message:
-          'Your previous voting credential has been permanently revoked and a new replacement credential issued. Copy and store it now — it will not be shown again.',
-      };
-    } finally {
-      this.activeCredentialLocks.delete(lockKey);
-    }
-  }
-
-  /**
-   * Election-Day Voter Authentication — Step 1: Credential Validation (Section 9).
-   * Uses generic anti-enumeration error messages and NEVER redeems/consumes the credential.
-   */
-  async checkVoteDayCredential(input: {
-    electionId: string;
-    matricNumber: string;
-    votingCredential: string;
-    clientIp?: string;
-  }): Promise<{
-    challengeId: string;
-    expiresAt: string;
-    requiresFacialVerification: boolean;
-    manualOverrideActive: boolean;
-    providerMode: StudentPhase5VerificationState['provider']['mode'];
-    providerDisplayName: string;
-    message: string;
-  }> {
-    this.assertVotingCodePepperConfigured();
-    const GENERIC_AUTH_ERROR =
-      'Authentication details could not be verified. Check your matriculation number and voting credential or contact the Election Committee.';
-
-    const election = this.elections.find((e) => e.id === input.electionId);
-    if (!election) throw new DomainError('Election not found.', 404);
-    if (election.status !== 'voting_open') {
-      throw new DomainError(
-        `Election-day authentication is closed. Current election status: ${election.status.replace(/_/g, ' ')}.`,
-        403
-      );
-    }
-
-    const now = this.now();
-    const nowMs = now.getTime();
-    const normalizedMatric = input.matricNumber.trim().toUpperCase();
-    const student = this.students.find((s) => s.matricNumber.toUpperCase() === normalizedMatric);
-    if (!student || !student.isEligible || !election.participatingDepartmentIds.includes(student.departmentId)) {
-      this.recordSecurityEvent({
-        electionId: election.id,
-        severity: 'warning',
-        category: 'vote_auth_invalid_identity',
-        actorLabel: normalizedMatric,
-        actorRole: 'anonymous',
-        summary: `Rejected election-day credential check for unrecognized or ineligible matriculation input.`,
-      });
-      throw new DomainError(GENERIC_AUTH_ERROR, 401);
-    }
-
-    const acc = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === student.id
-    );
-    if (!acc || acc.status !== 'accredited') {
-      this.recordSecurityEvent({
-        electionId: election.id,
-        severity: 'warning',
-        category: 'vote_auth_accreditation_blocked',
-        actorLabel: student.matricNumber,
-        actorRole: 'student',
-        summary: `Blocked election-day auth for ${student.matricNumber}: accreditation status is ${acc?.status ?? 'not_accredited'}.`,
-      });
-      throw new DomainError(GENERIC_AUTH_ERROR, 403);
-    }
-
-    const studentCreds = this.votingCreds.filter(
-      (vc) => vc.electionId === election.id && vc.studentId === student.id
-    );
-    const activeCred = studentCreds.find((vc) => {
-      const st = this.resolveCredentialStatus(vc);
-      return st === 'active' || st === 'issued';
-    });
-
-    if (!activeCred) {
-      throw new DomainError(GENERIC_AUTH_ERROR, 401);
-    }
-
-    if (activeCred.lockedUntil && activeCred.lockedUntil > nowMs) {
-      const waitSec = Math.ceil((activeCred.lockedUntil - nowMs) / 1000);
-      throw new DomainError(
-        `Temporary authentication cooldown active (${waitSec}s remaining) due to repeated failed attempts.`,
-        429
-      );
-    }
-
-    const normalizedCode = normalizeVotingCode(input.votingCredential);
-    const matchesActive = verifySecretWithSalt(normalizedCode, activeCred.codeHash, activeCred.codeSalt);
-
-    if (!matchesActive) {
-      // Check if student attempted an old revoked credential (for audit only — still generic user error!)
-      const matchesRevoked = studentCreds.some(
-        (vc) =>
-          vc.id !== activeCred.id &&
-          this.resolveCredentialStatus(vc) === 'revoked' &&
-          verifySecretWithSalt(normalizedCode, vc.codeHash, vc.codeSalt)
-      );
-
-      activeCred.failedAttempts += 1;
-      if (activeCred.failedAttempts >= election.settings.maxCodeAttempts) {
-        activeCred.lockedUntil = nowMs + 5 * 60 * 1000;
-        this.recordSecurityEvent({
-          electionId: election.id,
-          severity: 'high',
-          category: 'vote_auth_credential_lockout',
-          actorLabel: student.matricNumber,
-          actorRole: 'student',
-          summary: `Temporary 5-minute cooldown triggered for ${student.matricNumber} after ${activeCred.failedAttempts} failed credential attempts.`,
-        });
-        await this.safeNotify({
-          eventType: 'suspicious_account_activity',
-          recipientLabel: student.matricNumber,
-          email: student.verifiedEmail,
-          phone: student.verifiedPhone,
-          title: 'Security Alert: Failed Voting Authentication Attempts',
-          body: `Multiple incorrect voting credential attempts were detected on your account for ${election.title}. A temporary 5-minute cooldown has been applied.`,
-        });
-      } else {
-        this.recordSecurityEvent({
-          electionId: election.id,
-          severity: 'warning',
-          category: matchesRevoked ? 'vote_auth_revoked_credential' : 'vote_auth_wrong_credential',
-          actorLabel: student.matricNumber,
-          actorRole: 'student',
-          summary: matchesRevoked
-            ? `Rejected revoked credential attempt for ${student.matricNumber}.`
-            : `Incorrect voting credential attempt (${activeCred.failedAttempts}/${election.settings.maxCodeAttempts}) for ${student.matricNumber}.`,
-        });
-      }
-      throw new DomainError(GENERIC_AUTH_ERROR, 401);
-    }
-
-    // Credential is valid — reset failed counter, record lastValidatedAt (DO NOT redeem!)
-    activeCred.failedAttempts = 0;
-    activeCred.lockedUntil = null;
-    activeCred.lastValidatedAt = now.toISOString();
-
-    // Expire previous unused challenges for this student
-    for (const ch of this.voteDayChallenges) {
-      if (ch.electionId === election.id && ch.studentId === student.id && !ch.used) {
-        ch.used = true;
-      }
-    }
-
-    const entitlement = this.entitlements.find(
-      (en) => en.electionId === election.id && en.studentId === student.id
-    );
-    const retry = this.getRetryBucket(election.id, student.id);
-    const manualOverrideActive = Boolean(
-      entitlement?.manualBiometricOverride || retry.manualReviewApproved
-    );
-
-    const challengeExpiresMs = nowMs + 5 * 60 * 1000;
-    const challenge: VoteDayChallengeInternal = {
-      id: `vdc_${crypto.randomBytes(12).toString('hex')}`,
-      electionId: election.id,
-      studentId: student.id,
-      credentialId: activeCred.id,
-      publicCredentialId: activeCred.publicCredentialId ?? activeCred.id,
-      createdAt: now.toISOString(),
-      expiresAt: challengeExpiresMs,
-      used: false,
-      requiresBiometric: election.settings.requireBiometricVoting && !manualOverrideActive,
-      manualOverrideActive,
-    };
-    this.voteDayChallenges.unshift(challenge);
-
-    this.recordAudit({
-      electionId: election.id,
-      actorName: student.fullName,
-      actorRole: 'student',
-      action: 'vote_auth.credential_validated',
-      targetType: 'voting_credential',
-      targetId: challenge.publicCredentialId,
-      details: `Validated active voting credential ${challenge.publicCredentialId} for ${student.matricNumber}. Awaiting fresh facial re-verification. Credential NOT redeemed.`,
-    });
-
-    return {
-      challengeId: challenge.id,
-      expiresAt: new Date(challengeExpiresMs).toISOString(),
-      requiresFacialVerification: challenge.requiresBiometric,
-      manualOverrideActive,
-      providerMode: this.biometricProvider.providerMode,
-      providerDisplayName: this.biometricProvider.displayName,
-      message: challenge.requiresBiometric
-        ? 'Voting credential validated. Complete fresh facial re-verification to establish your authenticated voting session.'
-        : 'Voting credential validated with authorized manual review override. Confirm to establish your authenticated voting session.',
-    };
-  }
-
-  /**
-   * Election-Day Voter Authentication — Step 2: Fresh Facial Re-Verification + Session Creation.
-   * Establishes a short-lived (15 min) server-controlled voting authentication session.
-   * Does NOT submit or redeem any ballot (reserved for Phase 6).
-   */
-  async completeVoteDayAuthentication(input: {
-    challengeId: string;
-    captureToken: string;
-    clientIp?: string;
-    userAgent?: string;
-  }): Promise<{ sessionToken: string; session: VotingAuthSessionView }> {
-    const challenge = this.voteDayChallenges.find((c) => c.id === input.challengeId);
-    if (!challenge) {
-      throw new DomainError('Authentication challenge is invalid or expired. Start again.', 401);
-    }
-    const now = this.now();
-    const nowMs = now.getTime();
-    if (challenge.used) {
-      this.recordSecurityEvent({
-        electionId: challenge.electionId,
-        severity: 'high',
-        category: 'vote_auth_challenge_replay',
-        summary: `Blocked replay attempt on already-used voting authentication challenge ${challenge.id}.`,
-      });
-      throw new DomainError('Authentication challenge has already been used. Please start again.', 401);
-    }
-    if (nowMs > challenge.expiresAt) {
-      challenge.used = true;
-      throw new DomainError('Authentication challenge expired. Please re-enter your credential.', 401);
-    }
-
-    const election = this.elections.find((e) => e.id === challenge.electionId);
-    const student = this.students.find((s) => s.id === challenge.studentId);
-    const cred = this.votingCreds.find((vc) => vc.id === challenge.credentialId);
-    if (!election || !student || !cred) {
-      throw new DomainError('Authentication record not found.', 401);
-    }
-    if (election.status !== 'voting_open') {
-      throw new DomainError('Voting window is not currently open.', 403);
-    }
-    const acc = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === student.id && a.status === 'accredited'
-    );
-    if (!acc || !student.isEligible) {
-      throw new DomainError('Student accreditation is no longer active.', 403);
-    }
-    if (this.resolveCredentialStatus(cred) !== 'active') {
-      throw new DomainError('Voting credential is no longer active.', 401);
-    }
-
-    let verSessionId: string | null = null;
-    let authMethod: VotingAuthSessionView['authMethod'] = 'credential_and_manual_override';
-
-    if (challenge.requiresBiometric) {
-      const bio = this.biometricRefs.find(
-        (b) => b.accreditationId === acc.id && !b.deletedAt
-      );
-      if (!bio) {
-        throw new DomainError(
-          'No enrolled biometric reference found. Contact a Technical Officer for authorized manual recovery.',
-          403
-        );
-      }
-
-      const verify = await this.biometricProvider.verifyFace({
-        studentId: student.id,
-        referenceToken: decryptBiometricReference(bio.providerReferenceToken),
-        captureToken: input.captureToken,
-      });
-
-      const sessRef = `VAU-2026-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-      verSessionId = `fvs_${crypto.randomUUID().slice(0, 10)}`;
-      const nowIso = now.toISOString();
-
-      this.facialSessions.unshift({
-        id: verSessionId,
-        sessionReference: sessRef,
-        electionId: election.id,
-        studentId: student.id,
-        purpose: 'voting_auth',
-        providerName: verify.providerName,
-        providerSessionId: null,
-        status: verify.outcome,
-        privacyNoticeAcknowledged: true,
-        clientIpHash: input.clientIp ? hashOpaqueToken(input.clientIp) : null,
-        createdAt: nowIso,
-        expiresAt: nowIso,
-        completedAt: nowIso,
-      });
-
-      this.facialResults.unshift({
-        id: `fvr_${crypto.randomUUID().slice(0, 10)}`,
-        sessionId: verSessionId,
-        sessionReference: sessRef,
-        electionId: election.id,
-        studentId: student.id,
-        purpose: 'voting_auth',
-        providerName: verify.providerName,
-        providerResultRef: verify.providerResultRef,
-        livenessOutcome:
-          verify.outcome === 'provider_unavailable'
-            ? 'unavailable'
-            : verify.livenessPassed
-              ? 'passed'
-              : 'failed',
-        matchOutcome:
-          verify.outcome === 'provider_unavailable'
-            ? 'unavailable'
-            : verify.matched
-              ? 'matched'
-              : verify.livenessPassed
-                ? 'mismatch'
-                : 'not_applicable',
-        overallStatus: verify.outcome,
-        failureCategory: verify.failureCategory,
-        confidence: verify.confidence,
-        verifiedAt: nowIso,
-        message: verify.message,
-      });
-
-      if (!verify.success) {
-        const retry = this.getRetryBucket(election.id, student.id);
-        retry.failedAttempts += 1;
-        this.recordSecurityEvent({
-          electionId: election.id,
-          severity: verify.outcome === 'provider_unavailable' ? 'warning' : 'high',
-          category:
-            verify.outcome === 'provider_unavailable'
-              ? 'vote_auth_biometric_unavailable'
-              : 'vote_auth_biometric_failed',
-          actorLabel: student.matricNumber,
-          actorRole: 'student',
-          summary: `Election-day facial re-verification failed for ${student.matricNumber}: ${verify.failureCategory ?? verify.outcome}.`,
-        });
-        throw new DomainError(
-          verify.outcome === 'provider_unavailable'
-            ? 'Required facial verification service is currently unavailable. Please retry later or request manual recovery.'
-            : 'Fresh facial verification failed. Access to the voting stage has been denied.',
-          verify.outcome === 'provider_unavailable' ? 503 : 401
-        );
-      }
-
-      authMethod = 'credential_and_biometric';
-    }
-
-    // Consume the one-time challenge (prevents replay)
-    challenge.used = true;
-
-    // Invalidate any prior open voting auth sessions for this student+election
-    const nowIso = now.toISOString();
-    for (const prev of this.voteAuthSessions) {
-      if (prev.electionId === election.id && prev.studentId === student.id && !prev.invalidatedAt) {
-        prev.invalidatedAt = nowIso;
-        prev.invalidationReason = 'superseded_by_new_auth_session';
-      }
-    }
-
-    const sessionToken = generateOpaqueSessionToken();
-    const tokenHash = hashOpaqueToken(sessionToken);
-    const expiresAt = nowMs + 15 * 60 * 1000; // Short-lived 15-minute session
-    const expiresAtIso = new Date(expiresAt).toISOString();
-
-    const record: VoteAuthSessionInternal = {
-      id: `vas_${crypto.randomUUID().slice(0, 10)}`,
-      tokenHash,
-      electionId: election.id,
-      studentId: student.id,
-      credentialId: cred.id,
-      publicCredentialId: challenge.publicCredentialId,
-      verificationSessionId: verSessionId,
-      nonce: crypto.randomBytes(16).toString('hex'),
-      authMethod,
-      clientIpHash: input.clientIp ? hashOpaqueToken(input.clientIp) : null,
-      userAgentHash: input.userAgent ? hashOpaqueToken(input.userAgent) : null,
-      issuedAt: nowIso,
-      expiresAt,
-      expiresAtIso,
-      invalidatedAt: null,
-      invalidationReason: null,
-      replayDetected: false,
-    };
-    this.voteAuthSessions.unshift(record);
-
-    this.recordAudit({
-      electionId: election.id,
-      actorName: student.fullName,
-      actorRole: 'student',
-      action: 'vote_auth.session_established',
-      targetType: 'voting_auth_session',
-      targetId: record.id,
-      details: `Established short-lived election-day authentication session (${authMethod}) for ${student.matricNumber}. Credential remains unredeemed pending Phase 6 ballot commit.`,
-    });
-
-    return {
-      sessionToken,
-      session: this.toVoteAuthSessionView(record, election, student),
-    };
-  }
-
-  private toVoteAuthSessionView(
-    record: VoteAuthSessionInternal,
-    election: Election,
-    student: StudentRecord
-  ): VotingAuthSessionView {
-    return {
-      sessionId: record.id,
-      electionId: election.id,
-      electionTitle: election.title,
-      academicSession: election.academicSession,
-      studentFullName: student.fullName,
-      matricNumber: student.matricNumber,
-      departmentCode: student.departmentCode,
-      departmentName: student.departmentName,
-      publicCredentialId: record.publicCredentialId,
-      authMethod: record.authMethod,
-      issuedAt: record.issuedAt,
-      expiresAt: record.expiresAtIso,
-      phase6HandoffReady: true,
-      ballotSubmissionEnabled: false,
-      message:
-        'Identity and voting credential verified. Your short-lived authenticated voting session is active and ready for the Phase 6 ballot preparation stage. Your credential has NOT been consumed.',
-    };
-  }
-
-  validateVoteAuthSession(sessionToken: string): VotingAuthSessionView {
-    if (!sessionToken || sessionToken.length < 16) {
-      throw new DomainError('No active voting authentication session found.', 401);
-    }
-    const tokenHash = hashOpaqueToken(sessionToken);
-    const record = this.voteAuthSessions.find((s) => s.tokenHash === tokenHash);
-    if (!record) {
-      throw new DomainError('Voting authentication session is invalid.', 401);
-    }
-    if (record.invalidatedAt) {
-      record.replayDetected = true;
-      this.recordSecurityEvent({
-        electionId: record.electionId,
-        severity: 'high',
-        category: 'vote_auth_session_replay',
-        summary: `Rejected replay attempt on invalidated voting authentication session ${record.id} (${record.invalidationReason ?? 'invalidated'}).`,
-      });
-      throw new DomainError('Voting authentication session has been invalidated or already used.', 401);
-    }
-    if (this.now().getTime() > record.expiresAt) {
-      record.invalidatedAt = this.now().toISOString();
-      record.invalidationReason = 'expired';
-      throw new DomainError('Voting authentication session has expired. Please authenticate again.', 401);
-    }
-    const election = this.elections.find((e) => e.id === record.electionId);
-    const student = this.students.find((s) => s.id === record.studentId);
-    const cred = this.votingCreds.find((vc) => vc.id === record.credentialId);
-    if (!election || !student || !cred || this.resolveCredentialStatus(cred) !== 'active') {
-      throw new DomainError('Voting authentication session is no longer valid.', 401);
-    }
-    const acc = this.accreditations.find(
-      (a) => a.electionId === election.id && a.studentId === student.id && a.status === 'accredited'
-    );
-    if (!acc) {
-      throw new DomainError('Accreditation status is no longer active.', 403);
-    }
-    return this.toVoteAuthSessionView(record, election, student);
-  }
-
-  invalidateVoteAuthSession(sessionToken: string, reason = 'user_signed_out'): void {
-    if (!sessionToken) return;
-    const tokenHash = hashOpaqueToken(sessionToken);
-    const record = this.voteAuthSessions.find((s) => s.tokenHash === tokenHash);
-    if (record && !record.invalidatedAt) {
-      record.invalidatedAt = this.now().toISOString();
-      record.invalidationReason = reason;
-    }
-  }
-
-  /** Authorized accreditation status update (suspend / revoke / reinstate) with mandatory audit reason. */
-  adminSetAccreditationStatus(
-    actor: AuthSessionUser,
-    electionId: string,
-    studentId: string,
-    status: AccreditationStatus,
-    reason: string
-  ): { studentId: string; status: AccreditationStatus } {
-    this.assertAdminPerm(actor, 'manage_accreditation');
-    if (reason.trim().length < 8) {
-      throw new DomainError('A documented reason (min 8 characters) is required.', 400);
-    }
-    const student = this.students.find((s) => s.id === studentId);
-    if (!student) throw new DomainError('Student not found.', 404);
-    if (actor.departmentId && student.departmentId !== actor.departmentId) {
-      throw new DomainError('You may only update accreditation for students in your assigned department.', 403);
-    }
-    const nowIso = this.now().toISOString();
-    let acc = this.accreditations.find(
-      (a) => a.electionId === electionId && a.studentId === student.id
-    );
-    if (!acc) {
-      acc = {
-        id: `acc_${crypto.randomUUID().slice(0, 8)}`,
-        electionId,
-        studentId: student.id,
-        status,
-        ndpaConsentAccepted: false,
-        ndpaConsentAt: null,
-        verificationMethod: 'biometric',
-        manualRecoveryReason: null,
-        accreditedAt: status === 'accredited' ? nowIso : null,
-        updatedAt: nowIso,
-      };
-      this.accreditations.push(acc);
-    } else {
-      acc.status = status;
-      acc.updatedAt = nowIso;
-    }
-
-    if (status === 'suspended' || status === 'revoked') {
-      for (const vas of this.voteAuthSessions) {
-        if (vas.electionId === electionId && vas.studentId === student.id && !vas.invalidatedAt) {
-          vas.invalidatedAt = nowIso;
-          vas.invalidationReason = `accreditation_${status}`;
-        }
-      }
-    }
-
-    this.recordAudit({
-      electionId,
-      actorName: actor.fullName,
-      actorRole: actor.role!,
-      action: `accreditation.status_${status}`,
-      targetType: 'accreditation',
-      targetId: acc.id,
-      details: `Set accreditation status for ${student.matricNumber} to ${status}. Reason: ${sanitizePlainText(reason, 400)}`,
-    });
-
-    return { studentId: student.id, status };
-  }
-
-  /**
-   * Administrative Verification Dashboard (Section 11).
-   * Strictly aggregated + safe operational metadata:
-   * - ZERO plaintext voting credentials
-   * - ZERO credential hashes or salts
-   * - ZERO raw facial images, templates, or provider reference tokens
-   */
-  getAdminVerificationDashboard(
-    actor: AuthSessionUser,
-    electionId?: string,
-    filters?: { q?: string; departmentId?: string; level?: string; status?: string }
-  ): AdminVerificationDashboardPayload {
-    this.assertAdminPerm(actor, 'view_verification_dashboard');
-    const election = this.elections.find((e) => e.id === (electionId || this.elections[0]?.id));
-    if (!election) throw new DomainError('Election not found.', 404);
-
-    const scopedDepts = this.departments.filter(
-      (d) =>
-        election.participatingDepartmentIds.includes(d.id) &&
-        (!actor.departmentId || d.id === actor.departmentId)
-    );
-    const scopedDeptIds = new Set(scopedDepts.map((d) => d.id));
-    const scopedStudents = this.students.filter((s) => scopedDeptIds.has(s.departmentId));
-    const nowMs = this.now().getTime();
-
-    const allRows = scopedStudents.map((stu) => {
-      const acc = this.accreditations.find(
-        (a) => a.electionId === election.id && a.studentId === stu.id
-      );
-      const bio = acc
-        ? this.biometricRefs.find((b) => b.accreditationId === acc.id && !b.deletedAt && b.livenessPassed)
-        : undefined;
-      const retry = this.getRetryBucket(election.id, stu.id);
-      const ent = this.entitlements.find(
-        (en) => en.electionId === election.id && en.studentId === stu.id
-      );
-      const manualApproved = Boolean(retry.manualReviewApproved || ent?.manualBiometricOverride);
-      const pendingReview = this.manualReviews.some(
-        (m) => m.electionId === election.id && m.studentId === stu.id && m.status === 'pending'
-      );
-      const latestResult = this.facialResults.find(
-        (r) => r.electionId === election.id && r.studentId === stu.id
-      );
-      const stuCreds = this.votingCreds
-        .filter((vc) => vc.electionId === election.id && vc.studentId === stu.id)
-        .sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
-      const latestCred = stuCreds[0] ?? null;
-      const activeCred = stuCreds.find((vc) => {
-        const st = this.resolveCredentialStatus(vc);
-        return st === 'active' || st === 'issued';
-      });
-      const revokedCount = stuCreds.filter((vc) => {
-        const st = this.resolveCredentialStatus(vc);
-        return st === 'revoked' || st === 'suspended';
-      }).length;
-
-      let verificationStatus: FacialVerificationOutcome | 'not_started' = 'not_started';
-      if (bio || manualApproved) verificationStatus = 'verified';
-      else if (pendingReview) verificationStatus = 'requires_manual_review';
-      else if (latestResult) verificationStatus = latestResult.overallStatus;
-
-      return {
-        studentId: stu.id,
-        matricNumber: stu.matricNumber,
+      found: true,
+      alreadyRegistered: Boolean(existingAcc),
+      official: {
         fullName: stu.fullName,
+        matricNumber: stu.matricNumber,
         departmentId: stu.departmentId,
         departmentCode: stu.departmentCode,
         departmentName: stu.departmentName,
         academicLevel: stu.academicLevel,
-        accreditationStatus: (acc?.status ?? 'not_accredited') as AccreditationStatus,
-        verificationStatus,
-        biometricEnrolled: Boolean(bio),
-        manualReviewApproved: manualApproved,
-        recoveryAuthorized: retry.recoveryAuthorized,
-        failedVerificationAttempts: retry.failedAttempts,
-        cooldownUntilIso:
-          retry.cooldownUntil && retry.cooldownUntil > nowMs
-            ? new Date(retry.cooldownUntil).toISOString()
-            : null,
-        publicCredentialId: (activeCred ?? latestCred)?.publicCredentialId ?? null,
-        credentialStatus: activeCred
-          ? this.resolveCredentialStatus(activeCred)
-          : latestCred
-            ? this.resolveCredentialStatus(latestCred)
-            : null,
-        credentialIssuedAt: (activeCred ?? latestCred)?.issuedAt ?? null,
-        credentialLastValidatedAt: (activeCred ?? latestCred)?.lastValidatedAt ?? null,
-        revokedCount,
-      };
+        academicSession: stu.academicSession ?? '2025/2026',
+        studentStatus: stu.studentStatus ?? 'active',
+      },
+    };
+  }
+
+  /**
+   * Student Account Registration (Section 3 & 5).
+   * - Validates matriculation number against the authoritative official student register.
+   * - NEVER trusts browser-submitted fullName / department / level to overwrite the official register.
+   * - Accepts ANY valid email address (Gmail, Yahoo, Outlook, university email).
+   * - Prevents duplicate accounts per matriculation number AND per email address.
+   * - Runs Smart Register Matching (`exact_match` vs `discrepancy_flagged`).
+   * - NEVER automatically approves the student! Always places account in `pending_admin_approval`.
+   */
+  async registerStudentAccount(
+    kind: 'student' | 'candidate',
+    input: {
+      matricNumber: string;
+      email: string;
+      password: string;
+      phone?: string | null;
+      fullName?: string;
+      departmentId?: string;
+      academicLevel?: number;
+    }
+  ): Promise<{
+    user: AuthSessionUser;
+    accountStatus: StudentAccountStatus;
+    registerMatchStatus: RegisterMatchStatus;
+    matchLabel: string;
+    discrepancies: RegisterMatchDiscrepancy[];
+    statusMessage: string;
+  }> {
+    const normMatric = input.matricNumber.trim().toUpperCase();
+    const normEmail = input.email.trim().toLowerCase();
+    const cleanPhone = input.phone?.trim() || null;
+
+    if (!input.password || input.password.length < 8) {
+      throw new DomainError('Password must be at least 8 characters long.', 400);
+    }
+
+    const official = this.students.find((s) => s.matricNumber.toUpperCase() === normMatric);
+    if (!official) {
+      throw new DomainError(
+        'Matriculation number was not found in the official Engineering Faculty student register. Contact the Election Committee if you believe this is an error.',
+        403
+      );
+    }
+
+    // Strict Faculty boundary check (single Engineering Faculty)
+    const engFaculty = this.faculties[0];
+    if (engFaculty && official.facultyId !== engFaculty.id) {
+      throw new DomainError(
+        'Only students belonging to the official Faculty of Engineering register may register on DEPT-VOTE.',
+        403
+      );
+    }
+
+    if ((official.studentStatus ?? 'active') !== 'active') {
+      throw new DomainError(
+        `Your official student register status is "${official.studentStatus}". Only active students may register an account.`,
+        403
+      );
+    }
+
+    // Prevent duplicate accounts for the same matriculation number
+    const existingByStudent = this.studentAccounts.find((a) => a.studentId === official.id);
+    if (existingByStudent) {
+      throw new DomainError(
+        'An account already exists for this matriculation number. Please sign in or use Account Recovery instead of creating a duplicate account.',
+        409
+      );
+    }
+
+    // Prevent duplicate accounts for the same email address
+    const existingByEmail = this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail);
+    if (existingByEmail) {
+      throw new DomainError(
+        'An account with this email address already exists. Please sign in or use Account Recovery.',
+        409
+      );
+    }
+
+    // Smart Register Matching against authoritative official record (browser values are NEVER trusted)
+    const match = evaluateOfficialRegisterMatch(official, {
+      fullName: input.fullName,
+      departmentId: input.departmentId,
+      academicLevel: input.academicLevel,
+      email: normEmail,
+      phone: cleanPhone,
     });
 
-    const accreditedRows = allRows.filter((r) => r.accreditationStatus === 'accredited');
-    const totalAccredited = accreditedRows.length;
-    const successfullyVerified = accreditedRows.filter((r) => r.verificationStatus === 'verified').length;
-    const requiringFacialVerification = accreditedRows.filter(
-      (r) => r.verificationStatus !== 'verified'
-    ).length;
-    const failedAttempts = this.facialResults.filter(
-      (r) =>
-        r.electionId === election.id &&
-        (r.overallStatus === 'failed' || r.overallStatus === 'expired')
-    ).length;
-    const scopedReviews = this.manualReviews.filter(
-      (m) => m.electionId === election.id && scopedDeptIds.has(m.departmentId)
-    );
-    const pendingManualReviews = scopedReviews.filter((m) => m.status === 'pending').length;
+    const { hash, salt } = hashPasswordWithSalt(input.password);
+    const nowIso = this.now().toISOString();
+    const otpRequired = process.env.STUDENT_AUTH_REQUIRE_OTP?.trim().toLowerCase() === 'true';
+    const initialStatus: StudentAccountStatus =
+      otpRequired && isResendConfigured() ? 'pending_verification' : 'pending_admin_approval';
 
-    const scopedCreds = this.votingCreds.filter(
-      (vc) =>
-        vc.electionId === election.id &&
-        scopedStudents.some((s) => s.id === vc.studentId)
+    const account: StudentAccountInternal = {
+      id: `sacc_${crypto.randomBytes(6).toString('hex')}`,
+      studentId: official.id,
+      email: normEmail,
+      phone: cleanPhone ?? official.verifiedPhone,
+      emailVerified: false,
+      phoneVerified: false,
+      passwordHash: hash,
+      passwordSalt: salt,
+      accountStatus: initialStatus,
+      registerMatchStatus: match.matchStatus,
+      matchLabel: match.matchLabel,
+      submittedSnapshot: {
+        fullName: input.fullName?.trim() || undefined,
+        departmentId: input.departmentId?.trim() || undefined,
+        academicLevel: input.academicLevel,
+        email: normEmail,
+        phone: cleanPhone,
+      },
+      discrepancies: match.discrepancies,
+      assignedReviewerId: null,
+      assignedReviewerName: null,
+      latestDecisionReason: null,
+      approvedById: null,
+      approvedByName: null,
+      approvedAt: null,
+      recommendation: null,
+      registeredAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.studentAccounts.push(account);
+
+    this.appendApprovalHistory({
+      studentAccountId: account.id,
+      student: official,
+      officerId: null,
+      officerName: official.fullName,
+      officerRole: kind,
+      action: 'registered',
+      previousStatus: 'unregistered',
+      newStatus: initialStatus,
+      reason:
+        match.matchStatus === 'exact_match'
+          ? 'Student account registered with exact official register match (awaiting admin approval).'
+          : `Student account registered with ${match.discrepancies.length} discrepancy flag(s) queued for manual review.`,
+    });
+
+    this.recordAudit({
+      actorName: official.fullName,
+      actorRole: kind,
+      action: 'student_account.registered',
+      targetType: 'student_account',
+      targetId: account.id,
+      details: `Registered ${official.matricNumber} (${official.departmentCode}, ${official.academicLevel}L). Match: ${match.matchStatus}. Status: ${initialStatus}.`,
+    });
+
+    await this.dispatchNotification({
+      eventType: 'student_registered',
+      recipientLabel: official.matricNumber,
+      email: normEmail,
+      title: 'DEPT-VOTE Account Registration Received',
+      body: `Hello ${official.fullName}, your student account registration (${official.matricNumber}) has been received and is awaiting verification by the Election Committee.`,
+    });
+
+    const user: AuthSessionUser = {
+      kind,
+      id: official.id,
+      accountId: account.id,
+      fullName: official.fullName, // Always authoritative from official register
+      email: account.email,
+      matricNumber: official.matricNumber,
+      departmentId: official.departmentId,
+      departmentCode: official.departmentCode,
+      departmentName: official.departmentName,
+      academicLevel: official.academicLevel,
+      accountStatus: account.accountStatus,
+    };
+
+    return {
+      user,
+      accountStatus: account.accountStatus,
+      registerMatchStatus: account.registerMatchStatus,
+      matchLabel: account.matchLabel,
+      discrepancies: account.discrepancies,
+      statusMessage: this.getStudentStatusBannerMessage(account.accountStatus),
+    };
+  }
+
+  /**
+   * Secure Student/Candidate Password Login (Section 6).
+   * - Requires email + password (NEVER allows login with matriculation number alone).
+   * - Generic anti-enumeration error messages.
+   * - Rate-limits brute-force attempts (5 consecutive failures -> 15 min lockout).
+   * - Enforces OTP code when STUDENT_AUTH_REQUIRE_OTP=true and Resend/Termii is configured.
+   */
+  loginStudentWithPassword(
+    kind: 'student' | 'candidate',
+    input: { email: string; password: string; otpCode?: string }
+  ): AuthSessionUser {
+    const GENERIC_ERR = 'Invalid email address or password. Check your details or use Account Recovery.';
+    const normEmail = input.email.trim().toLowerCase();
+    const nowMs = this.now().getTime();
+
+    const bucket = this.loginFailedBuckets.get(normEmail);
+    if (bucket?.lockedUntilMs && bucket.lockedUntilMs > nowMs) {
+      const waitSec = Math.ceil((bucket.lockedUntilMs - nowMs) / 1000);
+      throw new DomainError(
+        `Too many failed sign-in attempts. Please wait ${waitSec}s or use Account Recovery.`,
+        429
+      );
+    }
+
+    const account = this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail);
+    if (!account || !account.passwordHash || !account.passwordSalt) {
+      this.recordFailedStudentLogin(normEmail, nowMs);
+      throw new DomainError(GENERIC_ERR, 401);
+    }
+
+    const valid = verifyPasswordWithSalt(input.password, account.passwordHash, account.passwordSalt);
+    if (!valid) {
+      this.recordFailedStudentLogin(normEmail, nowMs);
+      throw new DomainError(GENERIC_ERR, 401);
+    }
+
+    // Optional OTP second factor when policy requires it and a delivery provider is live
+    const otpRequired =
+      process.env.STUDENT_AUTH_REQUIRE_OTP?.trim().toLowerCase() === 'true' &&
+      (isResendConfigured() || isTermiiConfigured());
+    if (otpRequired) {
+      if (!input.otpCode) {
+        throw new DomainError(
+          'OTP verification is required. Request a 6-digit verification code and submit it to complete sign-in.',
+          401
+        );
+      }
+      this.consumeOtpChallenge(account, 'login', input.otpCode);
+    }
+
+    this.loginFailedBuckets.delete(normEmail);
+
+    const official = this.students.find((s) => s.id === account.studentId);
+    if (!official) {
+      throw new DomainError('Official student register record could not be located.', 403);
+    }
+
+    return {
+      kind,
+      id: official.id,
+      accountId: account.id,
+      fullName: official.fullName,
+      email: account.email,
+      matricNumber: official.matricNumber,
+      departmentId: official.departmentId,
+      departmentCode: official.departmentCode,
+      departmentName: official.departmentName,
+      academicLevel: official.academicLevel,
+      accountStatus: account.accountStatus,
+    };
+  }
+
+  private recordFailedStudentLogin(normEmail: string, nowMs: number): void {
+    const prev = this.loginFailedBuckets.get(normEmail) ?? { attempts: 0, lockedUntilMs: null };
+    const nextAttempts = prev.attempts + 1;
+    const lockedUntilMs = nextAttempts >= 5 ? nowMs + 15 * 60 * 1000 : null;
+    this.loginFailedBuckets.set(normEmail, { attempts: nextAttempts, lockedUntilMs });
+    if (lockedUntilMs) {
+      this.recordAlert(
+        'warning',
+        'student_auth_lockout',
+        `Account sign-in temporarily locked after ${nextAttempts} failed password attempts (${maskEmail(normEmail)}).`
+      );
+    }
+  }
+
+  /**
+   * Request a 6-digit CSPRNG OTP delivered via Resend (email) or Termii (SMS).
+   * - Anti-enumeration: always returns a generic accepted message when account doesn't exist.
+   * - Stores ONLY salted scrypt hash of the OTP code (10-minute TTL, max 5 verification attempts).
+   */
+  async requestStudentOtp(input: {
+    email: string;
+    channel: 'email' | 'sms';
+    purpose: 'verify_contact' | 'login' | 'password_recovery';
+  }): Promise<{
+    sent: boolean;
+    channel: 'email' | 'sms';
+    deliveryMode: 'live' | 'sandbox';
+    expiresInSeconds: number;
+    message: string;
+    /** Exposed ONLY in non-production when no live Resend/Termii key is configured, for testing. */
+    devPreviewOtp?: string;
+  }> {
+    const normEmail = input.email.trim().toLowerCase();
+    const account = this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail);
+    const ttlSeconds = 600;
+    const genericMsg =
+      'If an account matches that email address, a 6-digit verification code has been dispatched. It expires in 10 minutes.';
+
+    if (!account) {
+      return {
+        sent: true,
+        channel: input.channel,
+        deliveryMode: isResendConfigured() || isTermiiConfigured() ? 'live' : 'sandbox',
+        expiresInSeconds: ttlSeconds,
+        message: genericMsg,
+      };
+    }
+
+    const now = this.now();
+    // Invalidate previous unconsumed challenges for same account + purpose
+    for (const ch of this.otpChallenges) {
+      if (ch.studentAccountId === account.id && ch.purpose === input.purpose && !ch.consumedAt) {
+        ch.consumedAt = now.toISOString();
+      }
+    }
+
+    const plainOtp = generateNumericOtp(6);
+    const { hash, salt } = hashPasswordWithSalt(plainOtp);
+    this.otpChallenges.push({
+      id: `otp_${crypto.randomBytes(6).toString('hex')}`,
+      studentAccountId: account.id,
+      email: account.email,
+      channel: input.channel,
+      purpose: input.purpose,
+      otpHash: hash,
+      otpSalt: salt,
+      attempts: 0,
+      maxAttempts: 5,
+      expiresAtMs: now.getTime() + ttlSeconds * 1000,
+      consumedAt: null,
+      createdAt: now.toISOString(),
+    });
+
+    let deliveryMode: 'live' | 'sandbox' = 'sandbox';
+    if (input.channel === 'sms' && account.phone) {
+      const res = await sendSmsNotification({
+        to: account.phone,
+        message: `DEPT-VOTE verification code: ${plainOtp}. Expires in 10 minutes. Do not share.`,
+      });
+      if (res.status === 'sent') deliveryMode = 'live';
+    } else {
+      const res = await sendEmailNotification({
+        to: account.email,
+        subject: 'Your DEPT-VOTE Verification Code',
+        text: `Your DEPT-VOTE 6-digit verification code is ${plainOtp}. It expires in 10 minutes. If you did not request this code, ignore this message.`,
+      });
+      if (res.status === 'sent') deliveryMode = 'live';
+    }
+
+    this.recordAudit({
+      actorName: maskEmail(account.email),
+      actorRole: 'student',
+      action: `otp.requested.${input.purpose}`,
+      targetType: 'student_account',
+      targetId: account.id,
+      details: `Dispatched ${input.channel} OTP (${deliveryMode}) for ${input.purpose}.`,
+    });
+
+    const isProd = process.env.NODE_ENV === 'production';
+    return {
+      sent: true,
+      channel: input.channel,
+      deliveryMode,
+      expiresInSeconds: ttlSeconds,
+      message: genericMsg,
+      ...(!isProd && deliveryMode === 'sandbox' ? { devPreviewOtp: plainOtp } : {}),
+    };
+  }
+
+  private consumeOtpChallenge(
+    account: StudentAccountInternal,
+    purpose: 'verify_contact' | 'login' | 'password_recovery',
+    otpCode: string
+  ): StudentOtpChallengeInternal {
+    const nowMs = this.now().getTime();
+    const challenge = [...this.otpChallenges]
+      .reverse()
+      .find((c) => c.studentAccountId === account.id && c.purpose === purpose && !c.consumedAt);
+
+    if (!challenge) {
+      throw new DomainError('Invalid or expired verification code. Request a new code.', 401);
+    }
+    if (challenge.expiresAtMs < nowMs) {
+      challenge.consumedAt = this.now().toISOString();
+      throw new DomainError('Verification code has expired. Please request a new code.', 401);
+    }
+    if (challenge.attempts >= challenge.maxAttempts) {
+      challenge.consumedAt = this.now().toISOString();
+      throw new DomainError('Maximum OTP verification attempts exceeded. Request a new code.', 429);
+    }
+
+    const ok = verifyPasswordWithSalt(otpCode.trim(), challenge.otpHash, challenge.otpSalt);
+    if (!ok) {
+      challenge.attempts += 1;
+      if (challenge.attempts >= challenge.maxAttempts) {
+        challenge.consumedAt = this.now().toISOString();
+        throw new DomainError('Maximum OTP verification attempts exceeded. Request a new code.', 429);
+      }
+      throw new DomainError(
+        `Invalid verification code (${challenge.attempts}/${challenge.maxAttempts} attempts used).`,
+        401
+      );
+    }
+
+    challenge.consumedAt = this.now().toISOString();
+    return challenge;
+  }
+
+  /**
+   * Verify a 6-digit OTP for:
+   * - `verify_contact`: marks email/phone verified; promotes `pending_verification` -> `pending_admin_approval`.
+   * - `login`: returns authenticated `AuthSessionUser`.
+   * - `password_recovery`: resets password (salted scrypt) and clears login lockout.
+   */
+  verifyStudentOtp(
+    kind: 'student' | 'candidate',
+    input: {
+      email: string;
+      purpose: 'verify_contact' | 'login' | 'password_recovery';
+      otpCode: string;
+      newPassword?: string;
+    }
+  ): { verified: boolean; user?: AuthSessionUser; message: string } {
+    const normEmail = input.email.trim().toLowerCase();
+    const account = this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail);
+    if (!account) {
+      throw new DomainError('Invalid or expired verification code. Request a new code.', 401);
+    }
+    const official = this.students.find((s) => s.id === account.studentId);
+    if (!official) {
+      throw new DomainError('Official student record not found.', 404);
+    }
+
+    const challenge = this.consumeOtpChallenge(account, input.purpose, input.otpCode);
+    const nowIso = this.now().toISOString();
+
+    if (challenge.channel === 'sms') {
+      account.phoneVerified = true;
+    } else {
+      account.emailVerified = true;
+    }
+    account.updatedAt = nowIso;
+
+    if (input.purpose === 'verify_contact') {
+      const prev = account.accountStatus;
+      if (account.accountStatus === 'pending_verification' || account.accountStatus === 'registered') {
+        account.accountStatus = 'pending_admin_approval';
+      }
+      this.appendApprovalHistory({
+        studentAccountId: account.id,
+        student: official,
+        officerId: null,
+        officerName: official.fullName,
+        officerRole: 'student',
+        action: challenge.channel === 'sms' ? 'phone_verified' : 'email_verified',
+        previousStatus: prev,
+        newStatus: account.accountStatus,
+        reason: `Verified ${challenge.channel} contact channel via 6-digit OTP.`,
+      });
+      return {
+        verified: true,
+        message: 'Contact channel verified successfully. Your account is queued for Election Committee review.',
+      };
+    }
+
+    if (input.purpose === 'password_recovery') {
+      if (!input.newPassword || input.newPassword.length < 8) {
+        throw new DomainError('Provide a new password of at least 8 characters.', 400);
+      }
+      const { hash, salt } = hashPasswordWithSalt(input.newPassword);
+      account.passwordHash = hash;
+      account.passwordSalt = salt;
+      this.loginFailedBuckets.delete(normEmail);
+      this.appendApprovalHistory({
+        studentAccountId: account.id,
+        student: official,
+        officerId: null,
+        officerName: official.fullName,
+        officerRole: 'student',
+        action: 'password_reset',
+        previousStatus: account.accountStatus,
+        newStatus: account.accountStatus,
+        reason: `Completed account password recovery via ${challenge.channel} OTP.`,
+      });
+      return {
+        verified: true,
+        message: 'Password updated successfully. You may now sign in with your new password.',
+      };
+    }
+
+    // purpose === 'login'
+    this.loginFailedBuckets.delete(normEmail);
+    const user: AuthSessionUser = {
+      kind,
+      id: official.id,
+      accountId: account.id,
+      fullName: official.fullName,
+      email: account.email,
+      matricNumber: official.matricNumber,
+      departmentId: official.departmentId,
+      departmentCode: official.departmentCode,
+      departmentName: official.departmentName,
+      academicLevel: official.academicLevel,
+      accountStatus: account.accountStatus,
+    };
+    return { verified: true, user, message: 'Signed in via verified OTP.' };
+  }
+
+  /**
+   * Central Server-Side Election Access Control Service (Section 11).
+   * Strictly separates:
+   *  - accountStatus (`pending_admin_approval` | `approved` | `rejected` | `suspended` | `revoked` | ...)
+   *  - eligibilityStatus (`eligible` | `ineligible` | `pending_review` | `excluded`)
+   *  - participationStatus (`not_yet_voted` | `vote_submitted` | `participation_review`)
+   */
+  evaluateElectionAccess(studentId: string, electionId: string): ElectionAccessCheckResult {
+    const reasons: string[] = [];
+    const student = this.students.find((s) => s.id === studentId);
+    const election = this.elections.find((e) => e.id === electionId);
+    const account = this.studentAccounts.find((a) => a.studentId === studentId);
+    const eligRec = this.electionEligibilities.find(
+      (ev) => ev.electionId === electionId && ev.studentId === studentId
     );
-    const activeCredentials = scopedCreds.filter((vc) => {
-      const st = this.resolveCredentialStatus(vc);
-      return st === 'active' || st === 'issued';
-    }).length;
-    const suspendedOrRevokedCredentials = scopedCreds.filter((vc) => {
-      const st = this.resolveCredentialStatus(vc);
-      return st === 'suspended' || st === 'revoked';
-    }).length;
+    const participation = this.participations.find(
+      (p) => p.electionId === electionId && p.studentId === studentId
+    );
+
+    const accountStatus: StudentAccountStatus = account?.accountStatus ?? 'unregistered';
+    const hasVoted = Boolean(participation);
+    const participationStatus: ParticipationStatus = hasVoted
+      ? 'vote_submitted'
+      : eligRec?.participationStatus ?? 'not_yet_voted';
+
+    if (!student) {
+      return {
+        allowed: false,
+        accountStatus: 'unregistered',
+        eligibilityStatus: 'ineligible',
+        participationStatus: 'not_yet_voted',
+        hasVoted: false,
+        electionWindowOpen: false,
+        reasons: ['Student record not found in the official Faculty of Engineering register.'],
+        statusMessage: 'Official register record not found.',
+      };
+    }
+
+    if (!election) {
+      return {
+        allowed: false,
+        accountStatus,
+        eligibilityStatus: 'pending_review',
+        participationStatus,
+        hasVoted,
+        electionWindowOpen: false,
+        reasons: ['Election not found.'],
+        statusMessage: 'Election not found.',
+      };
+    }
+
+    // 1. Account approval check
+    if (accountStatus !== 'approved') {
+      reasons.push(this.getStudentStatusBannerMessage(accountStatus));
+    }
+
+    // 2. Official register & faculty membership check
+    const engFaculty = this.faculties[0];
+    let eligibilityStatus: ElectionEligibilityStatus = eligRec?.eligibilityStatus ?? 'pending_review';
+    if (engFaculty && student.facultyId !== engFaculty.id) {
+      eligibilityStatus = 'ineligible';
+      reasons.push('Student does not belong to the Faculty of Engineering.');
+    } else if (!student.isEligible || (student.studentStatus ?? 'active') !== 'active') {
+      eligibilityStatus = 'ineligible';
+      reasons.push('Student is marked ineligible or inactive in the official faculty register.');
+    } else if (!election.participatingDepartmentIds.includes(student.departmentId)) {
+      eligibilityStatus = 'excluded';
+      reasons.push('Your department is not participating in this election.');
+    } else if (eligRec?.eligibilityStatus === 'excluded' || eligRec?.eligibilityStatus === 'ineligible') {
+      eligibilityStatus = eligRec.eligibilityStatus;
+      reasons.push(
+        eligRec.exclusionReason
+          ? `Excluded from this election: ${eligRec.exclusionReason}`
+          : 'Your account is marked ineligible for this specific election.'
+      );
+    } else if (accountStatus === 'approved') {
+      eligibilityStatus = 'eligible';
+    } else {
+      eligibilityStatus = 'pending_review';
+    }
+
+    // 3. Trusted server-side election window check
+    const now = this.now();
+    const withinDates =
+      now >= new Date(election.votingOpensAt) && now <= new Date(election.votingClosesAt);
+    const electionWindowOpen = election.status === 'voting_open' && withinDates;
+    if (election.status !== 'voting_open') {
+      reasons.push(
+        `Voting is not currently open (status: ${election.status.replace(/_/g, ' ')}).`
+      );
+    } else if (!withinDates) {
+      reasons.push('Current server time is outside the official election voting window.');
+    }
+
+    // 4. Duplicate vote check
+    if (hasVoted) {
+      reasons.push('You have already submitted your ballot for this election.');
+    }
+
+    return {
+      allowed:
+        accountStatus === 'approved' &&
+        eligibilityStatus === 'eligible' &&
+        electionWindowOpen &&
+        !hasVoted,
+      accountStatus,
+      eligibilityStatus,
+      participationStatus,
+      hasVoted,
+      electionWindowOpen,
+      reasons,
+      statusMessage: this.getStudentStatusBannerMessage(accountStatus),
+    };
+  }
+
+  /**
+   * Student Portal State (Sections 9 & 16 — zero biometric / voting-code fields).
+   */
+  getStudentPortalState(studentId: string, electionId?: string): StudentApprovalPortalState {
+    const student = this.students.find((s) => s.id === studentId);
+    if (!student) throw new DomainError('Student record not found.', 404);
+    const election = this.elections.find((e) => e.id === (electionId || this.elections[0]?.id));
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    const account = this.studentAccounts.find((a) => a.studentId === student.id);
+    const accessCheck = this.evaluateElectionAccess(student.id, election.id);
+    const participation = this.participations.find(
+      (p) => p.electionId === election.id && p.studentId === student.id
+    );
+
+    const receipt: VotingReceipt | null = participation
+      ? {
+          receiptCode: participation.receiptCode,
+          electionTitle: election.title,
+          academicSession: election.academicSession,
+          votedAt: participation.votedAt,
+          departmentName: student.departmentName,
+          status: 'accepted_immutable',
+        }
+      : null;
+
+    const status: StudentAccountStatus = account?.accountStatus ?? 'unregistered';
+    const statusMessage = this.getStudentStatusBannerMessage(status);
+
+    return {
+      student: { ...student, accountStatus: status },
+      account: account
+        ? {
+            id: account.id,
+            email: account.email,
+            phone: account.phone,
+            emailVerified: account.emailVerified,
+            phoneVerified: account.phoneVerified,
+            status: account.accountStatus,
+            statusLabel: STUDENT_ACCOUNT_STATUS_LABELS[account.accountStatus],
+            statusMessage,
+            registerMatchStatus: account.registerMatchStatus,
+            matchLabel: account.matchLabel,
+            discrepancies: account.discrepancies,
+            latestDecisionReason: account.latestDecisionReason,
+            registeredAt: account.registeredAt,
+            approvedAt: account.approvedAt,
+          }
+        : {
+            id: `unreg_${student.id}`,
+            email: student.verifiedEmail ?? '',
+            phone: student.verifiedPhone,
+            emailVerified: false,
+            phoneVerified: false,
+            status: 'unregistered',
+            statusLabel: STUDENT_ACCOUNT_STATUS_LABELS.unregistered,
+            statusMessage,
+            registerMatchStatus: 'manual_review',
+            matchLabel: 'Account not yet registered',
+            discrepancies: [],
+            latestDecisionReason: null,
+            registeredAt: this.now().toISOString(),
+            approvedAt: null,
+          },
+      election,
+      serverTimeIso: this.now().toISOString(),
+      accessCheck,
+      otpChannels: {
+        emailAvailable: isResendConfigured(),
+        smsAvailable: isTermiiConfigured(),
+        otpRequired: process.env.STUDENT_AUTH_REQUIRE_OTP?.trim().toLowerCase() === 'true',
+      },
+      voting: {
+        canVote: accessCheck.allowed,
+        hasVoted: Boolean(participation),
+        receipt,
+      },
+      correctionRequests: this.correctionRequests
+        .filter((r) => r.studentId === student.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      approvalHistory: this.approvalHistory
+        .filter((h) => h.studentId === student.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    };
+  }
+
+  /**
+   * Student submits a correction request instead of mutating official register fields directly (Section 3).
+   */
+  submitStudentCorrectionRequest(
+    studentId: string,
+    input: {
+      fieldName: StudentCorrectionRequest['fieldName'];
+      requestedValue: string;
+      supportingNote: string;
+    }
+  ): StudentCorrectionRequest {
+    const student = this.students.find((s) => s.id === studentId);
+    if (!student) throw new DomainError('Student record not found.', 404);
+
+    const currentValueMap: Record<StudentCorrectionRequest['fieldName'], string> = {
+      full_name: student.fullName,
+      department: `${student.departmentCode} — ${student.departmentName}`,
+      academic_level: `${student.academicLevel} Level`,
+      email: student.verifiedEmail ?? 'Not listed',
+      phone: student.verifiedPhone ?? 'Not listed',
+      student_status: student.studentStatus ?? 'active',
+      other: 'See note',
+    };
+
+    const reqItem: StudentCorrectionRequest = {
+      id: `corr_${crypto.randomBytes(5).toString('hex')}`,
+      studentId: student.id,
+      studentMatric: student.matricNumber,
+      studentName: student.fullName,
+      departmentCode: student.departmentCode,
+      fieldName: input.fieldName,
+      currentValue: currentValueMap[input.fieldName],
+      requestedValue: sanitizePlainText(input.requestedValue, 200),
+      supportingNote: sanitizePlainText(input.supportingNote, 600),
+      status: 'pending',
+      reviewedBy: null,
+      reviewedByName: null,
+      reviewNote: null,
+      reviewedAt: null,
+      createdAt: this.now().toISOString(),
+    };
+    this.correctionRequests.unshift(reqItem);
+
+    this.recordAudit({
+      actorName: student.fullName,
+      actorRole: 'student',
+      action: 'student.correction_requested',
+      targetType: 'student_correction_request',
+      targetId: reqItem.id,
+      details: `Requested correction for ${input.fieldName} on ${student.matricNumber}. Official register remains unchanged until officer review.`,
+    });
+
+    return reqItem;
+  }
+
+  /**
+   * Short-lived (10 min), single-use Anonymous Ballot Authorization (Section 12).
+   * Issues an opaque token ONLY after central server-side access verification passes.
+   */
+  issueAnonymousBallotAuthorization(
+    studentId: string,
+    electionId: string
+  ): {
+    authorizationToken: string;
+    expiresAt: string;
+    ballot: BallotPositionItem[];
+  } {
+    const access = this.evaluateElectionAccess(studentId, electionId);
+    if (access.hasVoted) {
+      throw new DomainError('You have already submitted your ballot for this election.', 409);
+    }
+    if (!access.allowed) {
+      throw new DomainError(
+        access.reasons[0] || 'Access denied: your account is not authorized to enter the voting booth.',
+        403
+      );
+    }
+
+    const now = this.now();
+    // Invalidate any prior unused token for this student & election
+    for (const auth of this.anonymousBallotAuths) {
+      if (auth.electionId === electionId && auth.studentId === studentId && !auth.consumedAt) {
+        auth.consumedAt = now.toISOString();
+      }
+    }
+
+    const plainToken = generateOpaqueSessionToken();
+    const expiresAtMs = now.getTime() + 10 * 60 * 1000;
+    this.anonymousBallotAuths.push({
+      id: `aba_${crypto.randomBytes(6).toString('hex')}`,
+      electionId,
+      studentId,
+      tokenHash: hashOpaqueToken(plainToken),
+      expiresAtMs,
+      consumedAt: null,
+      createdAt: now.toISOString(),
+    });
+
+    return {
+      authorizationToken: plainToken,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      ballot: this.buildDynamicBallot(electionId),
+    };
+  }
+
+  /**
+   * Atomically consumes a short-lived single-use anonymous authorization token, records
+   * participation separately, and writes candidate selections to an unlinked anonymous ballot row
+   * containing ZERO studentId, matricNumber, email, accountId, or identity hash.
+   */
+  async submitAnonymousBallot(input: {
+    authenticatedStudentId: string;
+    electionId: string;
+    authorizationToken: string;
+    idempotencyKey: string;
+    selections: BallotSelectionInput[];
+  }): Promise<{ receipt: VotingReceipt; wasDuplicateRetry: boolean }> {
+    const election = this.elections.find((e) => e.id === input.electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    // Check idempotent retry first
+    const existingRetry = this.participations.find(
+      (p) =>
+        p.electionId === input.electionId &&
+        p.studentId === input.authenticatedStudentId &&
+        p.idempotencyKey === input.idempotencyKey
+    );
+    if (existingRetry) {
+      const stu = this.students.find((s) => s.id === input.authenticatedStudentId);
+      return {
+        wasDuplicateRetry: true,
+        receipt: {
+          receiptCode: existingRetry.receiptCode,
+          electionTitle: election.title,
+          academicSession: election.academicSession,
+          votedAt: existingRetry.votedAt,
+          departmentName: stu?.departmentName ?? 'Engineering',
+          status: 'accepted_immutable',
+        },
+      };
+    }
+
+    const tokenHash = hashOpaqueToken(input.authorizationToken.trim());
+    const auth = this.anonymousBallotAuths.find(
+      (a) => a.tokenHash === tokenHash && a.electionId === input.electionId
+    );
+    if (!auth || auth.studentId !== input.authenticatedStudentId) {
+      throw new DomainError('Invalid or unauthorized voting authorization token.', 403);
+    }
+    if (auth.consumedAt) {
+      throw new DomainError('This single-use voting authorization token has already been used.', 409);
+    }
+    if (auth.expiresAtMs < this.now().getTime()) {
+      auth.consumedAt = this.now().toISOString();
+      throw new DomainError('Your voting authorization expired. Refresh the ballot screen to continue.', 401);
+    }
+
+    const result = await this.submitBallot({
+      studentId: auth.studentId,
+      electionId: input.electionId,
+      idempotencyKey: input.idempotencyKey,
+      selections: input.selections,
+    });
+    auth.consumedAt = this.now().toISOString();
+    return result;
+  }
+
+  // ---- ADMINISTRATOR STUDENT VERIFICATION & APPROVAL DASHBOARD (Sections 4, 5, 13) ----
+
+  private buildStudentVerificationRow(
+    stu: StudentRecord,
+    election: Election
+  ): StudentVerificationRowView {
+    const acc = this.studentAccounts.find((a) => a.studentId === stu.id) ?? null;
+    const access = this.evaluateElectionAccess(stu.id, election.id);
+    const fac = this.faculties.find((f) => f.id === stu.facultyId);
+
+    return {
+      studentId: stu.id,
+      accountId: acc?.id ?? null,
+      fullName: stu.fullName,
+      matricNumber: stu.matricNumber,
+      facultyCode: fac?.code ?? 'ENG',
+      departmentId: stu.departmentId,
+      departmentCode: stu.departmentCode,
+      departmentName: stu.departmentName,
+      academicLevel: stu.academicLevel,
+      academicSession: stu.academicSession ?? '2025/2026',
+      studentStatus: stu.studentStatus ?? 'active',
+      officialEmailMasked: maskEmail(stu.verifiedEmail),
+      officialPhoneMasked: maskPhone(stu.verifiedPhone),
+      registeredEmailMasked: acc ? maskEmail(acc.email) : '—',
+      registeredPhoneMasked: acc ? maskPhone(acc.phone) : '—',
+      emailVerified: acc?.emailVerified ?? false,
+      phoneVerified: acc?.phoneVerified ?? false,
+      registeredAt: acc?.registeredAt ?? null,
+      accountStatus: acc?.accountStatus ?? 'unregistered',
+      registerMatchStatus: acc?.registerMatchStatus ?? null,
+      matchLabel: acc?.matchLabel ?? 'Not yet registered',
+      discrepancies: acc?.discrepancies ?? [],
+      submittedSnapshot: acc ? { ...acc.submittedSnapshot } : null,
+      assignedReviewerName: acc?.assignedReviewerName ?? null,
+      latestDecisionReason: acc?.latestDecisionReason ?? null,
+      approvedByName: acc?.approvedByName ?? null,
+      approvedAt: acc?.approvedAt ?? null,
+      eligibilityStatus: access.eligibilityStatus,
+      participationStatus: access.participationStatus,
+      recommendation: acc?.recommendation
+        ? {
+            decision: acc.recommendation.decision,
+            byName: acc.recommendation.byName,
+            reason: acc.recommendation.reason,
+            at: acc.recommendation.at,
+          }
+        : null,
+    };
+  }
+
+  getAdminStudentVerificationDashboard(
+    actor: AuthSessionUser,
+    electionId?: string,
+    filters?: {
+      q?: string;
+      departmentId?: string;
+      level?: string;
+      accountStatus?: string;
+      matchStatus?: string;
+    }
+  ): AdminStudentVerificationDashboardPayload {
+    this.assertAdminPerm(actor, 'view_student_verification');
+    const election = this.elections.find((e) => e.id === (electionId || this.elections[0]?.id));
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    // Department scoping for department-assigned Registration Officers
+    const scopedStudents = actor.departmentId
+      ? this.students.filter((s) => s.departmentId === actor.departmentId)
+      : this.students;
+    const scopedDepts = actor.departmentId
+      ? this.departments.filter((d) => d.id === actor.departmentId)
+      : this.departments;
+
+    const allRows = scopedStudents.map((s) => this.buildStudentVerificationRow(s, election));
+
+    const totalOfficialStudents = allRows.length;
+    const totalRegisteredAccounts = allRows.filter((r) => r.accountStatus !== 'unregistered').length;
+    const totalUnregistered = allRows.filter((r) => r.accountStatus === 'unregistered').length;
+    const totalApproved = allRows.filter((r) => r.accountStatus === 'approved').length;
+    const totalPendingApproval = allRows.filter(
+      (r) =>
+        r.accountStatus === 'pending_admin_approval' ||
+        r.accountStatus === 'pending_verification' ||
+        r.accountStatus === 'registered'
+    ).length;
+    const totalRejected = allRows.filter((r) => r.accountStatus === 'rejected').length;
+    const totalSuspended = allRows.filter((r) => r.accountStatus === 'suspended').length;
+    const totalRevoked = allRows.filter((r) => r.accountStatus === 'revoked').length;
+
+    const exactMatchPending = allRows.filter(
+      (r) =>
+        (r.accountStatus === 'pending_admin_approval' || r.accountStatus === 'registered') &&
+        r.registerMatchStatus === 'exact_match'
+    ).length;
+    const exceptionQueue = allRows.filter(
+      (r) =>
+        r.accountStatus !== 'unregistered' &&
+        r.accountStatus !== 'approved' &&
+        (r.registerMatchStatus === 'discrepancy_flagged' || r.registerMatchStatus === 'manual_review')
+    );
+    const discrepancyPending = exceptionQueue.length;
+
+    const scopedCorrections = this.correctionRequests.filter((c) =>
+      scopedStudents.some((s) => s.id === c.studentId)
+    );
+    const pendingCorrectionRequests = scopedCorrections.filter((c) => c.status === 'pending').length;
+    const totalRequiringReview = discrepancyPending + pendingCorrectionRequests;
+
+    const eligibleVoters = allRows.filter((r) => r.eligibilityStatus === 'eligible').length;
+    const ineligibleVoters = allRows.filter(
+      (r) => r.eligibilityStatus === 'ineligible' || r.eligibilityStatus === 'excluded'
+    ).length;
+    const votedCount = allRows.filter((r) => r.participationStatus === 'vote_submitted').length;
+    const notVotedCount = Math.max(0, eligibleVoters - votedCount);
 
     const byDepartment = scopedDepts.map((dept) => {
-      const deptAcc = accreditedRows.filter((r) => r.departmentId === dept.id);
-      const verified = deptAcc.filter((r) => r.verificationStatus === 'verified').length;
-      const credAct = deptAcc.filter(
-        (r) => r.credentialStatus === 'active' || r.credentialStatus === 'issued'
-      ).length;
-      const pend = scopedReviews.filter(
-        (m) => m.departmentId === dept.id && m.status === 'pending'
-      ).length;
+      const dr = allRows.filter((r) => r.departmentId === dept.id);
       return {
         departmentId: dept.id,
         code: dept.code,
         name: dept.name,
-        accredited: deptAcc.length,
-        verified,
-        credentialsActive: credAct,
-        pendingReviews: pend,
-        completionPct: deptAcc.length > 0 ? Math.round((verified / deptAcc.length) * 100) : 0,
+        official: dr.length,
+        registered: dr.filter((r) => r.accountStatus !== 'unregistered').length,
+        approved: dr.filter((r) => r.accountStatus === 'approved').length,
+        pending: dr.filter(
+          (r) =>
+            r.accountStatus === 'pending_admin_approval' ||
+            r.accountStatus === 'pending_verification' ||
+            r.accountStatus === 'registered'
+        ).length,
+        discrepancies: dr.filter(
+          (r) => r.accountStatus !== 'approved' && r.registerMatchStatus === 'discrepancy_flagged'
+        ).length,
+        eligible: dr.filter((r) => r.eligibilityStatus === 'eligible').length,
+        voted: dr.filter((r) => r.participationStatus === 'vote_submitted').length,
       };
     });
 
     const levels = [100, 200, 300, 400, 500];
     const byLevel = levels.map((lvl) => {
-      const lvlAcc = accreditedRows.filter((r) => r.academicLevel === lvl);
-      const verified = lvlAcc.filter((r) => r.verificationStatus === 'verified').length;
-      const credAct = lvlAcc.filter(
-        (r) => r.credentialStatus === 'active' || r.credentialStatus === 'issued'
-      ).length;
+      const lr = allRows.filter((r) => r.academicLevel === lvl);
       return {
         level: lvl,
-        accredited: lvlAcc.length,
-        verified,
-        credentialsActive: credAct,
-        completionPct: lvlAcc.length > 0 ? Math.round((verified / lvlAcc.length) * 100) : 0,
+        official: lr.length,
+        registered: lr.filter((r) => r.accountStatus !== 'unregistered').length,
+        approved: lr.filter((r) => r.accountStatus === 'approved').length,
+        pending: lr.filter(
+          (r) =>
+            r.accountStatus === 'pending_admin_approval' ||
+            r.accountStatus === 'pending_verification' ||
+            r.accountStatus === 'registered'
+        ).length,
+        eligible: lr.filter((r) => r.eligibilityStatus === 'eligible').length,
+        voted: lr.filter((r) => r.participationStatus === 'vote_submitted').length,
       };
     });
 
@@ -6630,7 +5361,7 @@ export class ElectionEngine {
         (r) =>
           r.fullName.toLowerCase().includes(needle) ||
           r.matricNumber.toLowerCase().includes(needle) ||
-          (r.publicCredentialId?.toLowerCase().includes(needle) ?? false)
+          r.departmentCode.toLowerCase().includes(needle)
       );
     }
     if (filters?.departmentId) {
@@ -6642,19 +5373,16 @@ export class ElectionEngine {
         filtered = filtered.filter((r) => r.academicLevel === lvlNum);
       }
     }
-    if (filters?.status) {
-      if (filters.status === 'accredited_pending_verification') {
-        filtered = filtered.filter(
-          (r) => r.accreditationStatus === 'accredited' && r.verificationStatus !== 'verified'
-        );
-      } else if (filters.status === 'suspended_or_revoked') {
-        filtered = filtered.filter(
-          (r) => r.credentialStatus === 'suspended' || r.credentialStatus === 'revoked'
-        );
-      } else {
-        filtered = filtered.filter((r) => r.verificationStatus === filters.status);
-      }
+    if (filters?.accountStatus) {
+      filtered = filtered.filter((r) => r.accountStatus === filters.accountStatus);
     }
+    if (filters?.matchStatus) {
+      filtered = filtered.filter((r) => r.registerMatchStatus === filters.matchStatus);
+    }
+
+    const scopedHistory = this.approvalHistory.filter((h) =>
+      scopedStudents.some((s) => s.id === h.studentId)
+    );
 
     return {
       election: {
@@ -6664,302 +5392,616 @@ export class ElectionEngine {
         status: election.status,
       },
       serverTimeIso: this.now().toISOString(),
-      votingCodePepperConfigured: isVotingCodePepperConfigured(),
-      provider: {
-        name: this.biometricProvider.name,
-        displayName: this.biometricProvider.displayName,
-        isLiveConfigured: this.biometricProvider.isLiveConfigured,
-        mode: this.biometricProvider.providerMode,
-        processingRegion: this.biometricProvider.processingRegion,
+      otpChannels: {
+        emailAvailable: isResendConfigured(),
+        smsAvailable: isTermiiConfigured(),
+        otpRequired: process.env.STUDENT_AUTH_REQUIRE_OTP?.trim().toLowerCase() === 'true',
       },
-      providerEvaluationMatrix: BIOMETRIC_PROVIDER_EVALUATION_MATRIX,
       metrics: {
-        totalAccredited,
-        requiringFacialVerification,
-        successfullyVerified,
-        failedAttempts,
-        pendingManualReviews,
-        credentialsIssued: scopedCreds.length,
-        activeCredentials,
-        suspendedOrRevokedCredentials,
+        totalOfficialStudents,
+        totalRegisteredAccounts,
+        totalUnregistered,
+        totalApproved,
+        totalPendingApproval,
+        totalRejected,
+        totalSuspended,
+        totalRevoked,
+        totalRequiringReview,
+        exactMatchPending,
+        discrepancyPending,
+        pendingCorrectionRequests,
+        eligibleVoters,
+        ineligibleVoters,
+        votedCount,
+        notVotedCount,
       },
       byDepartment,
       byLevel,
-      records: filtered.map(({ departmentId: _did, ...safe }) => safe),
-      manualReviews: scopedReviews.slice(0, 50).map(({ studentId: _sid, departmentId: _did, ...safe }) => safe),
-      credentialEvents: this.credentialEvents.slice(0, 60),
-      securityEvents: this.securityEvents.slice(0, 60),
+      records: filtered,
+      exceptionQueue,
+      correctionRequests: scopedCorrections,
+      batchHistory: this.approvalBatches.slice(0, 30),
+      approvalHistory: scopedHistory.slice(0, 100),
     };
   }
 
   /**
-   * Officer credential management (NEVER reveals plaintext voting credential to admins!).
+   * Individual Officer Verification & Approval Decision (Section 4).
+   * - Enforces server-side RBAC (Technical, Candidate, Results officers are strictly blocked).
+   * - Rejects self-approval by any non-admin.
+   * - Requires documented reason for reject / request_correction / suspend / restore / revoke.
+   * - Appends immutable entry to `approvalHistory`.
    */
-  async adminManageCredential(
+  async adminReviewStudentAccount(
     actor: AuthSessionUser,
-    electionId: string,
     studentId: string,
-    input: { action: 'suspend' | 'reinstate' | 'revoke' | 'authorize_recovery'; reason: string }
-  ): Promise<{ message: string; credentialStatus: VotingCredentialStatus | null }> {
-    if (input.action === 'authorize_recovery') {
-      if (!hasPermission(actor.role, 'manage_credentials') && !hasPermission(actor.role, 'recover_voting_code')) {
-        throw new DomainError('Your role is not permitted to authorize credential recovery.', 403);
-      }
-    } else {
-      this.assertAdminPerm(actor, 'manage_credentials');
+    input: {
+      action:
+        | 'recommend_approve'
+        | 'recommend_reject'
+        | 'approve'
+        | 'reject'
+        | 'request_correction'
+        | 'suspend'
+        | 'restore'
+        | 'revoke';
+      reason?: string;
+    },
+    electionId?: string
+  ): Promise<StudentVerificationRowView> {
+    if (actor.kind !== 'admin' || !actor.role) {
+      throw new DomainError('Forbidden: only authorized Election Committee officers may review student accounts.', 403);
     }
-
-    const cleanReason = sanitizePlainText(input.reason, 500);
-    if (cleanReason.length < 8) {
-      throw new DomainError('A documented reason (min 8 characters) is required for this action.', 400);
+    if (input.action === 'recommend_approve' || input.action === 'recommend_reject') {
+      this.assertAdminPerm(actor, 'review_student_accounts');
+    } else if (input.action === 'suspend' || input.action === 'restore' || input.action === 'revoke') {
+      this.assertAdminPerm(actor, 'suspend_student_accounts');
+    } else {
+      this.assertAdminPerm(actor, 'approve_students');
     }
 
     const student = this.students.find((s) => s.id === studentId);
-    if (!student) throw new DomainError('Student record not found.', 404);
+    if (!student) throw new DomainError('Official student record not found.', 404);
     if (actor.departmentId && student.departmentId !== actor.departmentId) {
-      throw new DomainError('You may only manage credentials for students in your assigned department.', 403);
+      throw new DomainError('Forbidden: student is outside your assigned department scope.', 403);
     }
 
+    const account = this.studentAccounts.find((a) => a.studentId === student.id);
+    if (!account) {
+      throw new DomainError('This student has not registered an account yet.', 400);
+    }
+
+    const election = this.elections.find((e) => e.id === (electionId || this.elections[0]?.id));
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    const reasonClean = (input.reason ?? '').trim();
+    const requiresReason = ['reject', 'request_correction', 'suspend', 'restore', 'revoke', 'recommend_reject'].includes(
+      input.action
+    );
+    if (requiresReason && reasonClean.length < 6) {
+      throw new DomainError(
+        `A documented audit reason (at least 6 characters) is required for "${input.action.replace(/_/g, ' ')}".`,
+        400
+      );
+    }
+
+    const prevStatus = account.accountStatus;
     const nowIso = this.now().toISOString();
-    const stuCreds = this.votingCreds
-      .filter((vc) => vc.electionId === electionId && vc.studentId === student.id)
-      .sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
-    const latest = stuCreds[0] ?? null;
+    account.assignedReviewerId = actor.id;
+    account.assignedReviewerName = actor.fullName;
+    account.updatedAt = nowIso;
 
-    if (input.action === 'authorize_recovery') {
-      const retry = this.getRetryBucket(electionId, student.id);
-      retry.recoveryAuthorized = true;
-      retry.cooldownUntil = null;
-      this.credentialEvents.unshift({
-        id: `cev_${crypto.randomUUID().slice(0, 8)}`,
-        eventType: 'recovery_authorized',
-        publicCredentialId: latest?.publicCredentialId ?? 'PENDING-RECOVERY',
-        studentMatric: student.matricNumber,
-        departmentCode: student.departmentCode,
-        actorLabel: actor.fullName,
-        actorRole: actor.role!,
-        details: `Authorized controlled self-service credential recovery. Reason: ${cleanReason}`,
-        createdAt: nowIso,
-      });
-      this.recordAudit({
-        electionId,
-        actorName: actor.fullName,
-        actorRole: actor.role!,
-        action: 'credential.recovery_authorized',
-        targetType: 'student',
-        targetId: student.id,
-        details: `Authorized controlled credential recovery for ${student.matricNumber}. Plaintext credential remains student-only. Reason: ${cleanReason}`,
-      });
-      await this.safeNotify({
-        eventType: 'voting_credential_recovered',
-        recipientLabel: student.matricNumber,
-        email: student.verifiedEmail,
-        phone: student.verifiedPhone,
-        title: 'Credential Recovery Authorized',
-        body: `An authorized Election Officer enabled controlled voting credential recovery for your account. Sign in to the Student Portal to generate your replacement credential.`,
-      });
-      return {
-        message: `Controlled recovery authorized for ${student.matricNumber}. The student will generate their own replacement credential (never displayed to administrators).`,
-        credentialStatus: latest ? this.resolveCredentialStatus(latest) : null,
-      };
-    }
+    let historyAction: StudentApprovalActionType = 'approved';
+    let notificationTitle = 'Student Account Status Updated';
+    let notificationBody = '';
 
-    if (!latest) {
-      throw new DomainError('No voting credential exists for this student in the selected election.', 404);
-    }
-
-    const pubId = latest.publicCredentialId ?? latest.id;
-    if (input.action === 'suspend') {
-      latest.status = 'suspended';
-      latest.isActive = false;
-      latest.suspendedAt = nowIso;
-      latest.suspendedReason = cleanReason;
-      for (const vas of this.voteAuthSessions) {
-        if (vas.electionId === electionId && vas.studentId === student.id && !vas.invalidatedAt) {
-          vas.invalidatedAt = nowIso;
-          vas.invalidationReason = 'credential_suspended';
+    switch (input.action) {
+      case 'recommend_approve':
+        account.recommendation = {
+          decision: 'approve',
+          byId: actor.id,
+          byName: actor.fullName,
+          reason: reasonClean || 'Verified against official register.',
+          at: nowIso,
+        };
+        historyAction = 'recommended_approve';
+        break;
+      case 'recommend_reject':
+        account.recommendation = {
+          decision: 'reject',
+          byId: actor.id,
+          byName: actor.fullName,
+          reason: reasonClean,
+          at: nowIso,
+        };
+        historyAction = 'recommended_reject';
+        break;
+      case 'approve':
+        if (prevStatus === 'revoked') {
+          throw new DomainError('Revoked accounts cannot be approved directly.', 409);
         }
-      }
-      this.credentialEvents.unshift({
-        id: `cev_${crypto.randomUUID().slice(0, 8)}`,
-        eventType: 'suspended',
-        publicCredentialId: pubId,
-        studentMatric: student.matricNumber,
-        departmentCode: student.departmentCode,
-        actorLabel: actor.fullName,
-        actorRole: actor.role!,
-        details: `Credential suspended. Reason: ${cleanReason}`,
-        createdAt: nowIso,
-      });
-      this.recordAudit({
-        electionId,
-        actorName: actor.fullName,
-        actorRole: actor.role!,
-        action: 'credential.suspended',
-        targetType: 'voting_credential',
-        targetId: pubId,
-        details: `Suspended credential ${pubId} for ${student.matricNumber}. Reason: ${cleanReason}`,
-      });
-      return { message: `Credential ${pubId} suspended.`, credentialStatus: 'suspended' };
+        account.accountStatus = 'approved';
+        account.approvedById = actor.id;
+        account.approvedByName = actor.fullName;
+        account.approvedAt = nowIso;
+        account.latestDecisionReason = reasonClean || 'Verified and approved against official register.';
+        historyAction = 'approved';
+        notificationTitle = 'DEPT-VOTE Account Approved';
+        notificationBody = this.getStudentStatusBannerMessage('approved');
+        this.syncAccreditationAndEligibilityOnApproval(student, election, actor.fullName, nowIso);
+        break;
+      case 'reject':
+        account.accountStatus = 'rejected';
+        account.latestDecisionReason = reasonClean;
+        historyAction = 'rejected';
+        notificationTitle = 'DEPT-VOTE Registration Not Approved';
+        notificationBody = `${this.getStudentStatusBannerMessage('rejected')} Reason: ${reasonClean}`;
+        break;
+      case 'request_correction':
+        account.accountStatus = 'pending_admin_approval';
+        account.registerMatchStatus = 'manual_review';
+        account.matchLabel = 'Correction Requested by Officer';
+        account.latestDecisionReason = reasonClean;
+        historyAction = 'correction_requested';
+        notificationTitle = 'Action Needed: DEPT-VOTE Registration Correction';
+        notificationBody = `The Election Committee requested clarification/correction: ${reasonClean}`;
+        break;
+      case 'suspend':
+        account.accountStatus = 'suspended';
+        account.latestDecisionReason = reasonClean;
+        historyAction = 'suspended';
+        notificationTitle = 'DEPT-VOTE Account Temporarily Restricted';
+        notificationBody = `${this.getStudentStatusBannerMessage('suspended')} Reason: ${reasonClean}`;
+        break;
+      case 'restore':
+        if (prevStatus !== 'suspended' && prevStatus !== 'rejected') {
+          throw new DomainError('Only suspended or rejected accounts can be restored.', 400);
+        }
+        account.accountStatus = 'approved';
+        account.approvedById = actor.id;
+        account.approvedByName = actor.fullName;
+        account.approvedAt = nowIso;
+        account.latestDecisionReason = reasonClean;
+        historyAction = 'restored';
+        notificationTitle = 'DEPT-VOTE Account Restored';
+        notificationBody = this.getStudentStatusBannerMessage('approved');
+        this.syncAccreditationAndEligibilityOnApproval(student, election, actor.fullName, nowIso);
+        break;
+      case 'revoke':
+        account.accountStatus = 'revoked';
+        account.latestDecisionReason = reasonClean;
+        historyAction = 'revoked';
+        notificationTitle = 'DEPT-VOTE Account Revoked';
+        notificationBody = `${this.getStudentStatusBannerMessage('revoked')} Reason: ${reasonClean}`;
+        break;
     }
 
-    if (input.action === 'reinstate') {
-      if (this.resolveCredentialStatus(latest) !== 'suspended') {
-        throw new DomainError('Only a suspended credential can be reinstated. Revoked credentials are permanent.', 409);
-      }
-      latest.status = 'active';
-      latest.isActive = true;
-      latest.suspendedAt = null;
-      latest.suspendedReason = null;
-      this.credentialEvents.unshift({
-        id: `cev_${crypto.randomUUID().slice(0, 8)}`,
-        eventType: 'reinstated',
-        publicCredentialId: pubId,
-        studentMatric: student.matricNumber,
-        departmentCode: student.departmentCode,
-        actorLabel: actor.fullName,
-        actorRole: actor.role!,
-        details: `Suspended credential reinstated. Reason: ${cleanReason}`,
-        createdAt: nowIso,
-      });
-      this.recordAudit({
-        electionId,
-        actorName: actor.fullName,
-        actorRole: actor.role!,
-        action: 'credential.reinstated',
-        targetType: 'voting_credential',
-        targetId: pubId,
-        details: `Reinstated credential ${pubId} for ${student.matricNumber}. Reason: ${cleanReason}`,
-      });
-      return { message: `Credential ${pubId} reinstated to active.`, credentialStatus: 'active' };
-    }
-
-    // Permanent revocation
-    latest.status = 'revoked';
-    latest.isActive = false;
-    latest.revokedAt = nowIso;
-    latest.revokeReason = cleanReason;
-    for (const vas of this.voteAuthSessions) {
-      if (vas.electionId === electionId && vas.studentId === student.id && !vas.invalidatedAt) {
-        vas.invalidatedAt = nowIso;
-        vas.invalidationReason = 'credential_revoked';
-      }
-    }
-    this.credentialEvents.unshift({
-      id: `cev_${crypto.randomUUID().slice(0, 8)}`,
-      eventType: 'revoked',
-      publicCredentialId: pubId,
-      studentMatric: student.matricNumber,
-      departmentCode: student.departmentCode,
-      actorLabel: actor.fullName,
-      actorRole: actor.role!,
-      details: `Credential permanently revoked. Reason: ${cleanReason}`,
-      createdAt: nowIso,
+    this.appendApprovalHistory({
+      studentAccountId: account.id,
+      student,
+      officerId: actor.id,
+      officerName: actor.fullName,
+      officerRole: actor.role,
+      action: historyAction,
+      previousStatus: prevStatus,
+      newStatus: account.accountStatus,
+      reason: reasonClean || account.latestDecisionReason || 'Officer review completed.',
     });
+
     this.recordAudit({
-      electionId,
+      electionId: election.id,
       actorName: actor.fullName,
-      actorRole: actor.role!,
-      action: 'credential.revoked',
-      targetType: 'voting_credential',
-      targetId: pubId,
-      details: `Revoked credential ${pubId} for ${student.matricNumber}. Reason: ${cleanReason}`,
+      actorRole: actor.role,
+      action: `student_account.${historyAction}`,
+      targetType: 'student_account',
+      targetId: account.id,
+      details: `${student.matricNumber}: ${prevStatus} -> ${account.accountStatus}. Reason: ${reasonClean || 'Verified against official register.'}`,
     });
-    await this.safeNotify({
-      eventType: 'voting_credential_revoked',
-      recipientLabel: student.matricNumber,
-      email: student.verifiedEmail,
-      phone: student.verifiedPhone,
-      title: 'Voting Credential Revoked',
-      body: `Your voting credential (${pubId}) has been revoked by an authorized Election Officer. Contact the Election Committee for details.`,
-    });
-    return { message: `Credential ${pubId} permanently revoked.`, credentialStatus: 'revoked' };
+
+    if (notificationBody) {
+      await this.dispatchNotification({
+        eventType: `student_account_${historyAction}`,
+        recipientLabel: student.matricNumber,
+        email: account.email,
+        title: notificationTitle,
+        body: notificationBody,
+      });
+    }
+
+    return this.buildStudentVerificationRow(student, election);
+  }
+
+  private syncAccreditationAndEligibilityOnApproval(
+    student: StudentRecord,
+    election: Election,
+    officerName: string,
+    nowIso: string
+  ): void {
+    const existingAcc = this.accreditations.find(
+      (a) => a.electionId === election.id && a.studentId === student.id
+    );
+    if (existingAcc) {
+      existingAcc.status = 'accredited';
+      existingAcc.updatedAt = nowIso;
+    } else {
+      this.accreditations.push({
+        id: `acc_${crypto.randomBytes(5).toString('hex')}`,
+        electionId: election.id,
+        studentId: student.id,
+        status: 'accredited',
+        verificationMethod: 'admin_approval',
+        accreditedAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+
+    const existingElig = this.electionEligibilities.find(
+      (ev) => ev.electionId === election.id && ev.studentId === student.id
+    );
+    const deptOk = election.participatingDepartmentIds.includes(student.departmentId);
+    const computedStatus: ElectionEligibilityStatus =
+      !student.isEligible || (student.studentStatus ?? 'active') !== 'active'
+        ? 'ineligible'
+        : !deptOk
+          ? 'excluded'
+          : 'eligible';
+    if (!existingElig) {
+      this.electionEligibilities.push({
+        electionId: election.id,
+        studentId: student.id,
+        eligibilityStatus: computedStatus,
+        participationStatus: 'not_yet_voted',
+        exclusionReason: null,
+        evaluatedByName: officerName,
+        evaluatedAt: nowIso,
+        votedAt: null,
+      });
+    } else if (existingElig.eligibilityStatus === 'pending_review') {
+      existingElig.eligibilityStatus = computedStatus;
+      existingElig.evaluatedByName = officerName;
+      existingElig.evaluatedAt = nowIso;
+    }
   }
 
   /**
-   * Resolve a student's manual verification review request.
-   * Never alters the specialist provider's immutable match outcome; records a separate committee decision.
+   * Preview Controlled Batch Approval (Section 5).
+   * Strictly excludes records with discrepancies, rejected, suspended, revoked, or inactive register status.
    */
-  async adminResolveManualVerificationReview(
+  previewBatchStudentApproval(
     actor: AuthSessionUser,
-    reviewId: string,
-    input: { decision: 'approved' | 'rejected'; reason: string }
-  ): Promise<ManualVerificationReviewView> {
-    this.assertAdminPerm(actor, 'resolve_verification_reviews');
-    const cleanReason = sanitizePlainText(input.reason, 500);
-    if (cleanReason.length < 8) {
-      throw new DomainError('A documented review reason (min 8 characters) is required.', 400);
+    input?: { studentIds?: string[]; departmentId?: string }
+  ): StudentBatchApprovalPreview {
+    this.assertAdminPerm(actor, 'batch_approve_students');
+
+    let candidates = this.studentAccounts.filter((acc) => {
+      const stu = this.students.find((s) => s.id === acc.studentId);
+      if (!stu) return false;
+      if (actor.departmentId && stu.departmentId !== actor.departmentId) return false;
+      if (input?.departmentId && stu.departmentId !== input.departmentId) return false;
+      if (input?.studentIds && input.studentIds.length > 0) {
+        return input.studentIds.includes(acc.studentId);
+      }
+      return acc.accountStatus !== 'approved' && acc.accountStatus !== 'unregistered';
+    });
+
+    const eligibleStudents: StudentBatchApprovalPreview['eligibleStudents'] = [];
+    const excludedRecords: StudentBatchApprovalPreview['excludedRecords'] = [];
+    let discrepancyExcludedCount = 0;
+    let ineligibleOrBlockedExcludedCount = 0;
+    const deptCountMap = new Map<string, { code: string; name: string; count: number }>();
+
+    for (const acc of candidates) {
+      const stu = this.students.find((s) => s.id === acc.studentId)!;
+      if (
+        acc.accountStatus === 'rejected' ||
+        acc.accountStatus === 'suspended' ||
+        acc.accountStatus === 'revoked'
+      ) {
+        ineligibleOrBlockedExcludedCount++;
+        excludedRecords.push({
+          studentId: stu.id,
+          fullName: stu.fullName,
+          matricNumber: stu.matricNumber,
+          departmentCode: stu.departmentCode,
+          reason: `Account status is ${STUDENT_ACCOUNT_STATUS_LABELS[acc.accountStatus]} (excluded from batch approval).`,
+        });
+        continue;
+      }
+      if (!stu.isEligible || (stu.studentStatus ?? 'active') !== 'active') {
+        ineligibleOrBlockedExcludedCount++;
+        excludedRecords.push({
+          studentId: stu.id,
+          fullName: stu.fullName,
+          matricNumber: stu.matricNumber,
+          departmentCode: stu.departmentCode,
+          reason: 'Student is marked ineligible or inactive in official register.',
+        });
+        continue;
+      }
+      if (acc.registerMatchStatus !== 'exact_match' || acc.discrepancies.length > 0) {
+        discrepancyExcludedCount++;
+        excludedRecords.push({
+          studentId: stu.id,
+          fullName: stu.fullName,
+          matricNumber: stu.matricNumber,
+          departmentCode: stu.departmentCode,
+          reason: `${acc.discrepancies.length || 1} register discrepancy flag(s) — requires individual manual review.`,
+        });
+        continue;
+      }
+
+      eligibleStudents.push({
+        studentId: stu.id,
+        fullName: stu.fullName,
+        matricNumber: stu.matricNumber,
+        departmentCode: stu.departmentCode,
+        academicLevel: stu.academicLevel,
+        registeredEmailMasked: maskEmail(acc.email),
+      });
+      const existingDept = deptCountMap.get(stu.departmentCode);
+      if (existingDept) {
+        existingDept.count++;
+      } else {
+        deptCountMap.set(stu.departmentCode, {
+          code: stu.departmentCode,
+          name: stu.departmentName,
+          count: 1,
+        });
+      }
     }
-    const review = this.manualReviews.find((m) => m.id === reviewId);
-    if (!review) throw new DomainError('Manual verification review request not found.', 404);
-    if (review.status !== 'pending') {
-      throw new DomainError(`This review request is already ${review.status}.`, 409);
+
+    return {
+      totalCandidates: candidates.length,
+      exactMatchCount: eligibleStudents.length,
+      discrepancyExcludedCount,
+      ineligibleOrBlockedExcludedCount,
+      departmentsRepresented: Array.from(deptCountMap.values()).sort((a, b) =>
+        a.code.localeCompare(b.code)
+      ),
+      eligibleStudentIds: eligibleStudents.map((e) => e.studentId),
+      eligibleStudents,
+      excludedRecords,
+    };
+  }
+
+  /**
+   * Execute Controlled Batch Approval for exact-match records ONLY (Section 5).
+   * Records officer ID, timestamp, confirmation note, and per-student immutable history entry.
+   */
+  async executeBatchStudentApproval(
+    actor: AuthSessionUser,
+    input: {
+      studentIds?: string[];
+      departmentId?: string;
+      confirmReviewed: boolean;
+      confirmationNote: string;
+    },
+    electionId?: string
+  ): Promise<{ batch: StudentBatchApprovalRecord; approvedStudentIds: string[]; excludedCount: number }> {
+    this.assertAdminPerm(actor, 'batch_approve_students');
+    if (!input.confirmReviewed) {
+      throw new DomainError('Explicit officer confirmation is required before running batch approval.', 400);
+    }
+
+    const election = this.elections.find((e) => e.id === (electionId || this.elections[0]?.id));
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    const preview = this.previewBatchStudentApproval(actor, {
+      studentIds: input.studentIds,
+      departmentId: input.departmentId,
+    });
+    if (preview.exactMatchCount === 0) {
+      throw new DomainError(
+        'No exact-match pending student accounts are eligible for batch approval. Discrepancy records must be reviewed individually.',
+        400
+      );
     }
 
     const nowIso = this.now().toISOString();
-    review.status = input.decision;
-    review.reviewedBy = actor.fullName;
-    review.reviewedRole = actor.role!;
-    review.reviewReason = cleanReason;
-    review.reviewedAt = nowIso;
+    const batchId = `batch_${crypto.randomBytes(5).toString('hex')}`;
+    const note = sanitizePlainText(input.confirmationNote, 400);
 
-    const student = this.students.find((s) => s.id === review.studentId);
-    const retry = this.getRetryBucket(review.electionId, review.studentId);
+    for (const stuId of preview.eligibleStudentIds) {
+      const stu = this.students.find((s) => s.id === stuId)!;
+      const acc = this.studentAccounts.find((a) => a.studentId === stuId)!;
+      const prev = acc.accountStatus;
+      acc.accountStatus = 'approved';
+      acc.assignedReviewerId = actor.id;
+      acc.assignedReviewerName = actor.fullName;
+      acc.approvedById = actor.id;
+      acc.approvedByName = actor.fullName;
+      acc.approvedAt = nowIso;
+      acc.latestDecisionReason = `Batch approved (${batchId}): ${note}`;
+      acc.updatedAt = nowIso;
 
-    if (input.decision === 'approved') {
-      retry.manualReviewApproved = true;
-      retry.cooldownUntil = null;
-      const ent = this.entitlements.find(
-        (en) => en.electionId === review.electionId && en.studentId === review.studentId
-      );
-      if (ent) {
-        ent.manualBiometricOverride = true;
+      this.syncAccreditationAndEligibilityOnApproval(stu, election, actor.fullName, nowIso);
+
+      this.appendApprovalHistory({
+        studentAccountId: acc.id,
+        student: stu,
+        officerId: actor.id,
+        officerName: actor.fullName,
+        officerRole: actor.role!,
+        action: 'batch_approved',
+        previousStatus: prev,
+        newStatus: 'approved',
+        reason: note,
+        batchId,
+      });
+
+      await this.dispatchNotification({
+        eventType: 'student_account_approved',
+        recipientLabel: stu.matricNumber,
+        email: acc.email,
+        title: 'DEPT-VOTE Account Approved',
+        body: this.getStudentStatusBannerMessage('approved'),
+      });
+    }
+
+    const excludedCount =
+      preview.discrepancyExcludedCount + preview.ineligibleOrBlockedExcludedCount;
+    const batch: StudentBatchApprovalRecord = {
+      id: batchId,
+      officerId: actor.id,
+      officerName: actor.fullName,
+      officerRole: actor.role!,
+      totalReviewed: preview.totalCandidates,
+      exactMatchCount: preview.exactMatchCount,
+      approvedCount: preview.eligibleStudentIds.length,
+      excludedCount,
+      departmentsRepresented: preview.departmentsRepresented.map((d) => d.code),
+      confirmationNote: note,
+      createdAt: nowIso,
+    };
+    this.approvalBatches.unshift(batch);
+
+    this.recordAudit({
+      electionId: election.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'student_accounts.batch_approved',
+      targetType: 'student_approval_batch',
+      targetId: batchId,
+      details: `Batch approved ${batch.approvedCount} exact-match account(s) across [${batch.departmentsRepresented.join(', ')}]; excluded ${excludedCount} discrepancy/blocked record(s). Note: ${note}`,
+    });
+
+    return {
+      batch,
+      approvedStudentIds: preview.eligibleStudentIds,
+      excludedCount,
+    };
+  }
+
+  /**
+   * Officer resolves a student's official register correction request (Section 3 & 4).
+   */
+  adminResolveCorrectionRequest(
+    actor: AuthSessionUser,
+    requestId: string,
+    input: { decision: 'approved' | 'rejected'; reviewNote: string; applyToRegister?: boolean }
+  ): StudentCorrectionRequest {
+    this.assertAdminPerm(actor, 'resolve_correction_requests');
+    const item = this.correctionRequests.find((r) => r.id === requestId);
+    if (!item) throw new DomainError('Correction request not found.', 404);
+    if (item.status !== 'pending') {
+      throw new DomainError('Correction request has already been resolved.', 409);
+    }
+
+    const stu = this.students.find((s) => s.id === item.studentId);
+    if (actor.departmentId && stu && stu.departmentId !== actor.departmentId) {
+      throw new DomainError('Forbidden: student is outside your assigned department scope.', 403);
+    }
+
+    const nowIso = this.now().toISOString();
+    item.status = input.decision;
+    item.reviewedBy = actor.id;
+    item.reviewedByName = actor.fullName;
+    item.reviewNote = sanitizePlainText(input.reviewNote, 500);
+    item.reviewedAt = nowIso;
+
+    if (input.decision === 'approved' && input.applyToRegister && stu) {
+      if (item.fieldName === 'full_name') stu.fullName = item.requestedValue;
+      if (item.fieldName === 'email') stu.verifiedEmail = item.requestedValue.toLowerCase();
+      if (item.fieldName === 'phone') stu.verifiedPhone = item.requestedValue;
+      if (item.fieldName === 'academic_level') {
+        const parsed = parseInt(item.requestedValue, 10);
+        if ([100, 200, 300, 400, 500, 600].includes(parsed)) {
+          stu.academicLevel = parsed;
+        }
+      }
+      // Re-evaluate smart register matching on associated account if still pending
+      const acc = this.studentAccounts.find((a) => a.studentId === stu.id);
+      if (acc) {
+        const rematch = evaluateOfficialRegisterMatch(stu, {
+          fullName: acc.submittedSnapshot.fullName,
+          departmentId: acc.submittedSnapshot.departmentId,
+          academicLevel: acc.submittedSnapshot.academicLevel,
+          email: acc.email,
+          phone: acc.phone,
+        });
+        acc.registerMatchStatus = rematch.matchStatus;
+        acc.matchLabel = rematch.matchLabel;
+        acc.discrepancies = rematch.discrepancies;
+        acc.updatedAt = nowIso;
       }
     }
 
     this.recordAudit({
-      electionId: review.electionId,
       actorName: actor.fullName,
       actorRole: actor.role!,
-      action: `verification.manual_review_${input.decision}`,
-      targetType: 'manual_verification_review',
-      targetId: review.id,
-      details: `${input.decision.toUpperCase()} manual verification review for ${review.studentMatric}. Provider results remain untouched. Reason: ${cleanReason}`,
+      action: `student_correction.${input.decision}`,
+      targetType: 'student_correction_request',
+      targetId: item.id,
+      details: `${input.decision} correction for ${item.studentMatric} (${item.fieldName}). Applied to register: ${Boolean(input.decision === 'approved' && input.applyToRegister)}. Note: ${item.reviewNote}`,
     });
 
-    if (student) {
-      await this.safeNotify({
-        eventType:
-          input.decision === 'approved'
-            ? 'facial_verification_completed'
-            : 'verification_requires_assistance',
-        recipientLabel: student.matricNumber,
-        email: student.verifiedEmail,
-        phone: student.verifiedPhone,
-        title:
-          input.decision === 'approved'
-            ? 'Manual Verification Review Approved'
-            : 'Manual Verification Review Update',
-        body:
-          input.decision === 'approved'
-            ? 'Your manual identity verification review was approved. You may now return to the Student Portal to issue your voting credential.'
-            : `Your manual verification review was not approved: ${cleanReason}. Contact the Election Committee for next steps.`,
+    return item;
+  }
+
+  /**
+   * Explicitly set election-specific voter eligibility independent of account approval (Section 9).
+   * Example: an approved student account (or even an approved candidate!) can be marked excluded/ineligible for a specific election.
+   */
+  adminSetElectionEligibility(
+    actor: AuthSessionUser,
+    studentId: string,
+    input: { electionId: string; eligibilityStatus: ElectionEligibilityStatus; reason: string }
+  ): ElectionAccessCheckResult {
+    this.assertAdminPerm(actor, 'approve_students');
+    const student = this.students.find((s) => s.id === studentId);
+    if (!student) throw new DomainError('Student not found.', 404);
+    const election = this.elections.find((e) => e.id === input.electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    const nowIso = this.now().toISOString();
+    const existing = this.electionEligibilities.find(
+      (ev) => ev.electionId === election.id && ev.studentId === student.id
+    );
+    const reason = sanitizePlainText(input.reason, 400);
+    if (existing) {
+      existing.eligibilityStatus = input.eligibilityStatus;
+      existing.exclusionReason =
+        input.eligibilityStatus === 'excluded' || input.eligibilityStatus === 'ineligible'
+          ? reason
+          : null;
+      existing.evaluatedByName = actor.fullName;
+      existing.evaluatedAt = nowIso;
+    } else {
+      this.electionEligibilities.push({
+        electionId: election.id,
+        studentId: student.id,
+        eligibilityStatus: input.eligibilityStatus,
+        participationStatus: this.participations.some(
+          (p) => p.electionId === election.id && p.studentId === student.id
+        )
+          ? 'vote_submitted'
+          : 'not_yet_voted',
+        exclusionReason:
+          input.eligibilityStatus === 'excluded' || input.eligibilityStatus === 'ineligible'
+            ? reason
+            : null,
+        evaluatedByName: actor.fullName,
+        evaluatedAt: nowIso,
+        votedAt: null,
       });
     }
 
-    const { studentId: _sid, departmentId: _did, ...safe } = review;
-    return safe;
+    this.recordAudit({
+      electionId: election.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'election_eligibility.updated',
+      targetType: 'student',
+      targetId: student.id,
+      details: `Set election eligibility for ${student.matricNumber} to ${input.eligibilityStatus}. Reason: ${reason}`,
+    });
+
+    return this.evaluateElectionAccess(student.id, election.id);
   }
 
-  /** Helper strictly for security tests to inspect whether any plaintext credential exists in memory/logs. */
-  getCredentialStorageSnapshotForAudit(electionId: string) {
-    return this.votingCreds
-      .filter((vc) => vc.electionId === electionId)
-      .map((vc) => ({
-        publicCredentialId: vc.publicCredentialId,
-        codeHash: vc.codeHash,
-        status: this.resolveCredentialStatus(vc),
-      }));
+  /** Read-only snapshot of immutable approval history (for security/audit tests). */
+  getApprovalHistoryForStudent(studentId: string): ReadonlyArray<StudentApprovalHistoryEntry> {
+    return this.approvalHistory.filter((h) => h.studentId === studentId);
   }
 }
 

@@ -16,21 +16,21 @@ export type PermissionKey =
   | 'import_students'
   | 'view_students'
   | 'manage_accreditation'
-  | 'recover_voting_code'
+  | 'view_student_verification'
+  | 'review_student_accounts'
+  | 'approve_students'
+  | 'batch_approve_students'
+  | 'suspend_student_accounts'
+  | 'resolve_correction_requests'
   | 'view_candidate_applications'
   | 'flag_candidate_applications'
   | 'review_candidates'
   | 'publish_candidates'
   | 'manage_positions'
-  | 'recover_device'
-  | 'manual_biometric_recovery'
   | 'view_security_alerts'
   | 'reconcile_results'
   | 'verify_results'
-  | 'export_reports'
-  | 'view_verification_dashboard'
-  | 'manage_credentials'
-  | 'resolve_verification_reviews';
+  | 'export_reports';
 
 export const ROLE_PERMISSIONS: Record<AdminRoleType, PermissionKey[]> = {
   super_admin: [
@@ -49,21 +49,21 @@ export const ROLE_PERMISSIONS: Record<AdminRoleType, PermissionKey[]> = {
     'override_locked_candidates',
     'import_students',
     'manage_accreditation',
-    'recover_voting_code',
+    'view_student_verification',
+    'review_student_accounts',
+    'approve_students',
+    'batch_approve_students',
+    'suspend_student_accounts',
+    'resolve_correction_requests',
     'view_candidate_applications',
     'flag_candidate_applications',
     'review_candidates',
     'publish_candidates',
     'manage_positions',
-    'recover_device',
-    'manual_biometric_recovery',
     'reconcile_results',
     'verify_results',
     'publish_results',
     'export_reports',
-    'view_verification_dashboard',
-    'manage_credentials',
-    'resolve_verification_reviews',
   ],
   election_chairperson: [
     'view_dashboard',
@@ -75,6 +75,12 @@ export const ROLE_PERMISSIONS: Record<AdminRoleType, PermissionKey[]> = {
     'override_locked_candidates',
     'manage_announcements',
     'manage_positions',
+    'view_student_verification',
+    'review_student_accounts',
+    'approve_students',
+    'batch_approve_students',
+    'suspend_student_accounts',
+    'resolve_correction_requests',
     'view_candidate_applications',
     'flag_candidate_applications',
     'review_candidates',
@@ -82,20 +88,22 @@ export const ROLE_PERMISSIONS: Record<AdminRoleType, PermissionKey[]> = {
     'verify_results',
     'publish_results',
     'export_reports',
-    'view_verification_dashboard',
-    'manage_credentials',
-    'resolve_verification_reviews',
   ],
+  // Reviews registrations, compares official register, manages discrepancies & approves students
   registration_officer: [
     'view_dashboard',
     'view_students',
     'import_students',
     'manage_accreditation',
-    'recover_voting_code',
+    'view_student_verification',
+    'review_student_accounts',
+    'approve_students',
+    'batch_approve_students',
+    'resolve_correction_requests',
     'view_candidate_applications',
     'flag_candidate_applications',
-    'view_verification_dashboard',
   ],
+  // Candidate approval is strictly separated from student/voter approval
   candidate_officer: [
     'view_dashboard',
     'view_students',
@@ -105,16 +113,14 @@ export const ROLE_PERMISSIONS: Record<AdminRoleType, PermissionKey[]> = {
     'publish_candidates',
     'manage_positions',
   ],
+  // Technical configuration only — CANNOT approve students
   technical_officer: [
     'view_dashboard',
     'view_students',
-    'recover_device',
-    'manual_biometric_recovery',
     'view_security_alerts',
     'view_audit_logs',
-    'view_verification_dashboard',
-    'resolve_verification_reviews',
   ],
+  // Results reconciliation & verification only — NO student approval privileges
   results_officer: [
     'view_dashboard',
     'reconcile_results',

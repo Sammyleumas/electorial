@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  isVotingCodePepperConfigured,
-  MissingPepperConfigError,
+  revokeSessionToken,
   signSessionToken,
   verifySessionToken,
 } from './src/server/crypto.ts';
@@ -19,12 +18,15 @@ import {
 } from './src/server/providers/publicRepository.ts';
 import type { AuthSessionUser, ElectionStatus } from './src/shared/types.ts';
 import {
-  accreditationCompleteSchema,
+  adminBatchApproveSchema,
   adminClaimSchema,
-  adminCredentialStatusSchema,
   adminLoginSchema,
-  adminManualReviewResolveSchema,
+  adminResolveCorrectionSchema,
+  adminSetElectionEligibilitySchema,
+  adminStudentDecisionSchema,
   announcementCreateSchema,
+  anonymousBallotAuthorizeSchema,
+  anonymousBallotSubmitSchema,
   ballotSubmitSchema,
   candidateApplicationSchema,
   candidateBulkPublishSchema,
@@ -36,19 +38,12 @@ import {
   candidateReviewSchema,
   departmentCreateSchema,
   electionUpdateSchema,
-  phase5BiometricDeleteSchema,
-  phase5CredentialIssueSchema,
-  phase5CredentialRecoverSchema,
-  phase5FacialSubmitSchema,
-  phase5ManualReviewRequestSchema,
-  phase5SessionCreateSchema,
   positionCreateSchema,
-  recoveryActionSchema,
-  studentLoginSchema,
-  studentSignupSchema,
-  voteDayCompleteAuthSchema,
-  voteDayCredentialCheckSchema,
-  votingAuthSchema,
+  studentCorrectionRequestSchema,
+  studentOtpRequestSchema,
+  studentOtpVerifySchema,
+  studentPasswordLoginSchema,
+  studentRegisterSchema,
 } from './src/shared/validation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -101,7 +96,7 @@ function rateLimitByAccount(maxRequests: number, windowMs: number) {
   };
 }
 
-const VOTE_AUTH_COOKIE_NAME = 'dv_vote_auth_session';
+const SESSION_COOKIE_NAME = 'dv_session';
 
 function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
   if (!cookieHeader) return null;
@@ -117,35 +112,46 @@ function parseCookieValue(cookieHeader: string | undefined, name: string): strin
   return null;
 }
 
-function setVoteAuthCookie(req: Request, res: Response, token: string, maxAgeSeconds: number) {
+function emitSessionCookie(req: Request, res: Response, token: string, maxAgeSeconds = 6 * 60 * 60) {
   const isSecure =
     req.secure ||
     req.headers['x-forwarded-proto'] === 'https' ||
     process.env.NODE_ENV === 'production';
   const sameSite = isSecure ? 'None' : 'Lax';
   const attrs = [
-    `${VOTE_AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'HttpOnly',
     'Path=/',
     `Max-Age=${maxAgeSeconds}`,
     `SameSite=${sameSite}`,
   ];
-  if (isSecure) attrs.push('Secure');
+  if (isSecure) {
+    attrs.push('Secure');
+    attrs.push('Partitioned');
+  }
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
-function clearVoteAuthCookie(req: Request, res: Response) {
-  setVoteAuthCookie(req, res, '', 0);
+function clearSessionCookie(req: Request, res: Response) {
+  emitSessionCookie(req, res, '', 0);
+}
+
+function extractRequestToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ')) {
+    const t = header.slice('Bearer '.length).trim();
+    if (t) return t;
+  }
+  return parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
 }
 
 function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
   return (req: AuthedRequest, res: Response, next: NextFunction) => {
-    const header = req.headers.authorization;
-    if (!header || !header.startsWith('Bearer ')) {
+    const token = extractRequestToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Authentication required. Please sign in.' });
       return;
     }
-    const token = header.slice('Bearer '.length).trim();
     const user = verifySessionToken(token);
     if (!user) {
       res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
@@ -161,10 +167,6 @@ function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
 }
 
 function handleError(res: Response, err: unknown) {
-  if (err instanceof MissingPepperConfigError) {
-    res.status(err.statusCode).json({ error: err.message, code: err.code });
-    return;
-  }
   if (err instanceof DomainError) {
     res.status(err.statusCode).json({ error: err.message });
     return;
@@ -254,75 +256,126 @@ export function createApp() {
   });
 
   // ==========================================================================
-  // AUTHENTICATION ROUTES
+  // AUTHENTICATION & STUDENT ACCOUNT REGISTRATION ROUTES
   // ==========================================================================
-  app.post('/api/auth/student/login', rateLimit(30, 5 * 60 * 1000), (req, res) => {
+  app.get('/api/auth/register/lookup', rateLimit(40, 5 * 60 * 1000), (req, res) => {
     try {
-      const parsed = studentLoginSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid login input.' });
+      const matric = typeof req.query.matricNumber === 'string' ? req.query.matricNumber.trim() : '';
+      if (matric.length < 4 || matric.length > 40) {
+        res.status(400).json({ error: 'Enter a valid matriculation number to check the official register.' });
         return;
       }
-      const user = electionEngine.authenticateStudentOrCandidate(
-        'student',
-        parsed.data.matricNumber,
-        parsed.data.email
-      );
+      res.json(electionEngine.lookupRegisterForRegistration(matric));
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  const handleStudentRegister =
+    (kind: 'student' | 'candidate') => async (req: Request, res: Response) => {
+      try {
+        const parsed = studentRegisterSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid registration details.' });
+          return;
+        }
+        const result = await electionEngine.registerStudentAccount(kind, parsed.data);
+        const token = signSessionToken(result.user);
+        emitSessionCookie(req, res, token);
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(201).json({ token, ...result });
+      } catch (err) {
+        handleError(res, err);
+      }
+    };
+
+  app.post('/api/auth/student/register', rateLimit(20, 10 * 60 * 1000), handleStudentRegister('student'));
+  app.post('/api/auth/candidate/register', rateLimit(20, 10 * 60 * 1000), handleStudentRegister('candidate'));
+  app.post('/api/auth/student/signup', rateLimit(20, 10 * 60 * 1000), handleStudentRegister('student'));
+  app.post('/api/auth/candidate/signup', rateLimit(20, 10 * 60 * 1000), handleStudentRegister('candidate'));
+
+  const handleStudentLogin = (kind: 'student' | 'candidate') => (req: Request, res: Response) => {
+    try {
+      // Strictly reject matriculation-number-only login attempts
+      if (req.body && !req.body.password && req.body.matricNumber) {
+        res.status(400).json({
+          error:
+            'Sign in with your registered email address and password (or request an OTP). Matriculation-number-only login is disabled.',
+        });
+        return;
+      }
+      const parsed = studentPasswordLoginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid email or password.' });
+        return;
+      }
+      const user = electionEngine.loginStudentWithPassword(kind, parsed.data);
       const token = signSessionToken(user);
+      emitSessionCookie(req, res, token);
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ token, user });
     } catch (err) {
       handleError(res, err);
     }
-  });
+  };
 
-  app.post('/api/auth/candidate/login', rateLimit(30, 5 * 60 * 1000), (req, res) => {
-    try {
-      const parsed = studentLoginSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid login input.' });
-        return;
-      }
-      const user = electionEngine.authenticateStudentOrCandidate(
-        'candidate',
-        parsed.data.matricNumber,
-        parsed.data.email
-      );
-      const token = signSessionToken(user);
-      res.json({ token, user });
-    } catch (err) {
-      handleError(res, err);
-    }
-  });
+  app.post(
+    '/api/auth/student/login',
+    rateLimit(25, 5 * 60 * 1000),
+    rateLimitByAccount(15, 5 * 60 * 1000),
+    handleStudentLogin('student')
+  );
+  app.post(
+    '/api/auth/candidate/login',
+    rateLimit(25, 5 * 60 * 1000),
+    rateLimitByAccount(15, 5 * 60 * 1000),
+    handleStudentLogin('candidate')
+  );
 
-  app.post('/api/auth/student/signup', rateLimit(20, 10 * 60 * 1000), (req, res) => {
-    try {
-      const parsed = studentSignupSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid sign-up details.' });
-        return;
+  app.post(
+    '/api/auth/student/otp/request',
+    rateLimit(15, 10 * 60 * 1000),
+    async (req: Request, res: Response) => {
+      try {
+        const parsed = studentOtpRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid OTP request.' });
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        const out = await electionEngine.requestStudentOtp(parsed.data);
+        res.json(out);
+      } catch (err) {
+        handleError(res, err);
       }
-      const user = electionEngine.registerStudentOrCandidate('student', parsed.data);
-      const token = signSessionToken(user);
-      res.status(201).json({ token, user });
-    } catch (err) {
-      handleError(res, err);
     }
-  });
+  );
 
-  app.post('/api/auth/candidate/signup', rateLimit(20, 10 * 60 * 1000), (req, res) => {
-    try {
-      const parsed = studentSignupSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid sign-up details.' });
-        return;
+  app.post(
+    '/api/auth/student/otp/verify',
+    rateLimit(25, 10 * 60 * 1000),
+    (req: Request, res: Response) => {
+      try {
+        const parsed = studentOtpVerifySchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid verification code.' });
+          return;
+        }
+        const kind = req.body?.kind === 'candidate' ? 'candidate' : 'student';
+        const result = electionEngine.verifyStudentOtp(kind, parsed.data);
+        res.setHeader('Cache-Control', 'no-store');
+        if (result.user) {
+          const token = signSessionToken(result.user);
+          emitSessionCookie(req, res, token);
+          res.json({ ...result, token });
+          return;
+        }
+        res.json(result);
+      } catch (err) {
+        handleError(res, err);
       }
-      const user = electionEngine.registerStudentOrCandidate('candidate', parsed.data);
-      const token = signSessionToken(user);
-      res.status(201).json({ token, user });
-    } catch (err) {
-      handleError(res, err);
     }
-  });
+  );
 
   app.post('/api/auth/admin/claim', rateLimit(10, 10 * 60 * 1000), (req, res) => {
     try {
@@ -346,10 +399,21 @@ export function createApp() {
       }
       const user = electionEngine.authenticateAdmin(parsed.data.email, parsed.data.passcode);
       const token = signSessionToken(user);
+      emitSessionCookie(req, res, token);
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ token, user });
     } catch (err) {
       handleError(res, err);
     }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractRequestToken(req);
+    if (token) {
+      revokeSessionToken(token);
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.get('/api/auth/me', requireAuth(), (req: AuthedRequest, res) => {
@@ -361,74 +425,101 @@ export function createApp() {
   });
 
   // ==========================================================================
-  // STUDENT / VOTER PORTAL ROUTES
+  // STUDENT / VOTER PORTAL ROUTES (OWN-RECORD AUTHORIZATION ONLY)
   // ==========================================================================
   app.get('/api/student/state', requireAuth(['student']), (req: AuthedRequest, res) => {
     try {
       const electionId = typeof req.query.electionId === 'string' ? req.query.electionId : undefined;
+      res.setHeader('Cache-Control', 'no-store');
       res.json(electionEngine.getStudentPortalState(req.sessionUser!.id, electionId));
     } catch (err) {
       handleError(res, err);
     }
   });
 
-  app.post(
-    '/api/student/accreditation/complete',
-    requireAuth(['student']),
-    rateLimit(15, 5 * 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const parsed = accreditationCompleteSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid accreditation payload.' });
-          return;
-        }
-        const result = await electionEngine.completeStudentAccreditation({
-          studentId: req.sessionUser!.id,
-          ...parsed.data,
-        });
-        res.status(201).json(result);
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.post(
-    '/api/student/voting/authenticate',
-    requireAuth(['student']),
-    rateLimit(25, 5 * 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const parsed = votingAuthSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid voting authentication input.' });
-          return;
-        }
-        const result = await electionEngine.authenticateForBallot({
-          studentId: req.sessionUser!.id,
-          ...parsed.data,
-        });
-        res.json(result);
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.get('/api/student/voting/ballot', requireAuth(['student']), (req: AuthedRequest, res) => {
+  app.get('/api/student/access-check', requireAuth(['student']), (req: AuthedRequest, res) => {
     try {
       const electionId = typeof req.query.electionId === 'string' ? req.query.electionId : 'elec_2026';
-      const state = electionEngine.getStudentPortalState(req.sessionUser!.id, electionId);
-      if (!state.voting.ballotUnlocked) {
-        res.status(403).json({ error: 'Authenticate with your voting access code and live face check first.' });
-        return;
-      }
-      res.json({ ballot: electionEngine.buildDynamicBallot(electionId) });
+      res.json(electionEngine.evaluateElectionAccess(req.sessionUser!.id, electionId));
     } catch (err) {
       handleError(res, err);
     }
   });
+
+  app.post(
+    '/api/student/correction-requests',
+    requireAuth(['student']),
+    rateLimit(12, 15 * 60 * 1000),
+    (req: AuthedRequest, res) => {
+      try {
+        const parsed = studentCorrectionRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid correction request.' });
+          return;
+        }
+        const request = electionEngine.submitStudentCorrectionRequest(
+          req.sessionUser!.id,
+          parsed.data
+        );
+        res.status(201).json({ request });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/student/ballot/authorize',
+    requireAuth(['student']),
+    rateLimit(20, 5 * 60 * 1000),
+    (req: AuthedRequest, res) => {
+      try {
+        const parsed = anonymousBallotAuthorizeSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid election selection.' });
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        const auth = electionEngine.issueAnonymousBallotAuthorization(
+          req.sessionUser!.id,
+          parsed.data.electionId
+        );
+        res.status(201).json(auth);
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/student/ballot/submit',
+    requireAuth(['student']),
+    rateLimit(15, 5 * 60 * 1000),
+    async (req: AuthedRequest, res) => {
+      try {
+        const parsed = anonymousBallotSubmitSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid ballot submission.' });
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        const result = await electionEngine.submitAnonymousBallot({
+          authenticatedStudentId: req.sessionUser!.id,
+          electionId: parsed.data.electionId,
+          authorizationToken: parsed.data.authorizationToken,
+          idempotencyKey: parsed.data.idempotencyKey,
+          selections: parsed.data.selections.map((s) => ({
+            positionId: s.positionId,
+            choiceType: s.choiceType,
+            candidateId: s.candidateId ?? null,
+          })),
+        });
+        res.status(result.wasDuplicateRetry ? 200 : 201).json(result);
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
 
   app.post(
     '/api/student/voting/submit',
@@ -436,6 +527,27 @@ export function createApp() {
     rateLimit(15, 5 * 60 * 1000),
     async (req: AuthedRequest, res) => {
       try {
+        if (typeof req.body?.authorizationToken === 'string') {
+          const parsed = anonymousBallotSubmitSchema.safeParse(req.body);
+          if (!parsed.success) {
+            res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid ballot submission.' });
+            return;
+          }
+          res.setHeader('Cache-Control', 'no-store');
+          const result = await electionEngine.submitAnonymousBallot({
+            authenticatedStudentId: req.sessionUser!.id,
+            electionId: parsed.data.electionId,
+            authorizationToken: parsed.data.authorizationToken,
+            idempotencyKey: parsed.data.idempotencyKey,
+            selections: parsed.data.selections.map((s) => ({
+              positionId: s.positionId,
+              choiceType: s.choiceType,
+              candidateId: s.candidateId ?? null,
+            })),
+          });
+          res.status(result.wasDuplicateRetry ? 200 : 201).json(result);
+          return;
+        }
         const parsed = ballotSubmitSchema.safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid ballot selections.' });
@@ -815,45 +927,7 @@ export function createApp() {
     }
   });
 
-  // Audited recovery endpoints
-  app.post('/api/admin/recovery/voting-code', requireAuth(['admin']), async (req: AuthedRequest, res) => {
-    try {
-      const parsed = recoveryActionSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid recovery request.' });
-        return;
-      }
-      res.json(await electionEngine.recoverVotingCode(req.sessionUser!, parsed.data));
-    } catch (err) {
-      handleError(res, err);
-    }
-  });
-
-  app.post('/api/admin/recovery/device', requireAuth(['admin']), (req: AuthedRequest, res) => {
-    try {
-      const parsed = recoveryActionSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid recovery request.' });
-        return;
-      }
-      res.json(electionEngine.recoverStudentDevice(req.sessionUser!, parsed.data));
-    } catch (err) {
-      handleError(res, err);
-    }
-  });
-
-  app.post('/api/admin/recovery/biometric', requireAuth(['admin']), (req: AuthedRequest, res) => {
-    try {
-      const parsed = recoveryActionSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid recovery request.' });
-        return;
-      }
-      res.json(electionEngine.authorizeManualBiometricRecovery(req.sessionUser!, parsed.data));
-    } catch (err) {
-      handleError(res, err);
-    }
-  });
+  // Results reconciliation, verification, publication & CSV/Excel export
 
   // Results reconciliation, verification, publication & CSV/Excel export
   app.get('/api/admin/results/:electionId', requireAuth(['admin']), (req: AuthedRequest, res) => {
@@ -911,327 +985,73 @@ export function createApp() {
     }
   });
 
-  app.post('/api/admin/biometrics/purge-expired', requireAuth(['admin']), (req: AuthedRequest, res) => {
+  // ==========================================================================
+  // ADMIN STUDENT VERIFICATION & APPROVAL ROUTES (/admin/student-verification)
+  // Least-privilege RBAC: only registration_officer, election_chairperson, super_admin.
+  // Technical, Candidate, and Results officers have ZERO student approval privileges.
+  // ==========================================================================
+  const handleAdminVerificationDashboard = (req: AuthedRequest, res: Response) => {
     try {
-      res.json(electionEngine.purgeExpiredBiometrics(req.sessionUser!));
-    } catch (err) {
-      handleError(res, err);
-    }
-  });
-
-  // ==========================================================================
-  // PHASE 5 — STUDENT FACIAL VERIFICATION, CREDENTIAL ENGINE & RECOVERY
-  // ==========================================================================
-  app.post(
-    '/api/student/accreditation/register-only',
-    requireAuth(['student']),
-    rateLimit(15, 10 * 60 * 1000),
-    rateLimitByAccount(10, 10 * 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const electionId =
-          typeof req.body?.electionId === 'string' && req.body.electionId.trim()
-            ? req.body.electionId.trim()
-            : 'elec_2026';
-        const result = await electionEngine.registerStudentAccreditationOnly(
-          req.sessionUser!.id,
-          electionId
-        );
-        res.json(result);
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.get(
-    '/api/student/verification/state',
-    requireAuth(['student']),
-    (req: AuthedRequest, res) => {
-      try {
-        const electionId =
-          typeof req.query.electionId === 'string' ? req.query.electionId : undefined;
-        res.json(
-          electionEngine.getStudentPhase5VerificationState(req.sessionUser!.id, electionId)
-        );
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.post(
-    '/api/student/verification/sessions',
-    requireAuth(['student']),
-    rateLimit(25, 10 * 60 * 1000),
-    rateLimitByAccount(12, 10 * 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const parsed = phase5SessionCreateSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid session request.' });
-          return;
-        }
-        const session = await electionEngine.createFacialVerificationSession(
-          req.sessionUser!.id,
-          {
-            electionId: parsed.data.electionId,
-            purpose: parsed.data.purpose,
-            privacyNoticeAcknowledged: parsed.data.privacyNoticeAcknowledged,
-            clientIp: req.ip,
-          }
-        );
-        res.status(session.status === 'provider_unavailable' ? 503 : 201).json(session);
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.post(
-    '/api/student/verification/submit',
-    requireAuth(['student']),
-    rateLimit(25, 10 * 60 * 1000),
-    rateLimitByAccount(12, 10 * 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const parsed = phase5FacialSubmitSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid verification capture.' });
-          return;
-        }
-        const result = await electionEngine.submitFacialVerificationCapture(
-          req.sessionUser!.id,
-          {
-            sessionId: parsed.data.sessionId,
-            captureToken: parsed.data.captureToken,
-            clientIp: req.ip,
-          }
-        );
-        res.json({ result });
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.post(
-    '/api/student/verification/manual-review',
-    requireAuth(['student']),
-    rateLimit(10, 15 * 60 * 1000),
-    rateLimitByAccount(5, 15 * 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const parsed = phase5ManualReviewRequestSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid review request.' });
-          return;
-        }
-        const review = await electionEngine.requestManualVerificationReview(
-          req.sessionUser!.id,
-          parsed.data
-        );
-        res.status(201).json({ review });
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.post(
-    '/api/student/verification/delete-biometric',
-    requireAuth(['student']),
-    rateLimit(10, 15 * 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const parsed = phase5BiometricDeleteSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid deletion request.' });
-          return;
-        }
-        const out = await electionEngine.deleteStudentBiometricReference(
-          req.sessionUser!.id,
-          parsed.data
-        );
-        res.json(out);
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.post(
-    '/api/student/credentials/issue',
-    requireAuth(['student']),
-    rateLimit(15, 10 * 60 * 1000),
-    rateLimitByAccount(8, 10 * 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const parsed = phase5CredentialIssueSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credential request.' });
-          return;
-        }
-        res.setHeader('Cache-Control', 'no-store');
-        const issued = await electionEngine.issueVotingCredential(
-          req.sessionUser!.id,
-          parsed.data
-        );
-        res.status(201).json(issued);
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.post(
-    '/api/student/credentials/recover',
-    requireAuth(['student']),
-    rateLimit(12, 15 * 60 * 1000),
-    rateLimitByAccount(6, 15 * 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const parsed = phase5CredentialRecoverSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid recovery request.' });
-          return;
-        }
-        res.setHeader('Cache-Control', 'no-store');
-        const recovered = await electionEngine.recoverStudentVotingCredential(
-          req.sessionUser!.id,
-          parsed.data
-        );
-        res.json(recovered);
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  // ==========================================================================
-  // PHASE 5 — ELECTION-DAY VOTER AUTHENTICATION GATE (/vote/authenticate)
-  // Short-lived HttpOnly cookie session; ZERO ballot submission in Phase 5.
-  // ==========================================================================
-  app.post(
-    '/api/vote-auth/check-credential',
-    rateLimit(25, 5 * 60 * 1000),
-    rateLimitByAccount(10, 5 * 60 * 1000),
-    async (req, res) => {
-      try {
-        const parsed = voteDayCredentialCheckSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid authentication details.' });
-          return;
-        }
-        res.setHeader('Cache-Control', 'no-store');
-        const out = await electionEngine.checkVoteDayCredential({
-          electionId: parsed.data.electionId,
-          matricNumber: parsed.data.matricNumber,
-          votingCredential: parsed.data.votingCredential,
-          clientIp: req.ip,
-        });
-        res.json(out);
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.post(
-    '/api/vote-auth/complete',
-    rateLimit(25, 5 * 60 * 1000),
-    async (req, res) => {
-      try {
-        const parsed = voteDayCompleteAuthSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid verification payload.' });
-          return;
-        }
-        res.setHeader('Cache-Control', 'no-store');
-        const { sessionToken, session } = await electionEngine.completeVoteDayAuthentication({
-          challengeId: parsed.data.challengeId,
-          captureToken: parsed.data.captureToken,
-          clientIp: req.ip,
-          userAgent: req.headers['user-agent'],
-        });
-        // Establish HttpOnly, SameSite, Secure (in prod/HTTPS) short-lived cookie (15 min)
-        setVoteAuthCookie(req, res, sessionToken, 15 * 60);
-        res.json({ session });
-      } catch (err) {
-        handleError(res, err);
-      }
-    }
-  );
-
-  app.get('/api/vote-auth/session', (req, res) => {
-    try {
-      const token = parseCookieValue(req.headers.cookie, VOTE_AUTH_COOKIE_NAME);
-      if (!token) {
-        res.status(401).json({ error: 'No active voting authentication session.' });
-        return;
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      const session = electionEngine.validateVoteAuthSession(token);
-      res.json({ session });
-    } catch (err) {
-      clearVoteAuthCookie(req, res);
-      handleError(res, err);
-    }
-  });
-
-  app.post('/api/vote-auth/logout', (req, res) => {
-    const token = parseCookieValue(req.headers.cookie, VOTE_AUTH_COOKIE_NAME);
-    if (token) {
-      electionEngine.invalidateVoteAuthSession(token, 'user_logged_out');
-    }
-    clearVoteAuthCookie(req, res);
-    res.json({ ok: true });
-  });
-
-  // ==========================================================================
-  // PHASE 5 — ADMIN VERIFICATION & CREDENTIAL MONITORING (/admin/verification)
-  // Strictly ZERO plaintext credentials, ZERO hashes, ZERO biometric images.
-  // ==========================================================================
-  app.get(
-    '/api/admin/verification/dashboard',
-    requireAuth(['admin']),
-    (req: AuthedRequest, res) => {
-      try {
-        const electionId =
-          typeof req.query.electionId === 'string' ? req.query.electionId : undefined;
-        const payload = electionEngine.getAdminVerificationDashboard(req.sessionUser!, electionId, {
+      const electionId =
+        typeof req.query.electionId === 'string' ? req.query.electionId : undefined;
+      const payload = electionEngine.getAdminStudentVerificationDashboard(
+        req.sessionUser!,
+        electionId,
+        {
           q: typeof req.query.q === 'string' ? req.query.q : undefined,
           departmentId:
             typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined,
           level: typeof req.query.level === 'string' ? req.query.level : undefined,
-          status: typeof req.query.status === 'string' ? req.query.status : undefined,
-        });
-        res.json(payload);
-      } catch (err) {
-        handleError(res, err);
-      }
+          accountStatus:
+            typeof req.query.accountStatus === 'string'
+              ? req.query.accountStatus
+              : typeof req.query.status === 'string'
+                ? req.query.status
+                : undefined,
+          matchStatus:
+            typeof req.query.matchStatus === 'string' ? req.query.matchStatus : undefined,
+        }
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(payload);
+    } catch (err) {
+      handleError(res, err);
     }
+  };
+
+  app.get(
+    '/api/admin/student-verification/dashboard',
+    requireAuth(['admin']),
+    handleAdminVerificationDashboard
+  );
+  app.get(
+    '/api/admin/verification/dashboard',
+    requireAuth(['admin']),
+    handleAdminVerificationDashboard
   );
 
   app.post(
-    '/api/admin/verification/credentials/:studentId',
+    '/api/admin/student-verification/:studentId/decision',
     requireAuth(['admin']),
     async (req: AuthedRequest, res) => {
       try {
-        const parsed = adminCredentialStatusSchema.safeParse(req.body);
+        const parsed = adminStudentDecisionSchema.safeParse(req.body);
         if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid credential action.' });
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid approval decision.' });
           return;
         }
+        const studentId = Array.isArray(req.params.studentId)
+          ? req.params.studentId[0]
+          : req.params.studentId;
         const electionId =
           typeof req.body?.electionId === 'string' && req.body.electionId.trim()
             ? req.body.electionId.trim()
-            : 'elec_2026';
-        const out = await electionEngine.adminManageCredential(
+            : undefined;
+        const out = await electionEngine.adminReviewStudentAccount(
           req.sessionUser!,
-          electionId,
-          String(req.params.studentId),
-          parsed.data
+          studentId,
+          parsed.data,
+          electionId
         );
         res.json(out);
       } catch (err) {
@@ -1241,21 +1061,98 @@ export function createApp() {
   );
 
   app.post(
-    '/api/admin/verification/manual-reviews/:reviewId',
+    '/api/admin/student-verification/batch/preview',
+    requireAuth(['admin']),
+    (req: AuthedRequest, res) => {
+      try {
+        const studentIds = Array.isArray(req.body?.studentIds)
+          ? req.body.studentIds.filter((v: unknown): v is string => typeof v === 'string')
+          : undefined;
+        const departmentId =
+          typeof req.body?.departmentId === 'string' && req.body.departmentId.trim()
+            ? req.body.departmentId.trim()
+            : undefined;
+        const preview = electionEngine.previewBatchStudentApproval(req.sessionUser!, {
+          studentIds,
+          departmentId,
+        });
+        res.json({ preview });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/student-verification/batch/approve',
     requireAuth(['admin']),
     async (req: AuthedRequest, res) => {
       try {
-        const parsed = adminManualReviewResolveSchema.safeParse(req.body);
+        const parsed = adminBatchApproveSchema.safeParse(req.body);
         if (!parsed.success) {
-          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid review decision.' });
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid batch approval request.' });
           return;
         }
-        const review = await electionEngine.adminResolveManualVerificationReview(
+        const electionId =
+          typeof req.body?.electionId === 'string' && req.body.electionId.trim()
+            ? req.body.electionId.trim()
+            : undefined;
+        const result = await electionEngine.executeBatchStudentApproval(
           req.sessionUser!,
-          String(req.params.reviewId),
+          parsed.data,
+          electionId
+        );
+        res.status(201).json(result);
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/student-verification/corrections/:requestId/resolve',
+    requireAuth(['admin']),
+    (req: AuthedRequest, res) => {
+      try {
+        const parsed = adminResolveCorrectionSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid resolution payload.' });
+          return;
+        }
+        const requestId = Array.isArray(req.params.requestId)
+          ? req.params.requestId[0]
+          : req.params.requestId;
+        const request = electionEngine.adminResolveCorrectionRequest(
+          req.sessionUser!,
+          requestId,
           parsed.data
         );
-        res.json({ review });
+        res.json({ request });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/student-verification/:studentId/eligibility',
+    requireAuth(['admin']),
+    (req: AuthedRequest, res) => {
+      try {
+        const parsed = adminSetElectionEligibilitySchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid eligibility update.' });
+          return;
+        }
+        const studentId = Array.isArray(req.params.studentId)
+          ? req.params.studentId[0]
+          : req.params.studentId;
+        const access = electionEngine.adminSetElectionEligibility(
+          req.sessionUser!,
+          studentId,
+          parsed.data
+        );
+        res.json({ access });
       } catch (err) {
         handleError(res, err);
       }
@@ -1282,14 +1179,6 @@ async function startServer() {
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
-  }
-
-  if (isProd && !isVotingCodePepperConfigured()) {
-    console.warn(
-      '[DEPT-VOTE Security Warning] VOTING_CODE_PEPPER is not configured (minimum 32 random characters required). ' +
-        'Voting credential issuance, recovery, and validation are disabled (fail-closed HTTP 503) until configured. ' +
-        'Unrelated modules remain operational.'
-    );
   }
 
   const port = Number(process.env.PORT || 3000);

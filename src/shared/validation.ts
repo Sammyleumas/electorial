@@ -279,67 +279,148 @@ export const recoveryActionSchema = z.object({
 });
 
 // ============================================================================
-// PHASE 5 — FACIAL VERIFICATION, CREDENTIAL ENGINE & ELECTION-DAY AUTH SCHEMAS
+// ADMINISTRATOR-CONTROLLED STUDENT APPROVAL & PASSWORD/OTP AUTH SCHEMAS
 // ============================================================================
 
-export const phase5SessionCreateSchema = z.object({
-  electionId: z.string().min(1),
-  purpose: z.enum(['enrollment', 'credential_recovery', 'voting_auth']).default('enrollment'),
-  privacyNoticeAcknowledged: z.literal(true, {
-    error: 'You must read and acknowledge the biometric privacy notice before starting verification.',
-  }),
-});
-
-export const phase5FacialSubmitSchema = z.object({
-  sessionId: z.string().min(1),
-  captureToken: z.string().trim().min(4, 'Complete camera verification capture before submitting.').max(256),
-});
-
-export const phase5ManualReviewRequestSchema = z.object({
-  electionId: z.string().min(1),
-  reason: z.string().trim().min(12, 'Explain briefly why you need manual verification assistance (min 12 chars).').max(600),
-});
-
-export const phase5CredentialIssueSchema = z.object({
-  electionId: z.string().min(1),
-  idempotencyKey: z.string().trim().min(8).max(128),
-  deviceLabel: z.string().trim().min(2).max(120).optional().default('Web Browser'),
-});
-
-export const phase5CredentialRecoverSchema = z.object({
-  electionId: z.string().min(1),
-  verificationSessionId: z.string().min(1, 'Fresh identity verification is required before recovering your credential.').optional(),
-  captureToken: z.string().trim().min(4).max(256).optional(),
-  confirmRevokePrevious: z.literal(true, {
-    error: 'Confirm that your previous voting credential should be permanently revoked.',
-  }),
-  reason: z.string().trim().min(8, 'Provide a brief reason for credential recovery (min 8 chars).').max(400),
-  idempotencyKey: z.string().trim().min(8).max(128),
-});
-
-export const phase5BiometricDeleteSchema = z.object({
-  electionId: z.string().min(1),
-  reason: z.string().trim().min(8, 'Provide a reason for your biometric deletion request.').max(400),
-});
-
-export const voteDayCredentialCheckSchema = z.object({
-  electionId: z.string().min(1),
+export const studentRegisterSchema = z.object({
   matricNumber: matricNumberSchema,
-  votingCredential: z.string().trim().min(8, 'Enter your voting access credential.').max(48),
+  email: z
+    .string()
+    .trim()
+    .email('Enter a valid email address')
+    .max(160, 'Email address is too long')
+    .transform((val) => val.toLowerCase()),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(128, 'Password is too long'),
+  phone: z
+    .string()
+    .trim()
+    .max(32, 'Phone number is too long')
+    .optional()
+    .transform((val) => (val && val.length > 0 ? val : null)),
+  // Optional self-reported values ONLY used for smart register discrepancy comparison.
+  // Authoritative values are ALWAYS loaded from the official student register on the server.
+  fullName: z.string().trim().max(120).optional(),
+  departmentId: z.string().trim().max(64).optional(),
+  academicLevel: z.coerce.number().int().optional(),
 });
 
-export const voteDayCompleteAuthSchema = z.object({
-  challengeId: z.string().min(1),
-  captureToken: z.string().trim().min(4, 'Complete fresh facial re-verification to proceed.').max(256),
+export const studentPasswordLoginSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .email('Enter a valid email address')
+    .transform((val) => val.toLowerCase()),
+  password: z.string().min(1, 'Enter your password').max(128),
+  otpCode: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'OTP must be a 6-digit code')
+    .optional(),
 });
 
-export const adminCredentialStatusSchema = z.object({
-  action: z.enum(['suspend', 'reinstate', 'revoke', 'authorize_recovery']),
-  reason: z.string().trim().min(8, 'A documented audit reason (min 8 chars) is required.').max(500),
+export const studentOtpRequestSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .email('Enter a valid email address')
+    .transform((val) => val.toLowerCase()),
+  channel: z.enum(['email', 'sms']).default('email'),
+  purpose: z.enum(['verify_contact', 'login', 'password_recovery']).default('login'),
 });
 
-export const adminManualReviewResolveSchema = z.object({
+export const studentOtpVerifySchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .email('Enter a valid email address')
+    .transform((val) => val.toLowerCase()),
+  purpose: z.enum(['verify_contact', 'login', 'password_recovery']).default('login'),
+  otpCode: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Enter the 6-digit verification code'),
+  newPassword: z
+    .string()
+    .min(8, 'New password must be at least 8 characters')
+    .max(128)
+    .optional(),
+});
+
+export const studentCorrectionRequestSchema = z.object({
+  fieldName: z.enum([
+    'full_name',
+    'department',
+    'academic_level',
+    'email',
+    'phone',
+    'student_status',
+    'other',
+  ]),
+  requestedValue: z.string().trim().min(1, 'Enter the requested correct value').max(200),
+  supportingNote: z
+    .string()
+    .trim()
+    .min(8, 'Briefly explain the discrepancy (min 8 characters)')
+    .max(600),
+});
+
+export const adminStudentDecisionSchema = z.object({
+  action: z.enum([
+    'recommend_approve',
+    'recommend_reject',
+    'approve',
+    'reject',
+    'request_correction',
+    'suspend',
+    'restore',
+    'revoke',
+  ]),
+  reason: z.string().trim().max(500).optional().default(''),
+});
+
+export const adminBatchApproveSchema = z.object({
+  studentIds: z.array(z.string().min(1)).optional(),
+  departmentId: z.string().trim().optional(),
+  confirmReviewed: z.literal(true, {
+    error: 'You must explicitly confirm that exact-match records were reviewed before batch approval.',
+  }),
+  confirmationNote: z
+    .string()
+    .trim()
+    .min(6, 'Provide an audit confirmation note (min 6 characters)')
+    .max(400),
+});
+
+export const adminResolveCorrectionSchema = z.object({
   decision: z.enum(['approved', 'rejected']),
-  reason: z.string().trim().min(8, 'A documented review reason (min 8 chars) is required.').max(500),
+  reviewNote: z.string().trim().min(6, 'Provide a review note (min 6 characters)').max(500),
+  applyToRegister: z.boolean().optional().default(false),
 });
+
+export const adminSetElectionEligibilitySchema = z.object({
+  electionId: z.string().min(1),
+  eligibilityStatus: z.enum(['eligible', 'ineligible', 'pending_review', 'excluded']),
+  reason: z.string().trim().min(6, 'Provide an audit reason (min 6 characters)').max(400),
+});
+
+export const anonymousBallotAuthorizeSchema = z.object({
+  electionId: z.string().min(1),
+});
+
+export const anonymousBallotSubmitSchema = z.object({
+  electionId: z.string().min(1),
+  authorizationToken: z.string().trim().min(16, 'Valid voting authorization token is required.'),
+  idempotencyKey: z.string().trim().min(8).max(128),
+  selections: z.array(
+    z.object({
+      positionId: z.string().min(1),
+      choiceType: z.enum(['candidate', 'yes', 'no', 'abstain']),
+      candidateId: z.string().nullable().optional(),
+    })
+  ),
+});
+
 

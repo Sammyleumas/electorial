@@ -109,9 +109,12 @@ export interface StudentRecord {
   matricNumber: string;
   fullName: string;
   academicLevel: number;
+  academicSession?: string;
+  studentStatus?: 'active' | 'deferred' | 'graduated' | 'withdrawn' | 'suspended';
   verifiedEmail: string | null;
   verifiedPhone: string | null;
   isEligible: boolean;
+  accountStatus?: StudentAccountStatus;
   accreditationStatus?: AccreditationStatus;
   hasVoted?: boolean;
 }
@@ -533,17 +536,18 @@ export interface IntegrationStatus {
   supabaseConfigured: boolean;
   resendConfigured: boolean;
   termiiConfigured: boolean;
-  biometricProvider: string;
-  biometricConfigured: boolean;
+  otpEmailAvailable: boolean;
+  otpSmsAvailable: boolean;
+  otpRequired: boolean;
   adminPasscodeConfigured: boolean;
   adminClaimed: boolean;
-  votingCodePepperConfigured: boolean;
   serverTimeIso: string;
 }
 
 export interface AuthSessionUser {
   kind: 'student' | 'candidate' | 'admin';
   id: string;
+  accountId?: string;
   fullName: string;
   email: string;
   matricNumber?: string;
@@ -551,219 +555,230 @@ export interface AuthSessionUser {
   departmentCode?: string;
   departmentName?: string;
   academicLevel?: number;
+  accountStatus?: StudentAccountStatus;
   role?: AdminRoleType;
   permissions?: string[];
 }
 
 // ============================================================================
-// PHASE 5 — FACIAL VERIFICATION, CREDENTIAL ENGINE & VOTER AUTHENTICATION
+// ADMINISTRATOR-CONTROLLED STUDENT APPROVAL & SECURE AUTHENTICATION TYPES
 // ============================================================================
 
-export type BiometricProviderMode = 'live_configured' | 'sandbox_dev_only' | 'unavailable';
-
-export type FacialVerificationOutcome =
-  | 'verified'
-  | 'failed'
-  | 'pending'
-  | 'requires_manual_review'
-  | 'provider_unavailable'
-  | 'expired';
-
-export type VotingCredentialStatus =
-  | 'issued'
-  | 'active'
+export type StudentAccountStatus =
+  | 'unregistered'
+  | 'registered'
+  | 'pending_verification'
+  | 'pending_admin_approval'
+  | 'approved'
+  | 'rejected'
   | 'suspended'
+  | 'revoked';
+
+export const STUDENT_ACCOUNT_STATUS_LABELS: Record<StudentAccountStatus, string> = {
+  unregistered: 'Unregistered',
+  registered: 'Registered',
+  pending_verification: 'Pending Verification',
+  pending_admin_approval: 'Pending Admin Approval',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  suspended: 'Suspended',
+  revoked: 'Revoked',
+};
+
+export type RegisterMatchStatus = 'exact_match' | 'discrepancy_flagged' | 'manual_review';
+
+export type ElectionEligibilityStatus = 'eligible' | 'ineligible' | 'pending_review' | 'excluded';
+
+export type ParticipationStatus = 'not_yet_voted' | 'vote_submitted' | 'participation_review';
+
+export interface RegisterMatchDiscrepancy {
+  field: 'full_name' | 'department' | 'academic_level' | 'email' | 'phone' | 'student_status';
+  submittedValue: string;
+  officialValue: string;
+  severity: 'low' | 'medium' | 'high';
+  note: string;
+}
+
+export type StudentApprovalActionType =
+  | 'registered'
+  | 'email_verified'
+  | 'phone_verified'
+  | 'recommended_approve'
+  | 'recommended_reject'
+  | 'approved'
+  | 'batch_approved'
+  | 'rejected'
+  | 'correction_requested'
+  | 'suspended'
+  | 'restored'
   | 'revoked'
-  | 'expired'
-  | 'redeemed';
+  | 'password_reset';
 
-export interface BiometricProviderEvaluationItem {
-  providerKey: string;
-  displayName: string;
-  status: 'candidate_for_review' | 'adapter_ready_unconfigured' | 'approved_live';
-  oneToOneVerification: string;
-  livenessAndPad: string;
-  videoInjectionResistance: string;
-  lightingAndSkinTone: string;
-  mobileBrowserSupport: string;
-  nigeriaAvailability: string;
-  estimatedPricingNote: string;
-  dataProcessingAndRetention: string;
-  complianceStatus: string;
-}
-
-export interface BiometricPrivacyNoticeSummary {
-  version: string;
-  purpose: string;
-  dataProcessed: string;
-  providerDisplayName: string;
-  providerMode: BiometricProviderMode;
-  retentionPolicy: string;
-  processingRegion: string;
-  accessControl: string;
-  retentionDays: number;
-  deletionGuidance: string;
-  alternativeProcess: string;
-  legalAuthorizationNote: string;
-}
-
-/** Student-safe facial verification outcome (NEVER includes raw template or encrypted reference token) */
-export interface FacialVerificationResultView {
+export interface StudentApprovalHistoryEntry {
   id: string;
-  sessionId: string;
-  sessionReference: string;
-  purpose: 'enrollment' | 'credential_recovery' | 'voting_auth';
-  providerName: string;
-  providerResultRef: string | null;
-  livenessOutcome: 'passed' | 'failed' | 'inconclusive' | 'unavailable';
-  matchOutcome: 'matched' | 'mismatch' | 'enrolled' | 'not_applicable' | 'unavailable';
-  overallStatus: FacialVerificationOutcome;
-  failureCategory: string | null;
-  verifiedAt: string;
-  message: string;
-}
-
-/** Public-safe credential metadata (NEVER contains plaintext code or cryptographic hash) */
-export interface VotingCredentialMetaView {
-  publicCredentialId: string;
-  electionId: string;
-  status: VotingCredentialStatus;
-  issuedAt: string;
-  expiresAt: string | null;
-  lastValidatedAt: string | null;
-  suspendedAt: string | null;
-  suspendedReason: string | null;
-  revokedAt: string | null;
-  revokedReason: string | null;
-  replacesPublicCredentialId: string | null;
-  replacedByPublicCredentialId: string | null;
-  redeemedAt: string | null;
-  failedAttempts: number;
-  cooldownUntilIso: string | null;
-}
-
-export interface ManualVerificationReviewView {
-  id: string;
-  electionId: string;
+  studentAccountId: string;
+  studentId: string;
   studentMatric: string;
   studentName: string;
   departmentCode: string;
-  academicLevel: number;
+  officerId: string | null;
+  officerName: string;
+  officerRole: string;
+  action: StudentApprovalActionType;
+  previousStatus: StudentAccountStatus;
+  newStatus: StudentAccountStatus;
   reason: string;
+  batchId: string | null;
+  createdAt: string;
+}
+
+export interface StudentCorrectionRequest {
+  id: string;
+  studentId: string;
+  studentMatric: string;
+  studentName: string;
+  departmentCode: string;
+  fieldName: 'full_name' | 'department' | 'academic_level' | 'email' | 'phone' | 'student_status' | 'other';
+  currentValue: string;
+  requestedValue: string;
+  supportingNote: string;
   status: 'pending' | 'approved' | 'rejected';
   reviewedBy: string | null;
-  reviewedRole: string | null;
-  reviewReason: string | null;
+  reviewedByName: string | null;
+  reviewNote: string | null;
   reviewedAt: string | null;
   createdAt: string;
 }
 
-export interface Phase5SecurityEventView {
-  id: string;
-  electionId: string | null;
-  severity: 'info' | 'warning' | 'high' | 'critical';
-  category: string;
-  actorLabel: string | null;
-  actorRole: string | null;
-  summary: string;
-  createdAt: string;
-}
-
-export interface CredentialAuditEventView {
-  id: string;
-  eventType: 'issued' | 'recovered' | 'suspended' | 'reinstated' | 'revoked' | 'recovery_authorized';
-  publicCredentialId: string;
-  studentMatric: string;
+export interface StudentVerificationRowView {
+  studentId: string;
+  accountId: string | null;
+  fullName: string;
+  matricNumber: string;
+  facultyCode: string;
+  departmentId: string;
   departmentCode: string;
-  actorLabel: string;
-  actorRole: string;
-  details: string;
-  createdAt: string;
+  departmentName: string;
+  academicLevel: number;
+  academicSession: string;
+  studentStatus: 'active' | 'deferred' | 'graduated' | 'withdrawn' | 'suspended';
+  officialEmailMasked: string;
+  officialPhoneMasked: string;
+  registeredEmailMasked: string;
+  registeredPhoneMasked: string;
+  emailVerified: boolean;
+  phoneVerified: boolean;
+  registeredAt: string | null;
+  accountStatus: StudentAccountStatus;
+  registerMatchStatus: RegisterMatchStatus | null;
+  matchLabel: string;
+  discrepancies: RegisterMatchDiscrepancy[];
+  submittedSnapshot: {
+    fullName?: string;
+    departmentId?: string;
+    academicLevel?: number;
+    email?: string;
+    phone?: string | null;
+  } | null;
+  assignedReviewerName: string | null;
+  latestDecisionReason: string | null;
+  approvedByName: string | null;
+  approvedAt: string | null;
+  eligibilityStatus: ElectionEligibilityStatus;
+  participationStatus: ParticipationStatus;
+  recommendation: {
+    decision: 'approve' | 'reject';
+    byName: string;
+    reason: string;
+    at: string;
+  } | null;
 }
 
-export interface StudentPhase5VerificationState {
-  student: {
+export interface StudentBatchApprovalPreview {
+  totalCandidates: number;
+  exactMatchCount: number;
+  discrepancyExcludedCount: number;
+  ineligibleOrBlockedExcludedCount: number;
+  departmentsRepresented: Array<{ code: string; name: string; count: number }>;
+  eligibleStudentIds: string[];
+  eligibleStudents: Array<{
+    studentId: string;
     fullName: string;
     matricNumber: string;
     departmentCode: string;
-    departmentName: string;
     academicLevel: number;
-    isEligible: boolean;
-  };
-  election: {
+    registeredEmailMasked: string;
+  }>;
+  excludedRecords: Array<{
+    studentId: string;
+    fullName: string;
+    matricNumber: string;
+    departmentCode: string;
+    reason: string;
+  }>;
+}
+
+export interface StudentBatchApprovalRecord {
+  id: string;
+  officerId: string;
+  officerName: string;
+  officerRole: string;
+  totalReviewed: number;
+  exactMatchCount: number;
+  approvedCount: number;
+  excludedCount: number;
+  departmentsRepresented: string[];
+  confirmationNote: string;
+  createdAt: string;
+}
+
+export interface ElectionAccessCheckResult {
+  allowed: boolean;
+  accountStatus: StudentAccountStatus;
+  eligibilityStatus: ElectionEligibilityStatus;
+  participationStatus: ParticipationStatus;
+  hasVoted: boolean;
+  electionWindowOpen: boolean;
+  reasons: string[];
+  statusMessage: string;
+}
+
+export interface StudentApprovalPortalState {
+  student: StudentRecord;
+  account: {
     id: string;
-    title: string;
-    academicSession: string;
-    status: ElectionStatus;
-    accreditationClosesAt: string;
-    votingOpensAt: string;
-    votingClosesAt: string;
-    requireBiometricAccreditation: boolean;
-    requireBiometricVoting: boolean;
-    maxBiometricRetries: number;
-    maxCodeAttempts: number;
-    biometricRetentionDays: number;
+    email: string;
+    phone: string | null;
+    emailVerified: boolean;
+    phoneVerified: boolean;
+    status: StudentAccountStatus;
+    statusLabel: string;
+    statusMessage: string;
+    registerMatchStatus: RegisterMatchStatus;
+    matchLabel: string;
+    discrepancies: RegisterMatchDiscrepancy[];
+    latestDecisionReason: string | null;
+    registeredAt: string;
+    approvedAt: string | null;
   };
+  election: Election;
   serverTimeIso: string;
-  eligibilityGate: {
-    allowed: boolean;
-    accreditationStatus: AccreditationStatus;
-    accreditedAt: string | null;
-    reasons: string[];
+  accessCheck: ElectionAccessCheckResult;
+  otpChannels: {
+    emailAvailable: boolean;
+    smsAvailable: boolean;
+    otpRequired: boolean;
   };
-  provider: {
-    name: string;
-    displayName: string;
-    isLiveConfigured: boolean;
-    mode: BiometricProviderMode;
-    processingRegion: string;
+  voting: {
+    canVote: boolean;
+    hasVoted: boolean;
+    receipt: VotingReceipt | null;
   };
-  privacyNotice: BiometricPrivacyNoticeSummary;
-  verification: {
-    status: FacialVerificationOutcome | 'not_started';
-    enrolled: boolean;
-    enrolledAt: string | null;
-    retentionExpiresAt: string | null;
-    manualReviewApproved: boolean;
-    recoveryAuthorizedByOfficer: boolean;
-    failedAttempts: number;
-    maxAttempts: number;
-    cooldownUntilIso: string | null;
-    activeSessionId: string | null;
-    activeSessionReference: string | null;
-    activeSessionExpiresAt: string | null;
-    latestResult: FacialVerificationResultView | null;
-    history: FacialVerificationResultView[];
-    pendingManualReview: ManualVerificationReviewView | null;
-  };
-  credential: {
-    serviceConfigured: boolean;
-    hasActive: boolean;
-    canIssue: boolean;
-    active: VotingCredentialMetaView | null;
-    history: VotingCredentialMetaView[];
-  };
+  correctionRequests: StudentCorrectionRequest[];
+  approvalHistory: StudentApprovalHistoryEntry[];
 }
 
-export interface VotingAuthSessionView {
-  sessionId: string;
-  electionId: string;
-  electionTitle: string;
-  academicSession: string;
-  studentFullName: string;
-  matricNumber: string;
-  departmentCode: string;
-  departmentName: string;
-  publicCredentialId: string;
-  authMethod: 'credential_and_biometric' | 'credential_and_manual_override';
-  issuedAt: string;
-  expiresAt: string;
-  phase6HandoffReady: boolean;
-  ballotSubmissionEnabled: false;
-  message: string;
-}
-
-export interface AdminVerificationDashboardPayload {
+export interface AdminStudentVerificationDashboardPayload {
   election: {
     id: string;
     title: string;
@@ -771,64 +786,53 @@ export interface AdminVerificationDashboardPayload {
     status: ElectionStatus;
   };
   serverTimeIso: string;
-  votingCodePepperConfigured: boolean;
-  provider: {
-    name: string;
-    displayName: string;
-    isLiveConfigured: boolean;
-    mode: BiometricProviderMode;
-    processingRegion: string;
+  otpChannels: {
+    emailAvailable: boolean;
+    smsAvailable: boolean;
+    otpRequired: boolean;
   };
-  providerEvaluationMatrix: BiometricProviderEvaluationItem[];
   metrics: {
-    totalAccredited: number;
-    requiringFacialVerification: number;
-    successfullyVerified: number;
-    failedAttempts: number;
-    pendingManualReviews: number;
-    credentialsIssued: number;
-    activeCredentials: number;
-    suspendedOrRevokedCredentials: number;
+    totalOfficialStudents: number;
+    totalRegisteredAccounts: number;
+    totalUnregistered: number;
+    totalApproved: number;
+    totalPendingApproval: number;
+    totalRejected: number;
+    totalSuspended: number;
+    totalRevoked: number;
+    totalRequiringReview: number;
+    exactMatchPending: number;
+    discrepancyPending: number;
+    pendingCorrectionRequests: number;
+    eligibleVoters: number;
+    ineligibleVoters: number;
+    votedCount: number;
+    notVotedCount: number;
   };
   byDepartment: Array<{
     departmentId: string;
     code: string;
     name: string;
-    accredited: number;
-    verified: number;
-    credentialsActive: number;
-    pendingReviews: number;
-    completionPct: number;
+    official: number;
+    registered: number;
+    approved: number;
+    pending: number;
+    discrepancies: number;
+    eligible: number;
+    voted: number;
   }>;
   byLevel: Array<{
     level: number;
-    accredited: number;
-    verified: number;
-    credentialsActive: number;
-    completionPct: number;
+    official: number;
+    registered: number;
+    approved: number;
+    pending: number;
+    eligible: number;
+    voted: number;
   }>;
-  records: Array<{
-    studentId: string;
-    matricNumber: string;
-    fullName: string;
-    departmentCode: string;
-    departmentName: string;
-    academicLevel: number;
-    accreditationStatus: AccreditationStatus;
-    verificationStatus: FacialVerificationOutcome | 'not_started';
-    biometricEnrolled: boolean;
-    manualReviewApproved: boolean;
-    recoveryAuthorized: boolean;
-    failedVerificationAttempts: number;
-    cooldownUntilIso: string | null;
-    publicCredentialId: string | null;
-    credentialStatus: VotingCredentialStatus | null;
-    credentialIssuedAt: string | null;
-    credentialLastValidatedAt: string | null;
-    revokedCount: number;
-  }>;
-  manualReviews: ManualVerificationReviewView[];
-  credentialEvents: CredentialAuditEventView[];
-  securityEvents: Phase5SecurityEventView[];
+  records: StudentVerificationRowView[];
+  exceptionQueue: StudentVerificationRowView[];
+  correctionRequests: StudentCorrectionRequest[];
+  batchHistory: StudentBatchApprovalRecord[];
+  approvalHistory: StudentApprovalHistoryEntry[];
 }
-

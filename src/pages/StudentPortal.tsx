@@ -1,230 +1,100 @@
 import {
-  Camera,
-  Check,
+  AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
-  Copy,
-  KeyRound,
-  Lock,
+  FileWarning,
+  History,
   LogOut,
+  Mail,
   Printer,
+  RefreshCw,
   ShieldCheck,
   Vote,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { CandidatePortrait, NuesaLogo, StatusText } from '../components/Brand.tsx';
+import { useCallback, useEffect, useState } from 'react';
+import { NuesaLogo } from '../components/Brand.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
-import { apiFetch, formatDateTime, getBrowserDeviceFingerprint } from '../lib/api.ts';
-import {
-  ELECTION_STATUS_LABELS,
-  type AccreditationStatus,
-  type AuthSessionUser,
-  type BallotChoiceType,
-  type BallotPositionItem,
-  type BallotSelectionInput,
-  type Election,
-  type NotificationItem,
-  type StudentRecord,
-  type VotingReceipt,
+import { apiFetch } from '../lib/api.ts';
+import type {
+  AuthSessionUser,
+  BallotPositionItem,
+  BallotSelectionInput,
+  StudentAccountStatus,
+  StudentApprovalPortalState,
+  StudentCorrectionRequest,
+  VotingReceipt,
 } from '../shared/types.ts';
 
-interface StudentStateResponse {
-  student: StudentRecord;
-  election: Election;
-  serverTimeIso: string;
-  accreditation: {
-    status: AccreditationStatus;
-    ndpaConsentAccepted: boolean;
-    verificationMethod: string | null;
-    accreditedAt: string | null;
-    biometricEnrolled: boolean;
-    biometricProvider: string;
-    biometricRetentionExpiresAt: string | null;
-  };
-  device: {
-    registered: boolean;
-    deviceLabel: string | null;
-    registeredAt: string | null;
-  };
-  votingCredential: {
-    issued: boolean;
-    issuedAt: string | null;
-    isLocked: boolean;
-    lockedUntilIso: string | null;
-    failedAttempts: number;
-  };
-  voting: {
-    canVote: boolean;
-    ballotUnlocked: boolean;
-    manualBiometricOverride: boolean;
-    hasVoted: boolean;
-    receipt: VotingReceipt | null;
-  };
-}
-
-function LiveCameraCapture({
-  label,
-  captureToken,
-  onCapture,
-}: {
-  label: string;
-  captureToken: string;
-  onCapture: (token: string) => void;
-}) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [cameraActive, setCameraActive] = useState(false);
-  const [cameraNotice, setCameraNotice] = useState<string | null>(null);
-
-  const stopCamera = useCallback(() => {
-    const stream = videoRef.current?.srcObject as MediaStream | null;
-    stream?.getTracks().forEach((t) => t.stop());
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setCameraActive(false);
-  }, []);
-
-  useEffect(() => stopCamera, [stopCamera]);
-
-  const startCamera = async () => {
-    setCameraNotice(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraNotice('Browser camera API unavailable; use the sandbox liveness token button below.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-      }
-      setCameraActive(true);
-    } catch {
-      setCameraNotice(
-        'Camera permission denied or no webcam found. For testing, capture a sandbox liveness token below or request Manual Recovery from a Technical Officer.'
-      );
-    }
-  };
-
-  return (
-    <div className="border border-[#E5E5E2] rounded-lg p-5 bg-[#F7F7F5] space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-semibold text-[#242424]">{label}</p>
-          <p className="text-xs text-[#5C5C58]">
-            Routed via specialist biometric provider interface (never simple pixel comparison).
-          </p>
-        </div>
-        {captureToken && !captureToken.startsWith('FAIL') && (
-          <StatusText tone="success" label="Liveness Captured" />
-        )}
-      </div>
-
-      {cameraActive && (
-        <div className="overflow-hidden rounded-md border border-[#E5E5E2] bg-black max-w-xs aspect-[4/3]">
-          <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-        </div>
-      )}
-
-      {cameraNotice && <p className="text-xs text-[#92400E]">{cameraNotice}</p>}
-
-      <div className="flex flex-wrap items-center gap-2.5">
-        {!cameraActive ? (
-          <button
-            type="button"
-            onClick={startCamera}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-[#E5E5E2] hover:border-[#242424] rounded-md cursor-pointer"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            Open Camera Preview
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              onCapture(`LIVE_CAM_${Date.now()}`);
-              stopCamera();
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#25A937] hover:bg-[#1E8A2D] rounded-md cursor-pointer"
-          >
-            <Check className="w-3.5 h-3.5" />
-            Capture Live Frame
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => onCapture(`LIVE_SANDBOX_${Date.now()}`)}
-          className="px-3.5 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer"
-        >
-          Complete Sandbox Liveness Check
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onCapture('FAIL_SIMULATED_LIVENESS')}
-          className="px-3 py-2 text-xs text-[#5C5C58] hover:text-[#B91C1C] underline cursor-pointer"
-        >
-          Simulate Failed Check
-        </button>
-      </div>
-
-      {captureToken && (
-        <p className="font-mono text-[11px] text-[#5C5C58]">
-          Session capture token: <span className="text-[#242424]">{captureToken}</span>
-        </p>
-      )}
-    </div>
-  );
-}
-
-export function StudentPortal({
-  user,
-  onLogout,
-  onNavigate,
-}: {
+interface Props {
   user: AuthSessionUser;
   onLogout: () => void;
   onNavigate: (next: AppRoute) => void;
-}) {
-  const [tab, setTab] = useState<'overview' | 'accreditation' | 'ballot' | 'receipt'>('overview');
-  const [state, setState] = useState<StudentStateResponse | null>(null);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+}
+
+type PortalTab = 'overview' | 'ballot' | 'corrections' | 'history';
+
+const BANNER_STYLE: Record<StudentAccountStatus, string> = {
+  approved: 'bg-[#F0FDF4] border-[#25A937] text-[#1E822C]',
+  pending_admin_approval: 'bg-[#FFF7ED] border-[#E7742B] text-[#9A3412]',
+  pending_verification: 'bg-[#FFFBEB] border-[#D97706] text-[#92400E]',
+  registered: 'bg-[#F7F7F5] border-[#D4D4D0] text-[#242424]',
+  unregistered: 'bg-[#F7F7F5] border-[#D4D4D0] text-[#5C5C58]',
+  rejected: 'bg-[#FEF2F2] border-[#B91C1C] text-[#991B1B]',
+  suspended: 'bg-[#FEF3C7] border-[#D97706] text-[#92400E]',
+  revoked: 'bg-[#FEE2E2] border-[#991B1B] text-[#7F1D1D]',
+};
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function StudentPortal({ user, onLogout, onNavigate }: Props) {
+  const [tab, setTab] = useState<PortalTab>('overview');
+  const [state, setState] = useState<StudentApprovalPortalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  // Accreditation state
-  const [ndpaConsent, setNdpaConsent] = useState(false);
-  const [enrollToken, setEnrollToken] = useState('');
-  const [issuedCode, setIssuedCode] = useState<string | null>(null);
-  const [copiedCode, setCopiedCode] = useState(false);
-  const [accrediting, setAccrediting] = useState(false);
+  // OTP contact verification state
+  const [otpChannel, setOtpChannel] = useState<'email' | 'sms'>('email');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [devPreviewOtp, setDevPreviewOtp] = useState<string | null>(null);
+  const [otpBusy, setOtpBusy] = useState(false);
 
-  // Voting day authentication & ballot state
-  const [votingCodeInput, setVotingCodeInput] = useState('');
-  const [verifyToken, setVerifyToken] = useState('');
-  const [authenticatingVote, setAuthenticatingVote] = useState(false);
-  const [authWarnings, setAuthWarnings] = useState<string[]>([]);
+  // Correction request state
+  const [corrField, setCorrField] =
+    useState<StudentCorrectionRequest['fieldName']>('academic_level');
+  const [corrValue, setCorrValue] = useState('');
+  const [corrNote, setCorrNote] = useState('');
+  const [corrBusy, setCorrBusy] = useState(false);
+
+  // Anonymous ballot booth state
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authExpiresAt, setAuthExpiresAt] = useState<string | null>(null);
   const [ballot, setBallot] = useState<BallotPositionItem[]>([]);
   const [selections, setSelections] = useState<Record<string, BallotSelectionInput>>({});
-  const [reviewMode, setReviewMode] = useState(false);
+  const [reviewStep, setReviewStep] = useState(false);
+  const [ballotBusy, setBallotBusy] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState<string>('');
-  const [submittingBallot, setSubmittingBallot] = useState(false);
-  const [receipt, setReceipt] = useState<VotingReceipt | null>(null);
+  const [submittedReceipt, setSubmittedReceipt] = useState<VotingReceipt | null>(null);
 
   const loadState = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, n] = await Promise.all([
-        apiFetch<StudentStateResponse>('/api/student/state'),
-        apiFetch<{ notifications: NotificationItem[] }>('/api/notifications'),
-      ]);
-      setState(s);
-      setNotifications(n.notifications);
-      if (s.voting.receipt) {
-        setReceipt(s.voting.receipt);
-      }
-      if (s.voting.ballotUnlocked && !s.voting.hasVoted) {
-        const b = await apiFetch<{ ballot: BallotPositionItem[] }>(
-          `/api/student/voting/ballot?electionId=${encodeURIComponent(s.election.id)}`
-        );
-        setBallot(b.ballot);
+      const data = await apiFetch<StudentApprovalPortalState>('/api/student/state');
+      setState(data);
+      if (data.voting.receipt) {
+        setSubmittedReceipt(data.voting.receipt);
       }
       setError(null);
     } catch (err) {
@@ -235,161 +105,183 @@ export function StudentPortal({
   }, []);
 
   useEffect(() => {
-    loadState();
+    void loadState();
   }, [loadState]);
 
-  const handleCompleteAccreditation = async () => {
+  const handleRequestContactOtp = async () => {
     if (!state) return;
     setError(null);
-    setAccrediting(true);
+    setNotice(null);
+    setDevPreviewOtp(null);
+    setOtpBusy(true);
     try {
-      const res = await apiFetch<{
-        votingAccessCode: string;
-        message: string;
-      }>('/api/student/accreditation/complete', {
-        method: 'POST',
-        body: {
-          electionId: state.election.id,
-          ndpaConsentAccepted: ndpaConsent,
-          livenessCaptureToken: enrollToken,
-          deviceLabel: navigator.platform || 'Web Browser',
-          deviceFingerprint: getBrowserDeviceFingerprint(),
-        },
-      });
-      setIssuedCode(res.votingAccessCode);
-      setVotingCodeInput(res.votingAccessCode);
-      await loadState();
+      const res = await apiFetch<{ message: string; devPreviewOtp?: string }>(
+        '/api/auth/student/otp/request',
+        {
+          method: 'POST',
+          body: {
+            email: state.account.email,
+            channel: otpChannel,
+            purpose: 'verify_contact',
+          },
+        }
+      );
+      setOtpSent(true);
+      setNotice(res.message);
+      if (res.devPreviewOtp) setDevPreviewOtp(res.devPreviewOtp);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Accreditation failed.');
+      setError(err instanceof Error ? err.message : 'Unable to request OTP.');
     } finally {
-      setAccrediting(false);
+      setOtpBusy(false);
     }
   };
 
-  const handleUnlockBallot = async (e: React.FormEvent) => {
+  const handleVerifyContactOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!state) return;
     setError(null);
-    setAuthenticatingVote(true);
+    setNotice(null);
+    setOtpBusy(true);
     try {
-      const res = await apiFetch<{
-        unlocked: boolean;
-        ballot: BallotPositionItem[];
-        warnings: string[];
-      }>('/api/student/voting/authenticate', {
-        method: 'POST',
-        body: {
-          electionId: state.election.id,
-          votingCode: votingCodeInput,
-          livenessCaptureToken: state.voting.manualBiometricOverride
-            ? 'MANUAL_RECOVERY_OVERRIDE'
-            : verifyToken,
-          deviceFingerprint: getBrowserDeviceFingerprint(),
-        },
-      });
-      setBallot(res.ballot);
-      setAuthWarnings(res.warnings);
+      const res = await apiFetch<{ verified: boolean; message: string }>(
+        '/api/auth/student/otp/verify',
+        {
+          method: 'POST',
+          body: {
+            email: state.account.email,
+            purpose: 'verify_contact',
+            otpCode: otpCode.trim(),
+          },
+        }
+      );
+      setOtpCode('');
+      setOtpSent(false);
+      setDevPreviewOtp(null);
+      setNotice(res.message || 'Contact channel verified.');
       await loadState();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Voting authentication failed.');
+      setError(err instanceof Error ? err.message : 'Invalid verification code.');
     } finally {
-      setAuthenticatingVote(false);
+      setOtpBusy(false);
     }
   };
 
-  const setChoice = (positionId: string, candidateId: string | null, choiceType: BallotChoiceType) => {
-    setSelections((prev) => ({
-      ...prev,
-      [positionId]: { positionId, candidateId, choiceType },
-    }));
+  const handleSubmitCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setCorrBusy(true);
+    try {
+      await apiFetch('/api/student/correction-requests', {
+        method: 'POST',
+        body: {
+          fieldName: corrField,
+          requestedValue: corrValue.trim(),
+          supportingNote: corrNote.trim(),
+        },
+      });
+      setCorrValue('');
+      setCorrNote('');
+      setNotice(
+        'Correction request submitted to the Election Committee. Official register values remain read-only until verified.'
+      );
+      await loadState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to submit correction request.');
+    } finally {
+      setCorrBusy(false);
+    }
   };
 
-  const allPositionsSelected = ballot.length > 0 && ballot.every((p) => Boolean(selections[p.positionId]));
+  const handleAuthorizeBallot = async () => {
+    if (!state) return;
+    setError(null);
+    setNotice(null);
+    setBallotBusy(true);
+    try {
+      const res = await apiFetch<{
+        authorizationToken: string;
+        expiresAt: string;
+        ballot: BallotPositionItem[];
+      }>('/api/student/ballot/authorize', {
+        method: 'POST',
+        body: { electionId: state.election.id },
+      });
+      setAuthToken(res.authorizationToken);
+      setAuthExpiresAt(res.expiresAt);
+      setBallot(res.ballot);
+      setSelections({});
+      setReviewStep(false);
+      setIdempotencyKey(`ballot-${crypto.randomUUID()}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to unlock anonymous ballot.');
+    } finally {
+      setBallotBusy(false);
+    }
+  };
 
-  const enterReview = () => {
-    if (!allPositionsSelected) {
-      setError('Please make a selection for every position before reviewing your ballot.');
+  const handleSubmitAnonymousBallot = async () => {
+    if (!state || !authToken) return;
+    const missing = ballot.filter((b) => !selections[b.positionId]);
+    if (missing.length > 0) {
+      setError(`Please select a choice (or abstain where allowed) for: ${missing[0].title}`);
       return;
     }
     setError(null);
-    if (!idempotencyKey) {
-      setIdempotencyKey(`ballot_${crypto.randomUUID()}`);
-    }
-    setReviewMode(true);
-  };
-
-  const handleSubmitBallot = async () => {
-    if (!state) return;
-    setError(null);
-    setSubmittingBallot(true);
+    setBallotBusy(true);
     try {
-      const key = idempotencyKey || `ballot_${crypto.randomUUID()}`;
-      const res = await apiFetch<{ receipt: VotingReceipt }>('/api/student/voting/submit', {
-        method: 'POST',
-        body: {
-          electionId: state.election.id,
-          idempotencyKey: key,
-          selections: ballot.map((p) => selections[p.positionId]),
-        },
-      });
-      setReceipt(res.receipt);
+      const res = await apiFetch<{ receipt: VotingReceipt; wasDuplicateRetry: boolean }>(
+        '/api/student/ballot/submit',
+        {
+          method: 'POST',
+          body: {
+            electionId: state.election.id,
+            authorizationToken: authToken,
+            idempotencyKey,
+            selections: ballot.map((b) => selections[b.positionId]),
+          },
+        }
+      );
+      setSubmittedReceipt(res.receipt);
+      setAuthToken(null);
       setBallot([]);
-      setSelections({});
-      setReviewMode(false);
-      setTab('receipt');
+      setReviewStep(false);
+      setNotice('Your anonymous ballot has been recorded. Save or print your non-revealing receipt.');
       await loadState();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to submit ballot.');
+      setError(err instanceof Error ? err.message : 'Ballot submission failed.');
     } finally {
-      setSubmittingBallot(false);
-    }
-  };
-
-  const copyCode = async (code: string) => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2500);
-    } catch {
-      // Clipboard blocked in some iframes
+      setBallotBusy(false);
     }
   };
 
   return (
     <div className="min-h-screen bg-[#F7F7F5] text-[#242424]">
-      {/* Portal Top Bar */}
-      <header className="bg-white border-b border-[#E5E5E2] no-print">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      {/* Top Bar */}
+      <header className="bg-white border-b border-[#E5E5E2] sticky top-0 z-30">
+        <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
+            <NuesaLogo size={34} />
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-[#242424] truncate">DEPT-VOTE Student Portal</p>
+              <p className="text-[11px] font-mono text-[#5C5C58] truncate">
+                {user.fullName} • {user.matricNumber}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate({ page: 'home' })}
-              className="flex items-center gap-2 shrink-0 cursor-pointer"
+              className="px-2.5 py-1.5 text-xs font-medium text-[#5C5C58] hover:text-[#242424] inline-flex items-center gap-1 cursor-pointer"
             >
-              <NuesaLogo size={30} />
-              <span className="font-display font-bold text-base text-[#242424]">DEPT-VOTE</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Public Site</span>
             </button>
-            <span className="text-[#E5E5E2] hidden sm:inline">/</span>
-            <span className="text-xs sm:text-sm font-medium text-[#5C5C58] truncate hidden sm:inline">
-              Voter Portal
-            </span>
-          </div>
-
-          <div className="flex items-center gap-4 shrink-0">
-            <button
-              type="button"
-              onClick={() => onNavigate({ page: 'candidates' })}
-              className="text-xs font-medium text-[#5C5C58] hover:text-[#242424] hidden md:inline cursor-pointer"
-            >
-              Candidates Directory
-            </button>
-            <span className="font-mono text-xs text-[#242424] hidden sm:inline">
-              {user.matricNumber}
-            </span>
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
+              className="px-3 py-1.5 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] inline-flex items-center gap-1.5 cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
               Sign Out
@@ -398,689 +290,679 @@ export function StudentPortal({
         </div>
       </header>
 
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        {/* Navigation Tabs */}
-        <div className="flex flex-wrap gap-1.5 p-1 bg-white border border-[#E5E5E2] rounded-lg w-fit no-print">
-          {[
-            ['overview', 'Status & Overview'],
-            ['accreditation', 'Accreditation'],
-            ['ballot', 'Ballot Booth'],
-            ['receipt', 'Receipt & Notices'],
-          ].map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => {
-                setError(null);
-                setTab(key as typeof tab);
-              }}
-              className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                tab === key
-                  ? 'bg-[#242424] text-white font-semibold'
-                  : 'text-[#5C5C58] hover:text-[#242424]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
+      <main className="max-w-5xl mx-auto px-4 py-6 sm:py-8 space-y-6">
         {error && (
-          <div className="p-4 text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-lg no-print">
+          <div className="p-3.5 text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-md">
             {error}
           </div>
         )}
-
-        {loading || !state ? (
-          <div className="p-10 bg-white border border-[#E5E5E2] rounded-lg text-sm text-[#5C5C58]">
-            Loading your verified voter record…
+        {notice && (
+          <div className="p-3.5 text-xs text-[#1E822C] bg-[#F0FDF4] border border-[#25A937]/40 rounded-md space-y-1">
+            <p>{notice}</p>
+            {devPreviewOtp && (
+              <p className="font-mono text-[11px] text-[#242424]">
+                Sandbox OTP (dev only): <strong>{devPreviewOtp}</strong>
+              </p>
+            )}
           </div>
-        ) : (
+        )}
+
+        {loading && !state ? (
+          <div className="bg-white border border-[#E5E5E2] rounded-lg p-10 text-center text-sm text-[#5C5C58]">
+            Loading your student verification &amp; eligibility record…
+          </div>
+        ) : state ? (
           <>
-            {/* TAB 1: OVERVIEW */}
-            {tab === 'overview' && (
-              <div className="space-y-6">
-                <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 sm:p-8">
-                  <p className="text-xs text-[#5C5C58]">
-                    {state.election.title} ·{' '}
-                    <StatusText tone="accent" label={ELECTION_STATUS_LABELS[state.election.status]} />
-                  </p>
-                  <h1 className="mt-1.5 text-2xl sm:text-3xl font-bold text-[#242424]">
-                    {state.student.fullName}
-                  </h1>
-                  <p className="mt-1 text-sm text-[#5C5C58]">
-                    <span className="font-mono">{state.student.matricNumber}</span> · {state.student.departmentName} ·{' '}
-                    <span className="font-mono">{state.student.academicLevel}L</span>
-                  </p>
-
-                  <div className="mt-6 pt-6 border-t border-[#E5E5E2] grid grid-cols-1 sm:grid-cols-3 gap-6">
-                    <div>
-                      <p className="text-xs text-[#5C5C58]">Register Eligibility</p>
-                      <p className="mt-1 text-sm">
-                        <StatusText tone="success" label="Verified Eligible" />
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-[#5C5C58]">Accreditation Status</p>
-                      <p className="mt-1 text-sm">
-                        {state.accreditation.status === 'accredited' ? (
-                          <StatusText tone="success" label="Accredited" />
-                        ) : (
-                          <StatusText tone="warning" label={state.accreditation.status.replace(/_/g, ' ')} />
-                        )}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-[#5C5C58]">Voting Status</p>
-                      <p className="mt-1 text-sm">
-                        {state.voting.hasVoted ? (
-                          <StatusText tone="success" label="Ballot Cast & Sealed" />
-                        ) : state.accreditation.status === 'accredited' ? (
-                          <StatusText tone="accent" label="Ready for Voting Day" />
-                        ) : (
-                          <StatusText tone="neutral" label="Complete Accreditation First" />
-                        )}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="mt-6 flex flex-wrap gap-3">
-                    {state.accreditation.status !== 'accredited' && (
-                      <button
-                        type="button"
-                        onClick={() => setTab('accreditation')}
-                        className="px-4 py-2.5 text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md cursor-pointer"
-                      >
-                        Start Voter Accreditation
-                      </button>
-                    )}
-                    {state.accreditation.status === 'accredited' && !state.voting.hasVoted && (
-                      <button
-                        type="button"
-                        onClick={() => setTab('ballot')}
-                        className="px-4 py-2.5 text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md cursor-pointer"
-                      >
-                        Go to Ballot Booth
-                      </button>
-                    )}
-                    {state.voting.hasVoted && (
-                      <button
-                        type="button"
-                        onClick={() => setTab('receipt')}
-                        className="px-4 py-2.5 text-sm font-semibold text-white bg-[#25A937] hover:bg-[#1E8A2D] rounded-md cursor-pointer"
-                      >
-                        View Voting Receipt
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onNavigate({ page: 'student-verification' })}
-                      className="px-4 py-2.5 text-sm font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer"
-                    >
-                      Facial Verification &amp; Credentials
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate({ page: 'vote-authenticate' })}
-                      className="px-4 py-2.5 text-sm font-medium border border-[#E7742B] text-[#C85A17] hover:bg-[#FFF7F2] rounded-md cursor-pointer"
-                    >
-                      Election-Day Auth Gate
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate({ page: 'candidates' })}
-                      className="px-4 py-2.5 text-sm font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
-                    >
-                      Review Candidates
-                    </button>
-                  </div>
-                </div>
-
-                <div className="bg-white border border-[#E5E5E2] rounded-lg p-6">
-                  <h2 className="text-base font-bold text-[#242424]">Election Window & Security Summary</h2>
-                  <dl className="mt-4 divide-y divide-[#E5E5E2] text-sm">
-                    <div className="py-2.5 flex justify-between gap-4">
-                      <dt className="text-[#5C5C58]">Trusted Server Time</dt>
-                      <dd className="font-mono text-xs tabular-nums">{formatDateTime(state.serverTimeIso)}</dd>
-                    </div>
-                    <div className="py-2.5 flex justify-between gap-4">
-                      <dt className="text-[#5C5C58]">Accreditation Closes</dt>
-                      <dd className="font-mono text-xs tabular-nums">{formatDateTime(state.election.accreditationClosesAt)}</dd>
-                    </div>
-                    <div className="py-2.5 flex justify-between gap-4">
-                      <dt className="text-[#5C5C58]">Voting Access Code</dt>
-                      <dd className="text-xs">
-                        {state.votingCredential.issued ? 'Issued (stored as scrypt hash only)' : 'Not yet issued'}
-                      </dd>
-                    </div>
-                    <div className="py-2.5 flex justify-between gap-4">
-                      <dt className="text-[#5C5C58]">Registered Device</dt>
-                      <dd className="text-xs">
-                        {state.device.registered ? `${state.device.deviceLabel} (bound)` : 'Pending accreditation'}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
-              </div>
-            )}
-
-            {/* TAB 2: ACCREDITATION */}
-            {tab === 'accreditation' && (
-              <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 sm:p-8 space-y-6">
-                <div className="border-b border-[#E5E5E2] pb-4">
-                  <h1 className="text-2xl font-bold text-[#242424]">Voter Accreditation & Facial Enrollment</h1>
-                  <p className="mt-1 text-sm text-[#5C5C58]">
-                    Accreditation closes on{' '}
-                    <span className="font-mono text-xs text-[#242424]">
-                      {formatDateTime(state.election.accreditationClosesAt)}
-                    </span>
-                    . New voting codes cannot be generated after close.
-                  </p>
-                </div>
-
-                {issuedCode && (
-                  <div className="p-6 border border-[#25A937] bg-[#F0FDF4] rounded-lg space-y-3">
-                    <div className="flex items-center gap-2 text-sm font-bold text-[#1E822C]">
-                      <KeyRound className="w-4 h-4" />
-                      Your Unique Voting Access Code (Displayed Once)
-                    </div>
-                    <p className="text-xs text-[#242424] leading-relaxed">
-                      Save this code securely before leaving this screen. DEPT-VOTE stores only a salted cryptographic hash and cannot display the plaintext code again.
-                    </p>
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      <code className="px-4 py-2.5 bg-white border border-[#25A937]/40 rounded-md font-mono text-lg font-bold tracking-widest text-[#242424]">
-                        {issuedCode}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => copyCode(issuedCode)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#242424] text-white rounded-md cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        {copiedCode ? 'Copied' : 'Copy Code'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {state.accreditation.status === 'accredited' ? (
-                  <div className="p-5 bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg space-y-2">
-                    <p className="text-sm font-semibold text-[#1E822C] flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4" />
-                      Accreditation Completed
-                    </p>
-                    <p className="text-xs text-[#5C5C58]">
-                      Accredited on {formatDateTime(state.accreditation.accreditedAt)} via{' '}
-                      <span className="font-mono">{state.accreditation.biometricProvider}</span>. Duplicate accreditation is blocked for this election. If you misplaced your voting code, request an audited replacement from a Registration Officer.
-                    </p>
-                    <p className="text-xs text-[#5C5C58]">
-                      Scheduled NDPA biometric reference deletion:{' '}
-                      <span className="font-mono">
-                        {formatDateTime(state.accreditation.biometricRetentionExpiresAt)}
-                      </span>
-                    </p>
-                  </div>
-                ) : state.election.status !== 'accreditation_open' ? (
-                  <div className="p-6 bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg text-sm text-[#5C5C58] flex items-center gap-3">
-                    <Lock className="w-5 h-5 shrink-0" />
-                    Accreditation is currently closed ({ELECTION_STATUS_LABELS[state.election.status]}).
-                  </div>
-                ) : (
-                  <div className="space-y-6">
-                    {/* Step 1: Register Check */}
-                    <div className="p-4 border border-[#E5E5E2] rounded-lg flex items-center justify-between gap-4">
-                      <div>
-                        <p className="text-xs text-[#5C5C58]">01. Official Register Verification</p>
-                        <p className="text-sm font-semibold text-[#242424] mt-0.5">
-                          {state.student.fullName} · <span className="font-mono">{state.student.matricNumber}</span>
-                        </p>
-                      </div>
-                      <StatusText tone="success" label="Matched" />
-                    </div>
-
-                    {/* Step 2: NDPA Consent */}
-                    <div className="p-5 border border-[#E5E5E2] rounded-lg space-y-3">
-                      <p className="text-sm font-semibold text-[#242424]">
-                        02. Biometric Privacy Notice & Explicit Consent (NDPA)
-                      </p>
-                      <p className="text-xs text-[#5C5C58] leading-relaxed">
-                        Your live facial check is used strictly to verify identity and prevent impersonation during accreditation and voting. Only an opaque provider reference token is stored—never alongside ballot selections. Enrolled references are scheduled for deletion{' '}
-                        <strong className="text-[#242424]">
-                          {state.election.settings.biometricRetentionDays} days
-                        </strong>{' '}
-                        after accreditation.
-                      </p>
-                      <label className="flex items-start gap-2.5 text-xs text-[#242424] cursor-pointer pt-1">
-                        <input
-                          type="checkbox"
-                          checked={ndpaConsent}
-                          onChange={(e) => setNdpaConsent(e.target.checked)}
-                          className="mt-0.5 accent-[#E7742B]"
-                        />
-                        <span>
-                          I give explicit consent for facial liveness enrollment for the{' '}
-                          {state.election.title} in accordance with the privacy notice.
-                        </span>
-                      </label>
-                    </div>
-
-                    {/* Step 3: Live Facial Enrollment */}
-                    <LiveCameraCapture
-                      label="03. Facial Enrollment & Liveness Verification"
-                      captureToken={enrollToken}
-                      onCapture={setEnrollToken}
-                    />
-
-                    <button
-                      type="button"
-                      disabled={accrediting || !ndpaConsent || !enrollToken}
-                      onClick={handleCompleteAccreditation}
-                      className="px-6 py-3 text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-50 rounded-md cursor-pointer"
-                    >
-                      {accrediting ? 'Enrolling & Generating Secure Code…' : 'Complete Accreditation & Issue Voting Code'}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* TAB 3: DISTRACTION-FREE BALLOT BOOTH */}
-            {tab === 'ballot' && (
-              <div className="space-y-6">
-                {state.voting.hasVoted ? (
-                  <div className="bg-white border border-[#25A937] rounded-lg p-8 text-center space-y-3">
-                    <CheckCircle2 className="w-8 h-8 text-[#25A937] mx-auto" />
-                    <h1 className="text-xl font-bold text-[#242424]">Your Ballot Has Been Recorded</h1>
-                    <p className="text-sm text-[#5C5C58]">
-                      Each accredited student may vote once. Your accepted ballot is immutable and detached from your identity.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setTab('receipt')}
-                      className="px-4 py-2 text-sm font-semibold text-white bg-[#242424] rounded-md cursor-pointer"
-                    >
-                      Open Confirmation Receipt
-                    </button>
-                  </div>
-                ) : state.election.status !== 'voting_open' ? (
-                  <div className="bg-white border border-[#E5E5E2] rounded-lg p-8 text-center space-y-2">
-                    <Lock className="w-7 h-7 text-[#5C5C58] mx-auto" />
-                    <h1 className="text-lg font-bold text-[#242424]">Ballot Booth Not Open Yet</h1>
-                    <p className="text-sm text-[#5C5C58]">
-                      Current election phase:{' '}
-                      <strong className="text-[#242424]">{ELECTION_STATUS_LABELS[state.election.status]}</strong>.
-                      The Election Chairperson opens the ballot booth after locking the final candidate list.
-                    </p>
-                  </div>
-                ) : state.accreditation.status !== 'accredited' ? (
-                  <div className="bg-white border border-[#E5E5E2] rounded-lg p-8 text-center space-y-3">
-                    <h1 className="text-lg font-bold text-[#242424]">Accreditation Required</h1>
-                    <p className="text-sm text-[#5C5C58]">
-                      You must hold an active Accredited status and a unique voting access code to unlock the ballot.
-                    </p>
-                  </div>
-                ) : ballot.length === 0 ? (
-                  /* Voting-Day Authentication Gate */
-                  <form
-                    onSubmit={handleUnlockBallot}
-                    className="bg-white border border-[#E5E5E2] rounded-lg p-6 sm:p-8 space-y-6 max-w-2xl mx-auto"
-                  >
-                    <div>
-                      <h1 className="text-2xl font-bold text-[#242424]">Voting-Day Authentication</h1>
-                      <p className="mt-1 text-sm text-[#5C5C58]">
-                        Enter your personal voting access code and complete a live facial check to open your official ballot.
-                      </p>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-medium text-[#242424] mb-1.5">
-                        Unique Voting Access Code
-                      </label>
-                      <input
-                        required
-                        value={votingCodeInput}
-                        onChange={(e) => setVotingCodeInput(e.target.value.toUpperCase())}
-                        placeholder="XXXX-XXXX-XXXX"
-                        className="w-full px-3.5 py-2.5 text-base font-mono tracking-widest uppercase border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
-                      />
-                      <p className="mt-1 text-xs text-[#5C5C58]">
-                        Rate-limited to {state.election.settings.maxCodeAttempts} failed attempts before temporary lockout.
-                      </p>
-                    </div>
-
-                    {state.voting.manualBiometricOverride ? (
-                      <div className="p-4 bg-[#F0FDF4] border border-[#25A937]/40 rounded-md text-xs text-[#1E822C]">
-                        Manual Identity Recovery has been authorized and audited for your account by a Technical Officer.
-                      </div>
-                    ) : (
-                      <LiveCameraCapture
-                        label="Live Facial Verification"
-                        captureToken={verifyToken}
-                        onCapture={setVerifyToken}
-                      />
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={
-                        authenticatingVote ||
-                        !votingCodeInput.trim() ||
-                        (!state.voting.manualBiometricOverride && !verifyToken)
-                      }
-                      className="w-full py-3 px-5 text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-50 rounded-md inline-flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <Vote className="w-4 h-4" />
-                      {authenticatingVote ? 'Verifying Credentials…' : 'Verify & Open Official Ballot'}
-                    </button>
-                  </form>
-                ) : reviewMode ? (
-                  /* Ballot Review Screen before atomic commit */
-                  <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 sm:p-8 space-y-6 max-w-3xl mx-auto">
-                    <div className="border-b border-[#E5E5E2] pb-4">
-                      <p className="text-xs font-semibold text-[#C85A17]">Final Step · Verify Before Submitting</p>
-                      <h1 className="mt-1 text-2xl font-bold text-[#242424]">Review Your Ballot Selections</h1>
-                      <p className="mt-1 text-sm text-[#5C5C58]">
-                        Once submitted, your ballot becomes immutable and cannot be edited or viewed again. Your confirmation receipt will not reveal these selections.
-                      </p>
-                    </div>
-
-                    <dl className="divide-y divide-[#E5E5E2]">
-                      {ballot.map((pos) => {
-                        const sel = selections[pos.positionId];
-                        let label = 'Not selected';
-                        if (sel?.choiceType === 'abstain') label = 'ABSTAIN (counted separately)';
-                        else if (sel?.choiceType === 'yes')
-                          label = `YES — Accept ${pos.candidates[0].displayName}`;
-                        else if (sel?.choiceType === 'no')
-                          label = `NO — Reject ${pos.candidates[0].displayName}`;
-                        else if (sel?.choiceType === 'candidate') {
-                          const c = pos.candidates.find((x) => x.id === sel.candidateId);
-                          label = c ? `${c.displayName} (${c.departmentCode})` : 'Unknown';
-                        }
-                        return (
-                          <div key={pos.positionId} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <dt className="text-sm font-medium text-[#5C5C58]">{pos.title}</dt>
-                            <dd className="text-sm font-bold text-[#242424]">{label}</dd>
-                          </div>
-                        );
-                      })}
-                    </dl>
-
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-4 border-t border-[#E5E5E2]">
-                      <button
-                        type="button"
-                        disabled={submittingBallot}
-                        onClick={() => setReviewMode(false)}
-                        className="px-5 py-2.5 text-sm font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
-                      >
-                        ← Change Selections
-                      </button>
-                      <button
-                        type="button"
-                        disabled={submittingBallot}
-                        onClick={handleSubmitBallot}
-                        className="px-6 py-3 text-sm font-semibold text-white bg-[#25A937] hover:bg-[#1E8A2D] disabled:opacity-60 rounded-md cursor-pointer"
-                      >
-                        {submittingBallot ? 'Sealing Anonymous Ballot…' : 'Confirm & Submit Final Ballot'}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  /* Unified Auto-Typed Ballot Canvas */
-                  <div className="space-y-6 max-w-3xl mx-auto">
-                    <div className="bg-white border border-[#E5E5E2] rounded-lg p-6">
-                      <div className="flex items-center justify-between gap-2">
-                        <h1 className="text-xl sm:text-2xl font-bold text-[#242424]">Official Ballot</h1>
-                        <span className="font-mono text-xs text-[#5C5C58] tabular-nums">
-                          {Object.keys(selections).length} / {ballot.length} completed
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-[#5C5C58]">
-                        Positions with zero approved candidates are automatically omitted. Single-candidate positions present YES / NO choices.
-                      </p>
-                      {authWarnings.map((w, i) => (
-                        <p key={i} className="mt-2 text-xs text-[#92400E]">{w}</p>
-                      ))}
-                    </div>
-
-                    {ballot.map((pos, idx) => {
-                      const current = selections[pos.positionId];
-                      return (
-                        <section
-                          key={pos.positionId}
-                          className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-4"
-                        >
-                          <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1 border-b border-[#E5E5E2] pb-3">
-                            <h2 className="text-lg font-bold text-[#242424]">
-                              <span className="font-mono text-sm text-[#E7742B] mr-2 tabular-nums">
-                                {String(idx + 1).padStart(2, '0')}.
-                              </span>
-                              {pos.title}
-                            </h2>
-                            <span className="text-xs text-[#5C5C58]">
-                              {pos.mode === 'uncontested'
-                                ? 'Uncontested · Vote YES or NO'
-                                : 'Contested · Select exactly one'}
-                            </span>
-                          </div>
-
-                          {pos.mode === 'uncontested' ? (
-                            <div className="space-y-4">
-                              <div className="flex items-center gap-4">
-                                <div className="w-16 shrink-0 rounded-md overflow-hidden border border-[#E5E5E2]">
-                                  <CandidatePortrait
-                                    name={pos.candidates[0].displayName}
-                                    departmentCode={pos.candidates[0].departmentCode}
-                                    photoUrl={pos.candidates[0].photoUrl}
-                                    aspect="square"
-                                  />
-                                </div>
-                                <div>
-                                  <p className="text-base font-bold text-[#242424]">
-                                    {pos.candidates[0].displayName}
-                                  </p>
-                                  <p className="text-xs text-[#5C5C58]">
-                                    {pos.candidates[0].departmentName}
-                                    {pos.candidates[0].academicLevel ? ` · ${pos.candidates[0].academicLevel}L` : ''}
-                                  </p>
-                                  <p className="text-[11px] text-[#5C5C58] mt-1">
-                                    Elected only when YES votes exceed NO votes (a tie does not elect).
-                                  </p>
-                                </div>
-                              </div>
-
-                              <div className="grid grid-cols-2 gap-3">
-                                <button
-                                  type="button"
-                                  onClick={() => setChoice(pos.positionId, pos.candidates[0].id, 'yes')}
-                                  className={`py-3.5 px-4 rounded-md border text-sm font-semibold transition-colors cursor-pointer ${
-                                    current?.choiceType === 'yes'
-                                      ? 'border-[#25A937] bg-[#F0FDF4] text-[#1E822C]'
-                                      : 'border-[#E5E5E2] bg-white text-[#242424] hover:border-[#242424]'
-                                  }`}
-                                >
-                                  YES — Accept
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setChoice(pos.positionId, pos.candidates[0].id, 'no')}
-                                  className={`py-3.5 px-4 rounded-md border text-sm font-semibold transition-colors cursor-pointer ${
-                                    current?.choiceType === 'no'
-                                      ? 'border-[#B91C1C] bg-[#FEF2F2] text-[#B91C1C]'
-                                      : 'border-[#E5E5E2] bg-white text-[#242424] hover:border-[#242424]'
-                                  }`}
-                                >
-                                  NO — Reject
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="space-y-2.5">
-                              {pos.candidates.map((cand) => {
-                                const selected =
-                                  current?.choiceType === 'candidate' && current.candidateId === cand.id;
-                                return (
-                                  <button
-                                    key={cand.id}
-                                    type="button"
-                                    onClick={() => setChoice(pos.positionId, cand.id, 'candidate')}
-                                    className={`w-full text-left p-3.5 rounded-md border flex items-center justify-between gap-4 transition-colors cursor-pointer ${
-                                      selected
-                                        ? 'border-[#E7742B] bg-[#FFF7F2]'
-                                        : 'border-[#E5E5E2] bg-white hover:border-[#242424]'
-                                    }`}
-                                  >
-                                    <div className="flex items-center gap-3.5 min-w-0">
-                                      <div className="w-12 shrink-0 rounded overflow-hidden border border-[#E5E5E2]">
-                                        <CandidatePortrait
-                                          name={cand.displayName}
-                                          departmentCode={cand.departmentCode}
-                                          photoUrl={cand.photoUrl}
-                                          aspect="square"
-                                        />
-                                      </div>
-                                      <div className="min-w-0">
-                                        <p className="text-sm font-bold text-[#242424] truncate">
-                                          {cand.displayName}
-                                        </p>
-                                        <p className="text-xs text-[#5C5C58]">
-                                          {cand.departmentName}
-                                          {cand.academicLevel ? ` · ${cand.academicLevel}L` : ''}
-                                        </p>
-                                      </div>
-                                    </div>
-                                    <span
-                                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                                        selected ? 'border-[#E7742B] bg-[#E7742B]' : 'border-[#C7C7C2]'
-                                      }`}
-                                    >
-                                      {selected && <Check className="w-3 h-3 text-white" />}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                          {pos.allowAbstention && (
-                            <button
-                              type="button"
-                              onClick={() => setChoice(pos.positionId, null, 'abstain')}
-                              className={`w-full py-2.5 px-4 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
-                                current?.choiceType === 'abstain'
-                                  ? 'border-[#242424] bg-[#F7F7F5] text-[#242424] font-semibold'
-                                  : 'border-dashed border-[#D4D4CE] text-[#5C5C58] hover:border-[#242424]'
-                              }`}
-                            >
-                              Abstain on {pos.title} (counted separately)
-                            </button>
-                          )}
-                        </section>
-                      );
-                    })}
-
-                    <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <p className="text-xs text-[#5C5C58]">
-                        {allPositionsSelected
-                          ? 'All ballot positions completed. Proceed to review screen.'
-                          : `Complete ${ballot.length - Object.keys(selections).length} remaining position(s).`}
-                      </p>
-                      <button
-                        type="button"
-                        disabled={!allPositionsSelected}
-                        onClick={enterReview}
-                        className="px-6 py-3 text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-50 rounded-md cursor-pointer"
-                      >
-                        Review Ballot →
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* TAB 4: NON-REVEALING RECEIPT & NOTIFICATIONS */}
-            {tab === 'receipt' && (
-              <div className="space-y-6">
-                {receipt ? (
-                  <div className="bg-white border border-[#25A937] rounded-lg p-8 max-w-xl mx-auto space-y-6">
-                    <div className="flex items-center justify-between gap-4 border-b border-[#E5E5E2] pb-5">
-                      <div className="flex items-center gap-3">
-                        <NuesaLogo size={42} />
-                        <div>
-                          <p className="font-display text-base font-bold text-[#242424]">DEPT-VOTE</p>
-                          <p className="text-xs text-[#5C5C58]">Official Voting Confirmation Receipt</p>
-                        </div>
-                      </div>
-                      <StatusText tone="success" label="Accepted" />
-                    </div>
-
-                    <dl className="divide-y divide-[#E5E5E2] text-sm">
-                      <div className="py-3 flex justify-between gap-4">
-                        <dt className="text-[#5C5C58]">Receipt Reference</dt>
-                        <dd className="font-mono font-bold text-[#242424]">{receipt.receiptCode}</dd>
-                      </div>
-                      <div className="py-3 flex justify-between gap-4">
-                        <dt className="text-[#5C5C58]">Election</dt>
-                        <dd className="font-medium text-[#242424] text-right">{receipt.electionTitle}</dd>
-                      </div>
-                      <div className="py-3 flex justify-between gap-4">
-                        <dt className="text-[#5C5C58]">Department</dt>
-                        <dd className="text-[#242424]">{receipt.departmentName}</dd>
-                      </div>
-                      <div className="py-3 flex justify-between gap-4">
-                        <dt className="text-[#5C5C58]">Recorded At (Server Time)</dt>
-                        <dd className="font-mono text-xs tabular-nums">{formatDateTime(receipt.votedAt)}</dd>
-                      </div>
-                    </dl>
-
-                    <div className="p-3.5 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-xs text-[#5C5C58] flex items-start gap-2.5">
-                      <ShieldCheck className="w-4 h-4 text-[#25A937] shrink-0 mt-0.5" />
-                      <span>
-                        To protect ballot secrecy and prevent vote-buying or coercion, this receipt confirms participation only and intentionally omits your candidate selections.
-                      </span>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="no-print inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      Print / Save Receipt PDF
-                    </button>
-                  </div>
-                ) : (
-                  <div className="bg-white border border-[#E5E5E2] rounded-lg p-8 text-center text-sm text-[#5C5C58]">
-                    Your official voting confirmation receipt will appear here immediately after you submit your ballot.
-                  </div>
-                )}
-
-                <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-4 no-print">
-                  <h2 className="text-base font-bold text-[#242424]">Recent Notifications</h2>
-                  {notifications.length === 0 ? (
-                    <p className="text-xs text-[#5C5C58]">No notifications recorded yet.</p>
+            {/* Prominent Status Banner */}
+            <div className={`border rounded-lg p-5 space-y-1.5 ${BANNER_STYLE[state.account.status]}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-bold flex items-center gap-2">
+                  {state.account.status === 'approved' ? (
+                    <CheckCircle2 className="w-4 h-4" />
                   ) : (
-                    <div className="divide-y divide-[#E5E5E2]">
-                      {notifications.map((n) => (
-                        <div key={n.id} className="py-3 space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-[#242424]">{n.title}</span>
-                            <span className="font-mono text-[#5C5C58] tabular-nums">
-                              {n.channel.toUpperCase()} · {n.deliveryStatus}
-                            </span>
-                          </div>
-                          <p className="text-xs text-[#5C5C58]">{n.body}</p>
-                        </div>
+                    <AlertTriangle className="w-4 h-4" />
+                  )}
+                  Account Status: {state.account.statusLabel}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void loadState()}
+                  className="text-xs font-semibold underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Refresh Status
+                </button>
+              </div>
+              <p className="text-xs leading-relaxed">{state.account.statusMessage}</p>
+              {state.account.latestDecisionReason && (
+                <p className="text-xs pt-1">
+                  <strong>Committee Note:</strong> {state.account.latestDecisionReason}
+                </p>
+              )}
+            </div>
+
+            {/* 3 Strictly Separated Status Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 space-y-1">
+                <p className="text-[11px] uppercase tracking-wide text-[#5C5C58] font-medium">
+                  1. Account Approval
+                </p>
+                <p className="text-base font-bold text-[#242424]">{state.account.statusLabel}</p>
+                <p className="text-[11px] text-[#5C5C58]">{state.account.matchLabel}</p>
+              </div>
+              <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 space-y-1">
+                <p className="text-[11px] uppercase tracking-wide text-[#5C5C58] font-medium">
+                  2. Election Eligibility
+                </p>
+                <p
+                  className={`text-base font-bold capitalize ${
+                    state.accessCheck.eligibilityStatus === 'eligible'
+                      ? 'text-[#1E822C]'
+                      : 'text-[#B91C1C]'
+                  }`}
+                >
+                  {state.accessCheck.eligibilityStatus.replace(/_/g, ' ')}
+                </p>
+                <p className="text-[11px] text-[#5C5C58] truncate">{state.election.title}</p>
+              </div>
+              <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 space-y-1">
+                <p className="text-[11px] uppercase tracking-wide text-[#5C5C58] font-medium">
+                  3. Participation Status
+                </p>
+                <p className="text-base font-bold capitalize text-[#242424]">
+                  {state.accessCheck.participationStatus.replace(/_/g, ' ')}
+                </p>
+                <p className="text-[11px] text-[#5C5C58]">
+                  Election state:{' '}
+                  <span className="uppercase font-mono">{state.election.status.replace(/_/g, ' ')}</span>
+                </p>
+              </div>
+            </div>
+
+            {/* Navigation Tabs */}
+            <div className="flex flex-wrap gap-1 border-b border-[#E5E5E2]">
+              {(
+                [
+                  ['overview', 'Profile & Contact OTP', ShieldCheck],
+                  ['ballot', 'Anonymous Ballot Booth', Vote],
+                  ['corrections', `Correction Requests (${state.correctionRequests.length})`, FileWarning],
+                  ['history', `Approval History (${state.approvalHistory.length})`, History],
+                ] as Array<[PortalTab, string, typeof ShieldCheck]>
+              ).map(([id, label, Icon]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`px-3.5 py-2.5 text-xs font-semibold inline-flex items-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
+                    tab === id
+                      ? 'border-[#E7742B] text-[#242424]'
+                      : 'border-transparent text-[#5C5C58] hover:text-[#242424]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* TAB: OVERVIEW */}
+            {tab === 'overview' && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Read-Only Official Register Details */}
+                <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-bold text-[#242424]">
+                        Official Student Register Record
+                      </h2>
+                      <p className="text-[11px] text-[#5C5C58] mt-0.5">
+                        Authoritative faculty data (read-only). Submit a correction request if any detail is inaccurate.
+                      </p>
+                    </div>
+                  </div>
+                  <dl className="divide-y divide-[#E5E5E2] text-xs">
+                    {[
+                      ['Full Name', state.student.fullName],
+                      ['Matriculation No.', state.student.matricNumber],
+                      [
+                        'Department',
+                        `${state.student.departmentCode} — ${state.student.departmentName}`,
+                      ],
+                      ['Academic Level', `${state.student.academicLevel} Level`],
+                      ['Academic Session', state.student.academicSession || state.election.academicSession],
+                      ['Academic Standing', (state.student.studentStatus || 'active').toUpperCase()],
+                      ['Registered Email', state.account.email],
+                      ['Registered Phone', state.account.phone || 'Not provided'],
+                    ].map(([k, v]) => (
+                      <div key={k} className="py-2.5 flex items-center justify-between gap-3">
+                        <dt className="text-[#5C5C58]">{k}</dt>
+                        <dd className="font-medium text-[#242424] text-right">{v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <button
+                    type="button"
+                    onClick={() => setTab('corrections')}
+                    className="text-xs font-semibold text-[#E7742B] hover:underline cursor-pointer"
+                  >
+                    Spot an error? Submit an Official Register Correction Request →
+                  </button>
+                </div>
+
+                {/* Contact OTP Verification */}
+                <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-4">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#242424] flex items-center gap-1.5">
+                      <Mail className="w-4 h-4 text-[#E7742B]" />
+                      Contact Channel OTP Verification
+                    </h2>
+                    <p className="text-[11px] text-[#5C5C58] mt-0.5">
+                      Verify your registered email or phone number with a one-time 6-digit code for account security and OTP sign-in.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="p-3 border border-[#E5E5E2] rounded bg-[#F7F7F5]">
+                      <p className="text-[#5C5C58]">Email Status</p>
+                      <p
+                        className={`font-semibold mt-0.5 ${
+                          state.account.emailVerified ? 'text-[#1E822C]' : 'text-[#92400E]'
+                        }`}
+                      >
+                        {state.account.emailVerified ? 'Verified' : 'Unverified'}
+                      </p>
+                    </div>
+                    <div className="p-3 border border-[#E5E5E2] rounded bg-[#F7F7F5]">
+                      <p className="text-[#5C5C58]">Phone Status</p>
+                      <p
+                        className={`font-semibold mt-0.5 ${
+                          state.account.phoneVerified ? 'text-[#1E822C]' : 'text-[#5C5C58]'
+                        }`}
+                      >
+                        {state.account.phoneVerified
+                          ? 'Verified'
+                          : state.account.phone
+                            ? 'Unverified'
+                            : 'Not Added'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleVerifyContactOtp} className="space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={otpChannel}
+                        onChange={(e) => setOtpChannel(e.target.value as 'email' | 'sms')}
+                        className="px-2.5 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
+                      >
+                        <option value="email">Verify Email ({state.account.email})</option>
+                        {state.account.phone && (
+                          <option value="sms">Verify Phone ({state.account.phone})</option>
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={otpBusy}
+                        onClick={() => void handleRequestContactOtp()}
+                        className="px-3.5 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer"
+                      >
+                        {otpSent ? 'Resend 6-Digit Code' : 'Send 6-Digit Code'}
+                      </button>
+                    </div>
+
+                    {otpSent && (
+                      <div className="flex gap-2">
+                        <input
+                          required
+                          maxLength={6}
+                          pattern="\d{6}"
+                          value={otpCode}
+                          onChange={(e) =>
+                            setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          }
+                          placeholder="Enter 6-digit code"
+                          className="flex-1 px-3 py-2 text-sm font-mono tracking-widest border border-[#E5E5E2] rounded-md"
+                        />
+                        <button
+                          type="submit"
+                          disabled={otpBusy}
+                          className="px-4 py-2 text-xs font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md cursor-pointer"
+                        >
+                          Verify
+                        </button>
+                      </div>
+                    )}
+                  </form>
+
+                  {state.account.discrepancies.length > 0 && (
+                    <div className="p-3 bg-[#FFFBEB] border border-[#D97706]/40 rounded-md text-xs space-y-1">
+                      <p className="font-bold text-[#92400E]">Flagged Registration Differences</p>
+                      {state.account.discrepancies.map((d, idx) => (
+                        <p key={idx} className="text-[#92400E]">
+                          • <strong className="uppercase">{d.field.replace(/_/g, ' ')}</strong>:{' '}
+                          {d.note}
+                        </p>
                       ))}
                     </div>
                   )}
                 </div>
               </div>
             )}
+
+            {/* TAB: ANONYMOUS BALLOT BOOTH */}
+            {tab === 'ballot' && (
+              <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-5">
+                {submittedReceipt ? (
+                  <div className="max-w-lg mx-auto py-6 text-center space-y-4">
+                    <CheckCircle2 className="w-10 h-10 text-[#25A937] mx-auto" />
+                    <h2 className="text-xl font-bold text-[#242424]">
+                      Anonymous Ballot Submitted
+                    </h2>
+                    <p className="text-xs text-[#5C5C58] leading-relaxed">
+                      Your participation has been recorded separately from your ballot choices. This receipt proves you voted without revealing who you voted for.
+                    </p>
+                    <div className="p-4 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md space-y-1 text-left font-mono text-xs">
+                      <p>
+                        Receipt Code:{' '}
+                        <strong className="text-[#242424]">{submittedReceipt.receiptCode}</strong>
+                      </p>
+                      <p>Election: {submittedReceipt.electionTitle}</p>
+                      <p>Recorded At: {fmtDate(submittedReceipt.votedAt)}</p>
+                      <p>Status: Verified • Zero Vote Selections Stored on Receipt</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="px-4 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Print Verification Receipt
+                    </button>
+                  </div>
+                ) : !authToken ? (
+                  <div className="max-w-xl space-y-4">
+                    <h2 className="text-lg font-bold text-[#242424]">
+                      Anonymous Ballot Authorization
+                    </h2>
+                    <p className="text-xs text-[#5C5C58] leading-relaxed">
+                      When voting is open and your account is approved and eligible, the server issues a short-lived, single-use anonymous ballot authorization token. Your ballot selections are stored detached from your matriculation number, email, and student ID.
+                    </p>
+
+                    {!state.accessCheck.allowed ? (
+                      <div className="p-4 bg-[#FFF7ED] border border-[#E7742B]/40 rounded-md space-y-1.5 text-xs text-[#9A3412]">
+                        <p className="font-bold">Ballot Access Currently Blocked</p>
+                        {state.accessCheck.reasons.map((r, i) => (
+                          <p key={i}>• {r}</p>
+                        ))}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={ballotBusy}
+                        onClick={() => void handleAuthorizeBallot()}
+                        className="px-5 py-3 text-sm font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <Vote className="w-4 h-4" />
+                        {ballotBusy ? 'Authorizing…' : 'Enter Anonymous Ballot Booth'}
+                      </button>
+                    )}
+                  </div>
+                ) : !reviewStep ? (
+                  <div className="space-y-6">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E5E2] pb-3">
+                      <div>
+                        <h2 className="text-lg font-bold text-[#242424]">{state.election.title}</h2>
+                        <p className="text-[11px] text-[#5C5C58]">
+                          Single-use anonymous authorization active until {fmtDate(authExpiresAt)}.
+                        </p>
+                      </div>
+                    </div>
+
+                    {ballot.map((item) => {
+                        const sel = selections[item.positionId];
+                        return (
+                          <div
+                            key={item.positionId}
+                            className="border border-[#E5E5E2] rounded-lg p-4 space-y-3"
+                          >
+                            <div>
+                              <h3 className="text-sm font-bold text-[#242424]">
+                                {item.title}
+                              </h3>
+                              <p className="text-[11px] text-[#5C5C58]">
+                                {item.mode === 'uncontested'
+                                  ? 'Single approved candidate — vote YES or NO (a tie does not elect).'
+                                  : 'Contested race — select one candidate.'}
+                              </p>
+                            </div>
+
+                            {item.mode === 'uncontested' && item.candidates[0] ? (
+                              <div className="space-y-2">
+                                <p className="text-xs font-semibold text-[#242424]">
+                                  {item.candidates[0].displayName}{' '}
+                                  <span className="text-[#5C5C58] font-normal">
+                                    ({item.candidates[0].departmentCode}
+                                    {item.candidates[0].academicLevel
+                                      ? ` • ${item.candidates[0].academicLevel}L`
+                                      : ''}
+                                    )
+                                  </span>
+                                </p>
+                                <div className="flex flex-wrap gap-2">
+                                  {(['yes', 'no'] as const).map((choice) => (
+                                    <button
+                                      key={choice}
+                                      type="button"
+                                      onClick={() =>
+                                        setSelections((prev) => ({
+                                          ...prev,
+                                          [item.positionId]: {
+                                            positionId: item.positionId,
+                                            choiceType: choice,
+                                            candidateId: item.candidates[0].id,
+                                          },
+                                        }))
+                                      }
+                                      className={`px-4 py-2 text-xs font-semibold border rounded-md uppercase cursor-pointer ${
+                                        sel?.choiceType === choice
+                                          ? 'bg-[#242424] text-white border-[#242424]'
+                                          : 'bg-white text-[#242424] border-[#E5E5E2] hover:border-[#242424]'
+                                      }`}
+                                    >
+                                      {choice}
+                                    </button>
+                                  ))}
+                                  {item.allowAbstention && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelections((prev) => ({
+                                          ...prev,
+                                          [item.positionId]: {
+                                            positionId: item.positionId,
+                                            choiceType: 'abstain',
+                                            candidateId: null,
+                                          },
+                                        }))
+                                      }
+                                      className={`px-4 py-2 text-xs font-medium border rounded-md cursor-pointer ${
+                                        sel?.choiceType === 'abstain'
+                                          ? 'bg-[#5C5C58] text-white border-[#5C5C58]'
+                                          : 'bg-[#F7F7F5] text-[#5C5C58] border-[#E5E5E2]'
+                                      }`}
+                                    >
+                                      Abstain
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {item.candidates.map((cand) => {
+                                  const picked =
+                                    sel?.choiceType === 'candidate' && sel.candidateId === cand.id;
+                                  return (
+                                    <button
+                                      key={cand.id}
+                                      type="button"
+                                      onClick={() =>
+                                        setSelections((prev) => ({
+                                          ...prev,
+                                          [item.positionId]: {
+                                            positionId: item.positionId,
+                                            choiceType: 'candidate',
+                                            candidateId: cand.id,
+                                          },
+                                        }))
+                                      }
+                                      className={`p-3 text-left border rounded-md transition-colors cursor-pointer ${
+                                        picked
+                                          ? 'border-[#25A937] bg-[#F0FDF4]'
+                                          : 'border-[#E5E5E2] bg-white hover:border-[#242424]'
+                                      }`}
+                                    >
+                                      <p className="text-xs font-bold text-[#242424]">
+                                        {cand.displayName}
+                                      </p>
+                                      <p className="text-[11px] text-[#5C5C58]">
+                                        {cand.departmentCode}
+                                        {cand.academicLevel ? ` • ${cand.academicLevel}L` : ''}
+                                      </p>
+                                    </button>
+                                  );
+                                })}
+                                {item.allowAbstention && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelections((prev) => ({
+                                        ...prev,
+                                        [item.positionId]: {
+                                          positionId: item.positionId,
+                                          choiceType: 'abstain',
+                                          candidateId: null,
+                                        },
+                                      }))
+                                    }
+                                    className={`p-3 text-left border rounded-md text-xs cursor-pointer ${
+                                      sel?.choiceType === 'abstain'
+                                        ? 'border-[#242424] bg-[#EFEFED] font-semibold'
+                                        : 'border-[#E5E5E2] bg-[#F7F7F5] text-[#5C5C58]'
+                                    }`}
+                                  >
+                                    Abstain for this position
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setReviewStep(true)}
+                        className="px-5 py-2.5 text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md cursor-pointer"
+                      >
+                        Review Selections Before Submitting →
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <h2 className="text-lg font-bold text-[#242424]">
+                      Confirm Your Final Ballot Selections
+                    </h2>
+                    <p className="text-xs text-[#5C5C58]">
+                      Once submitted, your ballot cannot be edited or retracted.
+                    </p>
+                    <div className="divide-y divide-[#E5E5E2] border border-[#E5E5E2] rounded-md text-xs">
+                      {ballot.map((item) => {
+                          const sel = selections[item.positionId];
+                          const candName = item.candidates.find(
+                            (c) => c.id === sel?.candidateId
+                          )?.displayName;
+                          return (
+                            <div
+                              key={item.positionId}
+                              className="p-3 flex items-center justify-between gap-2"
+                            >
+                              <span className="font-semibold text-[#242424]">
+                                {item.title}
+                              </span>
+                              <span className="font-mono text-[#242424]">
+                                {!sel
+                                  ? 'Not selected'
+                                  : sel.choiceType === 'candidate'
+                                    ? candName
+                                    : sel.choiceType === 'abstain'
+                                      ? 'ABSTAIN'
+                                      : `${sel.choiceType.toUpperCase()} (${candName})`}
+                              </span>
+                            </div>
+                          );
+                        })}
+                    </div>
+                    <div className="flex flex-wrap gap-3 justify-between">
+                      <button
+                        type="button"
+                        onClick={() => setReviewStep(false)}
+                        className="px-4 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md cursor-pointer"
+                      >
+                        ← Edit Selections
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ballotBusy}
+                        onClick={() => void handleSubmitAnonymousBallot()}
+                        className="px-5 py-2.5 text-sm font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md cursor-pointer"
+                      >
+                        {ballotBusy ? 'Submitting…' : 'Cast Anonymous Ballot Now'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB: CORRECTION REQUESTS */}
+            {tab === 'corrections' && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <form
+                  onSubmit={handleSubmitCorrection}
+                  className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-4"
+                >
+                  <div>
+                    <h2 className="text-sm font-bold text-[#242424]">
+                      Request Official Register Correction
+                    </h2>
+                    <p className="text-[11px] text-[#5C5C58] mt-0.5">
+                      Students cannot overwrite official register fields directly. Submit a correction request for Election Committee review.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Field to Correct</label>
+                    <select
+                      value={corrField}
+                      onChange={(e) =>
+                        setCorrField(e.target.value as StudentCorrectionRequest['fieldName'])
+                      }
+                      className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
+                    >
+                      <option value="full_name">Full Name</option>
+                      <option value="department">Department</option>
+                      <option value="academic_level">Academic Level</option>
+                      <option value="email">Official Email</option>
+                      <option value="phone">Official Phone</option>
+                      <option value="student_status">Academic Standing / Status</option>
+                      <option value="other">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Requested Correct Value</label>
+                    <input
+                      required
+                      value={corrValue}
+                      onChange={(e) => setCorrValue(e.target.value)}
+                      placeholder="e.g. 300 Level"
+                      className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      Supporting Explanation (min 8 chars)
+                    </label>
+                    <textarea
+                      required
+                      minLength={8}
+                      rows={3}
+                      value={corrNote}
+                      onChange={(e) => setCorrNote(e.target.value)}
+                      placeholder="Explain why the official record needs updating…"
+                      className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={corrBusy}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md cursor-pointer"
+                  >
+                    {corrBusy ? 'Submitting…' : 'Submit Correction Request'}
+                  </button>
+                </form>
+
+                <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-3">
+                  <h2 className="text-sm font-bold text-[#242424]">Your Submitted Requests</h2>
+                  {state.correctionRequests.length === 0 ? (
+                    <p className="text-xs text-[#5C5C58]">No correction requests submitted.</p>
+                  ) : (
+                    state.correctionRequests.map((r) => (
+                      <div
+                        key={r.id}
+                        className="p-3 border border-[#E5E5E2] rounded bg-[#F7F7F5] text-xs space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold uppercase">
+                            {r.fieldName.replace(/_/g, ' ')}
+                          </span>
+                          <span className="capitalize font-medium">{r.status}</span>
+                        </div>
+                        <p className="text-[#5C5C58]">
+                          {r.currentValue} → <strong className="text-[#242424]">{r.requestedValue}</strong>
+                        </p>
+                        <p className="text-[11px] text-[#5C5C58]">{r.supportingNote}</p>
+                        {r.reviewNote && (
+                          <p className="text-[11px] text-[#242424] pt-1 border-t border-[#E5E5E2]">
+                            <strong>Committee response:</strong> {r.reviewNote}
+                          </p>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB: APPROVAL HISTORY */}
+            {tab === 'history' && (
+              <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
+                <div className="px-4 py-3 border-b border-[#E5E5E2]">
+                  <h2 className="text-sm font-bold text-[#242424]">
+                    Account Verification &amp; Approval Timeline
+                  </h2>
+                </div>
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
+                    <tr>
+                      <th className="py-2 px-3">Date</th>
+                      <th className="py-2 px-3">Action</th>
+                      <th className="py-2 px-3">Status Change</th>
+                      <th className="py-2 px-3">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5E5E2]">
+                    {state.approvalHistory.map((h) => (
+                      <tr key={h.id}>
+                        <td className="py-2 px-3 font-mono text-[11px] text-[#5C5C58]">
+                          {fmtDate(h.createdAt)}
+                        </td>
+                        <td className="py-2 px-3 font-semibold uppercase text-[11px]">
+                          {h.action.replace(/_/g, ' ')}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-[#5C5C58]">
+                          {h.previousStatus} → {h.newStatus}
+                        </td>
+                        <td className="py-2 px-3 text-[#5C5C58]">{h.reason || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </>
-        )}
-      </div>
+        ) : null}
+      </main>
     </div>
   );
 }

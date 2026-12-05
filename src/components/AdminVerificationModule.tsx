@@ -1,8 +1,62 @@
-import { AlertTriangle, CheckCircle2, RefreshCw, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardCheck,
+  Eye,
+  FileWarning,
+  History,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Users,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { StatusText } from './Brand.tsx';
-import { apiFetch, formatDateTime } from '../lib/api.ts';
-import type { AdminVerificationDashboardPayload, Department } from '../shared/types.ts';
+import { apiFetch } from '../lib/api.ts';
+import type {
+  AdminStudentVerificationDashboardPayload,
+  Department,
+  ElectionEligibilityStatus,
+  StudentAccountStatus,
+  StudentBatchApprovalPreview,
+  StudentCorrectionRequest,
+  StudentVerificationRowView,
+} from '../shared/types.ts';
+import { STUDENT_ACCOUNT_STATUS_LABELS } from '../shared/types.ts';
+
+interface Props {
+  electionId: string;
+  departments: Department[];
+  permissions: string[];
+  onError: (msg: string | null) => void;
+  onNotice: (msg: string | null) => void;
+}
+
+type SubTab = 'all' | 'exceptions' | 'batch' | 'corrections' | 'history';
+
+const STATUS_STYLE: Record<StudentAccountStatus, string> = {
+  unregistered: 'text-[#5C5C58] bg-[#F7F7F5] border-[#E5E5E2]',
+  registered: 'text-[#242424] bg-[#F7F7F5] border-[#D4D4D0]',
+  pending_verification: 'text-[#92400E] bg-[#FFFBEB] border-[#F59E0B]/40',
+  pending_admin_approval: 'text-[#C2410C] bg-[#FFF7ED] border-[#E7742B]/40',
+  approved: 'text-[#1E822C] bg-[#F0FDF4] border-[#25A937]/40',
+  rejected: 'text-[#B91C1C] bg-[#FEF2F2] border-[#B91C1C]/30',
+  suspended: 'text-[#92400E] bg-[#FEF3C7] border-[#D97706]/40',
+  revoked: 'text-[#7F1D1D] bg-[#FEE2E2] border-[#991B1B]/40',
+};
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 export function AdminVerificationModule({
   electionId,
@@ -10,315 +64,361 @@ export function AdminVerificationModule({
   permissions,
   onError,
   onNotice,
-}: {
-  electionId: string;
-  departments: Department[];
-  permissions: Set<string>;
-  onError: (msg: string | null) => void;
-  onNotice: (msg: string | null) => void;
-}) {
-  const [data, setData] = useState<AdminVerificationDashboardPayload | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [subTab, setSubTab] = useState<'overview' | 'records' | 'reviews' | 'providers' | 'events'>('overview');
+}: Props) {
+  const canView = permissions.includes('view_student_verification');
+  const canReview = permissions.includes('review_student_accounts');
+  const canApprove = permissions.includes('approve_students');
+  const canBatch = permissions.includes('batch_approve_students');
+  const canSuspend = permissions.includes('suspend_student_accounts');
+  const canResolveCorrections = permissions.includes('resolve_correction_requests');
+
+  const [subTab, setSubTab] = useState<SubTab>('all');
+  const [payload, setPayload] = useState<AdminStudentVerificationDashboardPayload | null>(null);
+  const [loading, setLoading] = useState(false);
 
   // Filters
-  const [query, setQuery] = useState('');
-  const [deptFilter, setDeptFilter] = useState('');
-  const [levelFilter, setLevelFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [q, setQ] = useState('');
+  const [departmentId, setDepartmentId] = useState('');
+  const [level, setLevel] = useState('');
+  const [accountStatus, setAccountStatus] = useState('');
+  const [matchStatus, setMatchStatus] = useState('');
 
-  // Modal for credential management (suspend / reinstate / revoke / authorize_recovery)
-  const [actionTarget, setActionTarget] = useState<{
-    studentId: string;
-    fullName: string;
-    matricNumber: string;
-    publicCredentialId: string | null;
-    credentialStatus: string | null;
-    action: 'suspend' | 'reinstate' | 'revoke' | 'authorize_recovery';
-  } | null>(null);
-  const [actionReason, setActionReason] = useState('');
-  const [submittingAction, setSubmittingAction] = useState(false);
+  // Detail / side-by-side comparison modal
+  const [selectedRow, setSelectedRow] = useState<StudentVerificationRowView | null>(null);
+  const [decisionReason, setDecisionReason] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+  const [eligChoice, setEligChoice] = useState<ElectionEligibilityStatus>('eligible');
+  const [eligReason, setEligReason] = useState('');
 
-  // Manual review reasons
-  const [reviewReasons, setReviewReasons] = useState<Record<string, string>>({});
-  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  // Batch approval state
+  const [batchDeptId, setBatchDeptId] = useState('');
+  const [batchPreview, setBatchPreview] = useState<StudentBatchApprovalPreview | null>(null);
+  const [batchConfirmReviewed, setBatchConfirmReviewed] = useState(false);
+  const [batchNote, setBatchNote] = useState('');
+  const [batchBusy, setBatchBusy] = useState(false);
 
-  const canManageCreds = permissions.has('manage_credentials');
-  const canRecover = permissions.has('manage_credentials') || permissions.has('recover_voting_code');
-  const canResolveReviews = permissions.has('resolve_verification_reviews');
-  const canPurge = permissions.has('manage_system');
+  // Correction resolution state
+  const [corrNotes, setCorrNotes] = useState<Record<string, string>>({});
+  const [corrApply, setCorrApply] = useState<Record<string, boolean>>({});
 
-  const loadData = useCallback(async () => {
+  const loadDashboard = useCallback(async () => {
+    if (!canView) return;
     setLoading(true);
     try {
-      const params = new URLSearchParams({ electionId });
-      if (query.trim()) params.set('q', query.trim());
-      if (deptFilter) params.set('departmentId', deptFilter);
-      if (levelFilter) params.set('level', levelFilter);
-      if (statusFilter) params.set('status', statusFilter);
-      const res = await apiFetch<AdminVerificationDashboardPayload>(
-        `/api/admin/verification/dashboard?${params}`
+      const params = new URLSearchParams();
+      if (electionId) params.set('electionId', electionId);
+      if (q.trim()) params.set('q', q.trim());
+      if (departmentId) params.set('departmentId', departmentId);
+      if (level) params.set('level', level);
+      if (accountStatus) params.set('accountStatus', accountStatus);
+      if (matchStatus) params.set('matchStatus', matchStatus);
+      const data = await apiFetch<AdminStudentVerificationDashboardPayload>(
+        `/api/admin/student-verification/dashboard?${params.toString()}`
       );
-      setData(res);
-      onError(null);
+      setPayload(data);
+      if (selectedRow) {
+        const refreshed = data.records.find((r) => r.studentId === selectedRow.studentId);
+        if (refreshed) setSelectedRow(refreshed);
+      }
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to load verification dashboard.');
+      onError(err instanceof Error ? err.message : 'Unable to load student approval dashboard.');
     } finally {
       setLoading(false);
     }
-  }, [electionId, query, deptFilter, levelFilter, statusFilter, onError]);
+  }, [canView, electionId, q, departmentId, level, accountStatus, matchStatus, onError, selectedRow?.studentId]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    void loadDashboard();
+  }, [loadDashboard]);
 
-  const handleCredentialAction = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!actionTarget || submittingAction) return;
-    setSubmittingAction(true);
-    onError(null);
-    onNotice(null);
+  const loadBatchPreview = useCallback(async () => {
+    if (!canBatch) return;
+    setBatchBusy(true);
     try {
-      const res = await apiFetch<{ message: string }>(
-        `/api/admin/verification/credentials/${encodeURIComponent(actionTarget.studentId)}`,
+      const res = await apiFetch<{ preview: StudentBatchApprovalPreview }>(
+        '/api/admin/student-verification/batch/preview',
+        {
+          method: 'POST',
+          body: { departmentId: batchDeptId || undefined },
+        }
+      );
+      setBatchPreview(res.preview);
+      setBatchConfirmReviewed(false);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to generate batch preview.');
+    } finally {
+      setBatchBusy(false);
+    }
+  }, [canBatch, batchDeptId, onError]);
+
+  useEffect(() => {
+    if (subTab === 'batch' && canBatch) {
+      void loadBatchPreview();
+    }
+  }, [subTab, canBatch, loadBatchPreview]);
+
+  const runDecision = async (
+    studentId: string,
+    action:
+      | 'recommend_approve'
+      | 'recommend_reject'
+      | 'approve'
+      | 'reject'
+      | 'request_correction'
+      | 'suspend'
+      | 'restore'
+      | 'revoke'
+  ) => {
+    const needsReason = [
+      'reject',
+      'request_correction',
+      'suspend',
+      'revoke',
+      'recommend_reject',
+      'restore',
+    ].includes(action);
+    if (needsReason && decisionReason.trim().length < 6) {
+      onError('Provide a clear audit reason (minimum 6 characters) for this action.');
+      return;
+    }
+    onError(null);
+    setActionBusy(true);
+    try {
+      await apiFetch(`/api/admin/student-verification/${encodeURIComponent(studentId)}/decision`, {
+        method: 'POST',
+        body: { action, reason: decisionReason.trim(), electionId },
+      });
+      setDecisionReason('');
+      onNotice(`Student account action "${action.replace(/_/g, ' ')}" recorded in immutable audit history.`);
+      await loadDashboard();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to record approval decision.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const runEligibilityUpdate = async (studentId: string) => {
+    if (eligReason.trim().length < 6) {
+      onError('Provide an audit reason (minimum 6 characters) to update election eligibility.');
+      return;
+    }
+    onError(null);
+    setActionBusy(true);
+    try {
+      await apiFetch(
+        `/api/admin/student-verification/${encodeURIComponent(studentId)}/eligibility`,
+        {
+          method: 'POST',
+          body: { electionId, eligibilityStatus: eligChoice, reason: eligReason.trim() },
+        }
+      );
+      setEligReason('');
+      onNotice(`Election eligibility updated to "${eligChoice.replace(/_/g, ' ')}".`);
+      await loadDashboard();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to update election eligibility.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const executeBatchApproval = async () => {
+    if (!batchPreview || batchPreview.exactMatchCount === 0) return;
+    if (!batchConfirmReviewed) {
+      onError('Confirm that you have reviewed the exact-match preview before executing batch approval.');
+      return;
+    }
+    if (batchNote.trim().length < 6) {
+      onError('Enter an audit confirmation note (minimum 6 characters).');
+      return;
+    }
+    onError(null);
+    setBatchBusy(true);
+    try {
+      const res = await apiFetch<{
+        approvedStudentIds: string[];
+        excludedCount: number;
+      }>('/api/admin/student-verification/batch/approve', {
+        method: 'POST',
+        body: {
+          departmentId: batchDeptId || undefined,
+          studentIds: batchPreview.eligibleStudentIds,
+          confirmReviewed: true,
+          confirmationNote: batchNote.trim(),
+          electionId,
+        },
+      });
+      setBatchNote('');
+      setBatchConfirmReviewed(false);
+      onNotice(
+        `Controlled batch approval complete: ${res.approvedStudentIds.length} exact-match student(s) approved, ${res.excludedCount} excluded.`
+      );
+      await Promise.all([loadDashboard(), loadBatchPreview()]);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Batch approval failed.');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const resolveCorrection = async (reqItem: StudentCorrectionRequest, decision: 'approved' | 'rejected') => {
+    const reviewNote = (corrNotes[reqItem.id] || '').trim();
+    if (reviewNote.length < 6) {
+      onError('Provide a review note (minimum 6 characters) before resolving a correction request.');
+      return;
+    }
+    onError(null);
+    setActionBusy(true);
+    try {
+      await apiFetch(
+        `/api/admin/student-verification/corrections/${encodeURIComponent(reqItem.id)}/resolve`,
         {
           method: 'POST',
           body: {
-            electionId,
-            action: actionTarget.action,
-            reason: actionReason,
+            decision,
+            reviewNote,
+            applyToRegister: decision === 'approved' ? Boolean(corrApply[reqItem.id]) : false,
           },
         }
       );
-      onNotice(res.message);
-      setActionTarget(null);
-      setActionReason('');
-      await loadData();
+      onNotice(`Correction request for ${reqItem.studentMatric} marked ${decision}.`);
+      await loadDashboard();
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Credential action failed.');
+      onError(err instanceof Error ? err.message : 'Unable to resolve correction request.');
     } finally {
-      setSubmittingAction(false);
+      setActionBusy(false);
     }
   };
 
-  const handleResolveReview = async (reviewId: string, decision: 'approved' | 'rejected') => {
-    const reason = (reviewReasons[reviewId] || '').trim();
-    if (reason.length < 8) {
-      onError('Provide a documented audit reason (at least 8 characters) before resolving a manual review.');
-      return;
-    }
-    setResolvingId(reviewId);
-    onError(null);
-    onNotice(null);
-    try {
-      await apiFetch(`/api/admin/verification/manual-reviews/${encodeURIComponent(reviewId)}`, {
-        method: 'POST',
-        body: { decision, reason },
-      });
-      onNotice(`Manual verification review ${reviewId} marked ${decision}. Provider result remains untouched.`);
-      await loadData();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to resolve manual review.');
-    } finally {
-      setResolvingId(null);
-    }
-  };
-
-  const handlePurgeExpired = async () => {
-    onError(null);
-    onNotice(null);
-    try {
-      const res = await apiFetch<{ purgedCount: number }>('/api/admin/biometrics/purge-expired', {
-        method: 'POST',
-      });
-      onNotice(`NDPA retention sweep complete: ${res.purgedCount} expired biometric reference(s) purged.`);
-      await loadData();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to execute retention sweep.');
-    }
-  };
-
-  if (loading && !data) {
+  if (!canView) {
     return (
-      <div className="bg-white border border-[#E5E5E2] rounded-lg p-8 text-sm text-[#5C5C58]">
-        Loading verification & credential monitoring dashboard…
+      <div className="bg-white border border-[#E5E5E2] rounded-lg p-8 text-center space-y-2">
+        <ShieldAlert className="w-7 h-7 text-[#B91C1C] mx-auto" />
+        <h2 className="text-base font-bold text-[#242424]">Student Approval Access Restricted</h2>
+        <p className="text-xs text-[#5C5C58] max-w-md mx-auto">
+          Least-privilege RBAC restricts student account verification and approval to Registration Officers, the Election Chairperson, and Super Administrators. Technical, Candidate, and Results officers do not hold student approval privileges.
+        </p>
       </div>
     );
   }
 
-  if (!data) return null;
+  const m = payload?.metrics;
+  const rowsToShow = subTab === 'exceptions' ? (payload?.exceptionQueue ?? []) : (payload?.records ?? []);
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-xs text-[#5C5C58]">
-            {data.election.title} · {data.election.academicSession} · Restricted Monitoring View
-          </p>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#242424] mt-0.5">
-            Facial Verification & Voting Credentials
-          </h1>
+          <h2 className="text-xl font-bold text-[#242424]">Student Verification &amp; Approval</h2>
           <p className="text-xs text-[#5C5C58] mt-1">
-            Zero plaintext credentials, zero hashes, and zero raw facial images or templates are exposed to administrators.
+            Official register matching, controlled batch approval, exception review, and immutable committee approval history. Contact details are masked by default.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2 shrink-0">
-          {canPurge && (
-            <button
-              type="button"
-              onClick={handlePurgeExpired}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#E5E5E2] hover:border-[#242424] rounded-md cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Purge Expired Biometrics
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={loadData}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#242424] rounded-md cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => void loadDashboard()}
+          disabled={loading}
+          className="px-3 py-2 text-xs font-semibold border border-[#E5E5E2] bg-white hover:border-[#242424] rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
       </div>
 
-      {!data.votingCodePepperConfigured && (
-        <div className="bg-[#FFF7F2] border border-[#E7742B] rounded-lg p-4 flex items-start gap-3">
-          <AlertTriangle className="w-4 h-4 text-[#C85A17] shrink-0 mt-0.5" />
-          <div className="text-xs text-[#242424]">
-            <p className="font-semibold">
-              Voting Credential Issuance Fail-Closed (<code className="font-mono">VOTING_CODE_PEPPER</code> Not Configured)
-            </p>
-            <p className="text-[#5C5C58] mt-0.5">
-              Set a high-entropy server-side <code className="font-mono text-[#242424]">VOTING_CODE_PEPPER</code> environment variable (minimum 32 random characters) before issuing, recovering, or validating voting credentials. Public pages, candidate reviews, and student register management remain fully operational.
-            </p>
+      {/* 8 Summary Metric Cards */}
+      {m && (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {[
+              ['Official Register', m.totalOfficialStudents, 'text-[#242424]'],
+              ['Registered Accounts', m.totalRegisteredAccounts, 'text-[#242424]'],
+              ['Approved Students', m.totalApproved, 'text-[#1E822C]'],
+              ['Pending Approval', m.totalPendingApproval, 'text-[#E7742B]'],
+              ['Rejected', m.totalRejected, 'text-[#B91C1C]'],
+              ['Suspended / Revoked', m.totalSuspended + m.totalRevoked, 'text-[#92400E]'],
+              ['Discrepancies (Review)', m.totalRequiringReview, 'text-[#C2410C]'],
+              ['Pending Corrections', m.pendingCorrectionRequests, 'text-[#242424]'],
+            ].map(([label, val, tone]) => (
+              <div key={label as string} className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+                <p className="text-[11px] font-medium text-[#5C5C58] uppercase tracking-wide">
+                  {label as string}
+                </p>
+                <p className={`mt-1 text-2xl font-bold font-mono tabular-nums ${tone as string}`}>
+                  {val as number}
+                </p>
+              </div>
+            ))}
           </div>
-        </div>
+
+          {/* Separated Eligibility & Participation Summary Bar */}
+          <div className="bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg p-4 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+            <div>
+              <p className="text-[#5C5C58]">Election Eligible</p>
+              <p className="font-mono font-bold text-sm text-[#1E822C] tabular-nums">{m.eligibleVoters}</p>
+            </div>
+            <div>
+              <p className="text-[#5C5C58]">Ineligible / Excluded</p>
+              <p className="font-mono font-bold text-sm text-[#B91C1C] tabular-nums">{m.ineligibleVoters}</p>
+            </div>
+            <div>
+              <p className="text-[#5C5C58]">Votes Submitted</p>
+              <p className="font-mono font-bold text-sm text-[#242424] tabular-nums">{m.votedCount}</p>
+            </div>
+            <div>
+              <p className="text-[#5C5C58]">Approved — Not Yet Voted</p>
+              <p className="font-mono font-bold text-sm text-[#5C5C58] tabular-nums">{m.notVotedCount}</p>
+            </div>
+          </div>
+        </>
       )}
 
-      {/* Sub-navigation */}
-      <div className="flex flex-wrap gap-1.5 p-1 bg-white border border-[#E5E5E2] rounded-lg w-fit">
-        {[
-          ['overview', 'Metrics & Breakdown'],
-          ['records', `Student Records (${data.records.length})`],
-          ['reviews', `Manual Reviews (${data.metrics.pendingManualReviews})`],
-          ['providers', 'Provider Evaluation'],
-          ['events', 'Audit & Security Events'],
-        ].map(([k, label]) => (
+      {/* Sub-Tabs */}
+      <div className="flex flex-wrap gap-1 border-b border-[#E5E5E2]">
+        {(
+          [
+            ['all', `All Students (${payload?.records.length ?? 0})`, Users],
+            ['exceptions', `Exception Queue (${payload?.exceptionQueue.length ?? 0})`, AlertTriangle],
+            ['batch', `Batch Approval (${m?.exactMatchPending ?? 0})`, ClipboardCheck],
+            ['corrections', `Corrections (${m?.pendingCorrectionRequests ?? 0})`, FileWarning],
+            ['history', `Approval History (${payload?.approvalHistory.length ?? 0})`, History],
+          ] as Array<[SubTab, string, typeof Users]>
+        ).map(([id, label, Icon]) => (
           <button
-            key={k}
+            key={id}
             type="button"
-            onClick={() => setSubTab(k as typeof subTab)}
-            className={`px-3.5 py-2 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-              subTab === k ? 'bg-[#242424] text-white font-semibold' : 'text-[#5C5C58] hover:text-[#242424]'
+            onClick={() => setSubTab(id)}
+            className={`px-3.5 py-2.5 text-xs font-semibold inline-flex items-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
+              subTab === id
+                ? 'border-[#E7742B] text-[#242424]'
+                : 'border-transparent text-[#5C5C58] hover:text-[#242424]'
             }`}
           >
+            <Icon className="w-3.5 h-3.5" />
             {label}
           </button>
         ))}
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {[
-          { label: 'Total Accredited', value: data.metrics.totalAccredited, tone: 'text-[#242424]' },
-          { label: 'Successfully Verified', value: data.metrics.successfullyVerified, tone: 'text-[#25A937]' },
-          { label: 'Requiring Verification', value: data.metrics.requiringFacialVerification, tone: 'text-[#E7742B]' },
-          { label: 'Failed Attempts', value: data.metrics.failedAttempts, tone: 'text-[#B91C1C]' },
-          { label: 'Pending Manual Reviews', value: data.metrics.pendingManualReviews, tone: 'text-[#92400E]' },
-          { label: 'Active Credentials', value: data.metrics.activeCredentials, tone: 'text-[#25A937]' },
-          { label: 'Total Credentials Issued', value: data.metrics.credentialsIssued, tone: 'text-[#242424]' },
-          { label: 'Suspended / Revoked', value: data.metrics.suspendedOrRevokedCredentials, tone: 'text-[#B91C1C]' },
-        ].map((kpi) => (
-          <div key={kpi.label} className="bg-white border border-[#E5E5E2] rounded-lg p-4">
-            <p className="text-xs text-[#5C5C58]">{kpi.label}</p>
-            <p className={`mt-1 text-2xl font-bold font-mono tabular-nums ${kpi.tone}`}>
-              {kpi.value}
-            </p>
-          </div>
-        ))}
-      </div>
-
-      {/* TAB 1: OVERVIEW BREAKDOWNS */}
-      {subTab === 'overview' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <section className="bg-white border border-[#E5E5E2] rounded-lg p-6">
-            <h2 className="text-sm font-bold text-[#242424] mb-4">Verification by Department</h2>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-[#E5E5E2] text-[#5C5C58]">
-                    <th className="py-2 pr-3 font-medium">Dept</th>
-                    <th className="py-2 px-2 font-medium text-right">Accred.</th>
-                    <th className="py-2 px-2 font-medium text-right">Verified</th>
-                    <th className="py-2 px-2 font-medium text-right">Active Cred.</th>
-                    <th className="py-2 pl-2 font-medium text-right">Done</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E5E2] font-mono tabular-nums">
-                  {data.byDepartment.map((d) => (
-                    <tr key={d.departmentId}>
-                      <td className="py-2.5 pr-3 font-sans font-medium text-[#242424]">
-                        {d.code} · <span className="text-[#5C5C58] font-normal">{d.name}</span>
-                      </td>
-                      <td className="py-2.5 px-2 text-right">{d.accredited}</td>
-                      <td className="py-2.5 px-2 text-right text-[#25A937]">{d.verified}</td>
-                      <td className="py-2.5 px-2 text-right">{d.credentialsActive}</td>
-                      <td className="py-2.5 pl-2 text-right">{d.completionPct}%</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      {/* ALL STUDENTS / EXCEPTION QUEUE */}
+      {(subTab === 'all' || subTab === 'exceptions') && (
+        <div className="space-y-4">
+          {/* Filters */}
+          <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="relative lg:col-span-2">
+              <Search className="w-3.5 h-3.5 text-[#5C5C58] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Search name or matric number…"
+                className="w-full pl-8 pr-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
+              />
             </div>
-          </section>
-
-          <section className="bg-white border border-[#E5E5E2] rounded-lg p-6">
-            <h2 className="text-sm font-bold text-[#242424] mb-4">Verification by Academic Level</h2>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-[#E5E5E2] text-[#5C5C58]">
-                    <th className="py-2 pr-3 font-medium">Level</th>
-                    <th className="py-2 px-2 font-medium text-right">Accredited</th>
-                    <th className="py-2 px-2 font-medium text-right">Verified</th>
-                    <th className="py-2 px-2 font-medium text-right">Active Cred.</th>
-                    <th className="py-2 pl-2 font-medium text-right">Completion</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E5E2] font-mono tabular-nums">
-                  {data.byLevel.map((l) => (
-                    <tr key={l.level}>
-                      <td className="py-2.5 pr-3 font-semibold text-[#242424]">{l.level}L</td>
-                      <td className="py-2.5 px-2 text-right">{l.accredited}</td>
-                      <td className="py-2.5 px-2 text-right text-[#25A937]">{l.verified}</td>
-                      <td className="py-2.5 px-2 text-right">{l.credentialsActive}</td>
-                      <td className="py-2.5 pl-2 text-right">{l.completionPct}%</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* TAB 2: STUDENT VERIFICATION & CREDENTIAL RECORDS */}
-      {subTab === 'records' && (
-        <section className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name, matric, or CRD ref…"
-              className="px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
-            />
             <select
-              value={deptFilter}
-              onChange={(e) => setDeptFilter(e.target.value)}
-              className="px-3 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
+              value={departmentId}
+              onChange={(e) => setDepartmentId(e.target.value)}
+              className="px-2.5 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
             >
               <option value="">All Departments</option>
               {departments.map((d) => (
@@ -328,398 +428,758 @@ export function AdminVerificationModule({
               ))}
             </select>
             <select
-              value={levelFilter}
-              onChange={(e) => setLevelFilter(e.target.value)}
-              className="px-3 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
+              value={level}
+              onChange={(e) => setLevel(e.target.value)}
+              className="px-2.5 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
             >
               <option value="">All Levels</option>
-              {[100, 200, 300, 400, 500].map((l) => (
-                <option key={l} value={String(l)}>
-                  {l}L
+              {[100, 200, 300, 400, 500].map((lvl) => (
+                <option key={lvl} value={String(lvl)}>
+                  {lvl} Level
                 </option>
               ))}
             </select>
             <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-3 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
+              value={accountStatus}
+              onChange={(e) => setAccountStatus(e.target.value)}
+              className="px-2.5 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
             >
-              <option value="">All Verification States</option>
-              <option value="verified">Verified</option>
-              <option value="accredited_pending_verification">Accredited · Pending Verification</option>
-              <option value="requires_manual_review">Requires Manual Review</option>
-              <option value="failed">Failed</option>
-              <option value="suspended_or_revoked">Suspended / Revoked Credential</option>
+              <option value="">All Account Statuses</option>
+              {(Object.keys(STUDENT_ACCOUNT_STATUS_LABELS) as StudentAccountStatus[]).map((st) => (
+                <option key={st} value={st}>
+                  {STUDENT_ACCOUNT_STATUS_LABELS[st]}
+                </option>
+              ))}
             </select>
+            {subTab === 'all' && (
+              <select
+                value={matchStatus}
+                onChange={(e) => setMatchStatus(e.target.value)}
+                className="px-2.5 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
+              >
+                <option value="">All Match Results</option>
+                <option value="exact_match">Exact Match</option>
+                <option value="discrepancy_flagged">Discrepancy Flagged</option>
+                <option value="manual_review">Manual Review</option>
+              </select>
+            )}
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="border-b border-[#E5E5E2] text-[#5C5C58]">
-                  <th className="py-2 pr-3 font-medium">Student</th>
-                  <th className="py-2 px-2 font-medium">Dept / Lvl</th>
-                  <th className="py-2 px-2 font-medium">Accreditation</th>
-                  <th className="py-2 px-2 font-medium">Facial Verify</th>
-                  <th className="py-2 px-2 font-medium">Credential Ref</th>
-                  <th className="py-2 pl-2 font-medium text-right">Actions</th>
+          <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
+            <table className="w-full text-xs text-left min-w-[780px]">
+              <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
+                <tr>
+                  <th className="py-2.5 px-3">Student &amp; Matric</th>
+                  <th className="py-2.5 px-3">Dept / Level</th>
+                  <th className="py-2.5 px-3">Masked Contact</th>
+                  <th className="py-2.5 px-3">Register Match</th>
+                  <th className="py-2.5 px-3">Account Status</th>
+                  <th className="py-2.5 px-3">Eligibility / Vote</th>
+                  <th className="py-2.5 px-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E5E2]">
-                {data.records.map((r) => (
-                  <tr key={r.studentId}>
-                    <td className="py-2.5 pr-3">
-                      <p className="font-semibold text-[#242424]">{r.fullName}</p>
-                      <p className="font-mono text-[11px] text-[#5C5C58]">{r.matricNumber}</p>
-                    </td>
-                    <td className="py-2.5 px-2 font-mono">
-                      {r.departmentCode} · {r.academicLevel}L
-                    </td>
-                    <td className="py-2.5 px-2">
-                      <StatusText
-                        tone={r.accreditationStatus === 'accredited' ? 'success' : 'neutral'}
-                        label={r.accreditationStatus.replace(/_/g, ' ')}
-                      />
-                    </td>
-                    <td className="py-2.5 px-2">
-                      <StatusText
-                        tone={
-                          r.verificationStatus === 'verified'
-                            ? 'success'
-                            : r.verificationStatus === 'failed'
-                              ? 'danger'
-                              : r.verificationStatus === 'requires_manual_review'
-                                ? 'warning'
-                                : 'neutral'
-                        }
-                        label={r.verificationStatus.replace(/_/g, ' ')}
-                      />
-                    </td>
-                    <td className="py-2.5 px-2">
-                      {r.publicCredentialId ? (
-                        <div>
-                          <p className="font-mono text-[11px] text-[#242424]">{r.publicCredentialId}</p>
-                          <StatusText
-                            tone={
-                              r.credentialStatus === 'active'
-                                ? 'success'
-                                : r.credentialStatus === 'revoked'
-                                  ? 'danger'
-                                  : 'warning'
-                            }
-                            label={r.credentialStatus ?? 'unknown'}
-                          />
-                        </div>
-                      ) : (
-                        <span className="text-[#5C5C58]">None</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 pl-2 text-right">
-                      <div className="inline-flex flex-wrap justify-end gap-1.5">
-                        {canManageCreds && r.credentialStatus === 'active' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setActionTarget({
-                                studentId: r.studentId,
-                                fullName: r.fullName,
-                                matricNumber: r.matricNumber,
-                                publicCredentialId: r.publicCredentialId,
-                                credentialStatus: r.credentialStatus,
-                                action: 'suspend',
-                              })
-                            }
-                            className="px-2 py-1 text-[11px] border border-[#E5E5E2] hover:border-[#92400E] rounded cursor-pointer"
-                          >
-                            Suspend
-                          </button>
-                        )}
-                        {canManageCreds && r.credentialStatus === 'suspended' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setActionTarget({
-                                studentId: r.studentId,
-                                fullName: r.fullName,
-                                matricNumber: r.matricNumber,
-                                publicCredentialId: r.publicCredentialId,
-                                credentialStatus: r.credentialStatus,
-                                action: 'reinstate',
-                              })
-                            }
-                            className="px-2 py-1 text-[11px] border border-[#25A937] text-[#1E822C] rounded cursor-pointer"
-                          >
-                            Reinstate
-                          </button>
-                        )}
-                        {canManageCreds &&
-                          (r.credentialStatus === 'active' || r.credentialStatus === 'suspended') && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setActionTarget({
-                                  studentId: r.studentId,
-                                  fullName: r.fullName,
-                                  matricNumber: r.matricNumber,
-                                  publicCredentialId: r.publicCredentialId,
-                                  credentialStatus: r.credentialStatus,
-                                  action: 'revoke',
-                                })
-                              }
-                              className="px-2 py-1 text-[11px] border border-[#B91C1C]/40 text-[#B91C1C] rounded cursor-pointer"
-                            >
-                              Revoke
-                            </button>
-                          )}
-                        {canRecover && r.accreditationStatus === 'accredited' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setActionTarget({
-                                studentId: r.studentId,
-                                fullName: r.fullName,
-                                matricNumber: r.matricNumber,
-                                publicCredentialId: r.publicCredentialId,
-                                credentialStatus: r.credentialStatus,
-                                action: 'authorize_recovery',
-                              })
-                            }
-                            className="px-2 py-1 text-[11px] bg-[#242424] text-white rounded cursor-pointer"
-                          >
-                            Authorize Recovery
-                          </button>
-                        )}
-                      </div>
+                {rowsToShow.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-[#5C5C58]">
+                      No student records match the current filters.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  rowsToShow.map((row) => (
+                    <tr key={row.studentId} className="hover:bg-[#FAFAF8]">
+                      <td className="py-2.5 px-3">
+                        <p className="font-semibold text-[#242424]">{row.fullName}</p>
+                        <p className="font-mono text-[11px] text-[#5C5C58]">{row.matricNumber}</p>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <p className="font-medium text-[#242424]">
+                          {row.departmentCode} • {row.academicLevel}L
+                        </p>
+                        <p className="text-[11px] text-[#5C5C58] capitalize">{row.studentStatus}</p>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-[#5C5C58]">
+                        <p>{row.registeredEmailMasked || row.officialEmailMasked || '—'}</p>
+                        {row.emailVerified && (
+                          <span className="text-[10px] text-[#1E822C] font-sans font-medium">
+                            OTP Verified
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {row.registerMatchStatus === 'exact_match' ? (
+                          <span className="inline-block px-2 py-0.5 text-[11px] font-medium border border-[#25A937]/40 bg-[#F0FDF4] text-[#1E822C] rounded">
+                            Exact Match
+                          </span>
+                        ) : row.registerMatchStatus === 'discrepancy_flagged' ? (
+                          <span className="inline-block px-2 py-0.5 text-[11px] font-medium border border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E] rounded">
+                            {row.discrepancies.length} Discrepancy(s)
+                          </span>
+                        ) : (
+                          <span className="text-[#5C5C58] text-[11px]">Not registered</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`inline-block px-2 py-0.5 text-[11px] font-medium border rounded ${
+                            STATUS_STYLE[row.accountStatus]
+                          }`}
+                        >
+                          {STUDENT_ACCOUNT_STATUS_LABELS[row.accountStatus]}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-[11px]">
+                        <p className="capitalize font-medium text-[#242424]">
+                          {row.eligibilityStatus.replace(/_/g, ' ')}
+                        </p>
+                        <p className="text-[#5C5C58] capitalize">
+                          {row.participationStatus.replace(/_/g, ' ')}
+                        </p>
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedRow(row);
+                            setDecisionReason('');
+                            setEligChoice(row.eligibilityStatus);
+                            setEligReason('');
+                          }}
+                          className="px-2.5 py-1.5 text-[11px] font-semibold border border-[#E5E5E2] bg-white hover:border-[#242424] rounded inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          Review
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
-        </section>
-      )}
 
-      {/* TAB 3: MANUAL VERIFICATION REVIEWS */}
-      {subTab === 'reviews' && (
-        <section className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-4">
-          <div>
-            <h2 className="text-sm font-bold text-[#242424]">Manual Verification Assistance Queue</h2>
-            <p className="text-xs text-[#5C5C58] mt-0.5">
-              Approving a manual review never modifies the specialist biometric provider&apos;s immutable match outcome; it records a separate, audited committee fallback decision.
-            </p>
-          </div>
-          {data.manualReviews.length === 0 ? (
-            <p className="text-xs text-[#5C5C58] py-4">No manual verification review requests yet.</p>
-          ) : (
-            <div className="space-y-3">
-              {data.manualReviews.map((m) => (
-                <div key={m.id} className="p-4 border border-[#E5E5E2] rounded-lg space-y-3 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-semibold text-[#242424]">{m.studentName}</span> ·{' '}
-                      <span className="font-mono">{m.studentMatric}</span> · {m.departmentCode} · {m.academicLevel}L
-                    </div>
-                    <StatusText
-                      tone={m.status === 'approved' ? 'success' : m.status === 'rejected' ? 'danger' : 'warning'}
-                      label={m.status}
-                    />
-                  </div>
-                  <p className="text-[#5C5C58]">{m.reason}</p>
-                  {m.status === 'pending' && canResolveReviews ? (
-                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                      <input
-                        value={reviewReasons[m.id] || ''}
-                        onChange={(e) => setReviewReasons((prev) => ({ ...prev, [m.id]: e.target.value }))}
-                        placeholder="Enter documented committee reason (min 8 chars)…"
-                        className="flex-1 px-3 py-1.5 text-xs border border-[#E5E5E2] rounded-md"
-                      />
-                      <button
-                        type="button"
-                        disabled={resolvingId === m.id}
-                        onClick={() => handleResolveReview(m.id, 'approved')}
-                        className="px-3 py-1.5 font-semibold text-white bg-[#25A937] rounded-md cursor-pointer"
-                      >
-                        Approve Fallback
-                      </button>
-                      <button
-                        type="button"
-                        disabled={resolvingId === m.id}
-                        onClick={() => handleResolveReview(m.id, 'rejected')}
-                        className="px-3 py-1.5 font-semibold text-white bg-[#B91C1C] rounded-md cursor-pointer"
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  ) : m.reviewedBy ? (
-                    <p className="text-[11px] text-[#5C5C58]">
-                      Reviewed by {m.reviewedBy} ({m.reviewedRole}) on {formatDateTime(m.reviewedAt)} — {m.reviewReason}
-                    </p>
-                  ) : null}
-                </div>
-              ))}
+          {/* Department Breakdown */}
+          {payload && payload.byDepartment.length > 0 && subTab === 'all' && (
+            <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
+              <div className="px-4 py-3 border-b border-[#E5E5E2]">
+                <h3 className="text-xs font-bold text-[#242424] uppercase tracking-wide">
+                  Department Verification Breakdown
+                </h3>
+              </div>
+              <table className="w-full text-xs text-left">
+                <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
+                  <tr>
+                    <th className="py-2 px-3">Department</th>
+                    <th className="py-2 px-3 text-right">Official</th>
+                    <th className="py-2 px-3 text-right">Registered</th>
+                    <th className="py-2 px-3 text-right">Approved</th>
+                    <th className="py-2 px-3 text-right">Pending</th>
+                    <th className="py-2 px-3 text-right">Discrepancies</th>
+                    <th className="py-2 px-3 text-right">Voted</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E5E2] font-mono tabular-nums">
+                  {payload.byDepartment.map((d) => (
+                    <tr key={d.departmentId}>
+                      <td className="py-2 px-3 font-sans font-medium text-[#242424]">
+                        {d.code} — {d.name}
+                      </td>
+                      <td className="py-2 px-3 text-right">{d.official}</td>
+                      <td className="py-2 px-3 text-right">{d.registered}</td>
+                      <td className="py-2 px-3 text-right text-[#1E822C]">{d.approved}</td>
+                      <td className="py-2 px-3 text-right text-[#E7742B]">{d.pending}</td>
+                      <td className="py-2 px-3 text-right text-[#92400E]">{d.discrepancies}</td>
+                      <td className="py-2 px-3 text-right">{d.voted}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-        </section>
-      )}
-
-      {/* TAB 4: PROVIDER EVALUATION MATRIX */}
-      {subTab === 'providers' && (
-        <section className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-5">
-          <div className="flex items-start gap-3 p-4 rounded-md border border-[#E7742B]/40 bg-[#FFF7F2] text-xs text-[#9A3412]">
-            {data.provider.isLiveConfigured ? (
-              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#25A937]" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            )}
-            <div>
-              <p className="font-bold">Active Adapter: {data.provider.displayName}</p>
-              <p className="mt-0.5">
-                Live Configured: <strong>{data.provider.isLiveConfigured ? 'YES' : 'NO'}</strong> · Mode:{' '}
-                <span className="font-mono">{data.provider.mode}</span> · Region: {data.provider.processingRegion}
-              </p>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="border-b border-[#E5E5E2] text-[#5C5C58]">
-                  <th className="py-2 pr-3 font-medium">Candidate Provider</th>
-                  <th className="py-2 px-2 font-medium">Liveness / PAD</th>
-                  <th className="py-2 px-2 font-medium">Skin Tone & Lighting</th>
-                  <th className="py-2 px-2 font-medium">Nigeria & Pricing</th>
-                  <th className="py-2 pl-2 font-medium">Compliance Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5E5E2] align-top">
-                {data.providerEvaluationMatrix.map((p) => (
-                  <tr key={p.providerKey}>
-                    <td className="py-3 pr-3 font-semibold text-[#242424]">{p.displayName}</td>
-                    <td className="py-3 px-2 text-[#5C5C58]">{p.livenessAndPad}</td>
-                    <td className="py-3 px-2 text-[#5C5C58]">{p.lightingAndSkinTone}</td>
-                    <td className="py-3 px-2 text-[#5C5C58]">
-                      {p.nigeriaAvailability} · {p.estimatedPricingNote}
-                    </td>
-                    <td className="py-3 pl-2 text-[#5C5C58]">{p.complianceStatus}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {/* TAB 5: AUDIT & SECURITY EVENTS */}
-      {subTab === 'events' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <section className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-3">
-            <h2 className="text-sm font-bold text-[#242424] flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 text-[#25A937]" />
-              Credential Lifecycle Events
-            </h2>
-            <div className="divide-y divide-[#E5E5E2] text-xs max-h-96 overflow-y-auto">
-              {data.credentialEvents.map((ev) => (
-                <div key={ev.id} className="py-2.5 space-y-0.5">
-                  <div className="flex justify-between gap-2">
-                    <span className="font-mono font-semibold text-[#242424]">{ev.publicCredentialId}</span>
-                    <span className="font-mono text-[11px] text-[#5C5C58]">{formatDateTime(ev.createdAt)}</span>
-                  </div>
-                  <p className="text-[#5C5C58]">
-                    <strong>{ev.eventType}</strong> · {ev.studentMatric} ({ev.departmentCode}) — {ev.details}
-                  </p>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-3">
-            <h2 className="text-sm font-bold text-[#242424] flex items-center gap-1.5">
-              <ShieldAlert className="w-4 h-4 text-[#E7742B]" />
-              Security & Abuse Monitoring Events
-            </h2>
-            {data.securityEvents.length === 0 ? (
-              <p className="text-xs text-[#5C5C58]">No security events recorded in this session yet.</p>
-            ) : (
-              <div className="divide-y divide-[#E5E5E2] text-xs max-h-96 overflow-y-auto">
-                {data.securityEvents.map((ev) => (
-                  <div key={ev.id} className="py-2.5 space-y-0.5">
-                    <div className="flex justify-between gap-2">
-                      <StatusText
-                        tone={ev.severity === 'high' || ev.severity === 'critical' ? 'danger' : 'warning'}
-                        label={ev.category}
-                      />
-                      <span className="font-mono text-[11px] text-[#5C5C58]">{formatDateTime(ev.createdAt)}</span>
-                    </div>
-                    <p className="text-[#5C5C58]">{ev.summary}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
         </div>
       )}
 
-      {/* CREDENTIAL ACTION MODAL */}
-      {actionTarget && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCredentialAction}
-            className="bg-white border border-[#E5E5E2] rounded-lg p-6 max-w-md w-full space-y-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-bold text-[#242424] capitalize">
-                {actionTarget.action.replace(/_/g, ' ')}
-              </h3>
+      {/* CONTROLLED BATCH APPROVAL */}
+      {subTab === 'batch' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#242424]">
+                  Controlled Batch Approval (Exact-Match Records Only)
+                </h3>
+                <p className="text-xs text-[#5C5C58] mt-0.5">
+                  Automatically excludes discrepancies, rejected, suspended, revoked, and inactive student records. Every approved student is individually logged with your officer ID and timestamp.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={batchDeptId}
+                  onChange={(e) => setBatchDeptId(e.target.value)}
+                  className="px-2.5 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
+                >
+                  <option value="">All Accessible Departments</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void loadBatchPreview()}
+                  disabled={batchBusy}
+                  className="px-3 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
+                >
+                  Refresh Preview
+                </button>
+              </div>
+            </div>
+
+            {batchPreview && (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 border border-[#E5E5E2] rounded bg-[#F7F7F5]">
+                    <p className="text-[#5C5C58]">Total Reviewed</p>
+                    <p className="text-xl font-bold font-mono">{batchPreview.totalCandidates}</p>
+                  </div>
+                  <div className="p-3 border border-[#25A937]/40 rounded bg-[#F0FDF4]">
+                    <p className="text-[#1E822C]">Exact Matches Ready</p>
+                    <p className="text-xl font-bold font-mono text-[#1E822C]">
+                      {batchPreview.exactMatchCount}
+                    </p>
+                  </div>
+                  <div className="p-3 border border-[#D97706]/40 rounded bg-[#FFFBEB]">
+                    <p className="text-[#92400E]">Discrepancies Excluded</p>
+                    <p className="text-xl font-bold font-mono text-[#92400E]">
+                      {batchPreview.discrepancyExcludedCount}
+                    </p>
+                  </div>
+                  <div className="p-3 border border-[#E5E5E2] rounded bg-[#F7F7F5]">
+                    <p className="text-[#5C5C58]">Blocked / Ineligible</p>
+                    <p className="text-xl font-bold font-mono">
+                      {batchPreview.ineligibleOrBlockedExcludedCount}
+                    </p>
+                  </div>
+                </div>
+
+                {batchPreview.departmentsRepresented.length > 0 && (
+                  <p className="text-xs text-[#5C5C58]">
+                    Departments represented:{' '}
+                    <span className="font-medium text-[#242424]">
+                      {batchPreview.departmentsRepresented
+                        .map((d) => `${d.code} (${d.count})`)
+                        .join(', ')}
+                    </span>
+                  </p>
+                )}
+
+                {batchPreview.eligibleStudents.length > 0 && (
+                  <div className="border border-[#E5E5E2] rounded overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-[#F0FDF4] border-b border-[#E5E5E2] text-[#1E822C]">
+                        <tr>
+                          <th className="py-2 px-3">Eligible Exact-Match Student</th>
+                          <th className="py-2 px-3">Matric</th>
+                          <th className="py-2 px-3">Dept / Level</th>
+                          <th className="py-2 px-3">Masked Email</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E5E5E2]">
+                        {batchPreview.eligibleStudents.map((s) => (
+                          <tr key={s.studentId}>
+                            <td className="py-2 px-3 font-medium text-[#242424]">{s.fullName}</td>
+                            <td className="py-2 px-3 font-mono">{s.matricNumber}</td>
+                            <td className="py-2 px-3">
+                              {s.departmentCode} • {s.academicLevel}L
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[#5C5C58]">
+                              {s.registeredEmailMasked}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {batchPreview.excludedRecords.length > 0 && (
+                  <div className="border border-[#E5E5E2] rounded overflow-x-auto">
+                    <div className="px-3 py-2 bg-[#FFFBEB] border-b border-[#E5E5E2] text-[11px] font-semibold text-[#92400E]">
+                      Excluded from Batch Approval (Require Individual Review)
+                    </div>
+                    <table className="w-full text-xs text-left">
+                      <tbody className="divide-y divide-[#E5E5E2]">
+                        {batchPreview.excludedRecords.map((ex) => (
+                          <tr key={ex.studentId}>
+                            <td className="py-2 px-3 font-medium">{ex.fullName}</td>
+                            <td className="py-2 px-3 font-mono text-[11px]">{ex.matricNumber}</td>
+                            <td className="py-2 px-3 text-[11px] text-[#92400E]">{ex.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {canBatch && batchPreview.exactMatchCount > 0 && (
+                  <div className="p-4 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md space-y-3">
+                    <label className="flex items-start gap-2 text-xs text-[#242424] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={batchConfirmReviewed}
+                        onChange={(e) => setBatchConfirmReviewed(e.target.checked)}
+                        className="mt-0.5 accent-[#25A937]"
+                      />
+                      <span>
+                        I confirm that I have reviewed all{' '}
+                        <strong>{batchPreview.exactMatchCount}</strong> exact-match student account(s) listed above against the official faculty register and authorize their approval.
+                      </span>
+                    </label>
+                    <input
+                      value={batchNote}
+                      onChange={(e) => setBatchNote(e.target.value)}
+                      placeholder="Mandatory audit confirmation note (e.g. Verified against 2025/2026 HOD register)…"
+                      className="w-full px-3 py-2 text-xs bg-white border border-[#E5E5E2] rounded-md"
+                    />
+                    <button
+                      type="button"
+                      disabled={batchBusy || !batchConfirmReviewed}
+                      onClick={() => void executeBatchApproval()}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] disabled:opacity-50 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {batchBusy
+                        ? 'Approving…'
+                        : `Approve ${batchPreview.exactMatchCount} Exact-Match Student(s)`}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {payload && payload.batchHistory.length > 0 && (
+            <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
+              <div className="px-4 py-3 border-b border-[#E5E5E2]">
+                <h4 className="text-xs font-bold text-[#242424] uppercase tracking-wide">
+                  Completed Batch Approval Runs
+                </h4>
+              </div>
+              <table className="w-full text-xs text-left">
+                <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
+                  <tr>
+                    <th className="py-2 px-3">Time</th>
+                    <th className="py-2 px-3">Officer</th>
+                    <th className="py-2 px-3">Approved / Excluded</th>
+                    <th className="py-2 px-3">Audit Note</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E5E2]">
+                  {payload.batchHistory.map((b) => (
+                    <tr key={b.id}>
+                      <td className="py-2 px-3 font-mono text-[11px]">{fmtDate(b.createdAt)}</td>
+                      <td className="py-2 px-3">
+                        {b.officerName} <span className="text-[#5C5C58]">({b.officerRole})</span>
+                      </td>
+                      <td className="py-2 px-3 font-mono">
+                        <span className="text-[#1E822C] font-semibold">{b.approvedCount}</span> /{' '}
+                        {b.excludedCount}
+                      </td>
+                      <td className="py-2 px-3 text-[#5C5C58]">{b.confirmationNote}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* CORRECTION REQUESTS */}
+      {subTab === 'corrections' && (
+        <div className="space-y-3">
+          {(payload?.correctionRequests ?? []).length === 0 ? (
+            <div className="bg-white border border-[#E5E5E2] rounded-lg p-8 text-center text-xs text-[#5C5C58]">
+              No student register correction requests submitted yet.
+            </div>
+          ) : (
+            (payload?.correctionRequests ?? []).map((cr) => (
+              <div
+                key={cr.id}
+                className="bg-white border border-[#E5E5E2] rounded-lg p-4 space-y-3 text-xs"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-[#242424]">
+                      {cr.studentName}{' '}
+                      <span className="font-mono font-normal text-[#5C5C58]">
+                        ({cr.studentMatric} • {cr.departmentCode})
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-[#5C5C58]">
+                      Submitted {fmtDate(cr.createdAt)} • Field:{' '}
+                      <strong className="uppercase">{cr.fieldName.replace(/_/g, ' ')}</strong>
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 text-[11px] font-medium border rounded capitalize ${
+                      cr.status === 'approved'
+                        ? 'text-[#1E822C] bg-[#F0FDF4] border-[#25A937]/40'
+                        : cr.status === 'rejected'
+                          ? 'text-[#B91C1C] bg-[#FEF2F2] border-[#B91C1C]/30'
+                          : 'text-[#92400E] bg-[#FFFBEB] border-[#D97706]/40'
+                    }`}
+                  >
+                    {cr.status}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-[#F7F7F5] border border-[#E5E5E2] rounded">
+                  <div>
+                    <p className="text-[10px] uppercase text-[#5C5C58]">Official Register Value</p>
+                    <p className="font-medium text-[#242424]">{cr.currentValue}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-[#5C5C58]">Requested Correction</p>
+                    <p className="font-semibold text-[#E7742B]">{cr.requestedValue}</p>
+                  </div>
+                </div>
+                <p className="text-[#5C5C58]">
+                  <strong className="text-[#242424]">Student Note:</strong> {cr.supportingNote}
+                </p>
+                {cr.status === 'pending' && canResolveCorrections ? (
+                  <div className="pt-2 border-t border-[#E5E5E2] space-y-2">
+                    <input
+                      value={corrNotes[cr.id] || ''}
+                      onChange={(e) =>
+                        setCorrNotes((prev) => ({ ...prev, [cr.id]: e.target.value }))
+                      }
+                      placeholder="Mandatory officer review note (min 6 chars)…"
+                      className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#242424] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(corrApply[cr.id])}
+                          onChange={(e) =>
+                            setCorrApply((prev) => ({ ...prev, [cr.id]: e.target.checked }))
+                          }
+                          className="accent-[#25A937]"
+                        />
+                        Apply approved value directly to official register
+                      </label>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => void resolveCorrection(cr, 'approved')}
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-[#25A937] rounded cursor-pointer"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => void resolveCorrection(cr, 'rejected')}
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-[#B91C1C] rounded cursor-pointer"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  cr.reviewNote && (
+                    <p className="text-[11px] text-[#5C5C58] pt-1 border-t border-[#E5E5E2]">
+                      Resolved by <strong>{cr.reviewedByName}</strong> ({fmtDate(cr.reviewedAt)}):{' '}
+                      {cr.reviewNote}
+                    </p>
+                  )
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* IMMUTABLE APPROVAL HISTORY */}
+      {subTab === 'history' && (
+        <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
+          <div className="px-4 py-3 border-b border-[#E5E5E2] flex items-center justify-between">
+            <h3 className="text-xs font-bold text-[#242424] uppercase tracking-wide">
+              Append-Only Student Approval History
+            </h3>
+            <span className="text-[11px] text-[#5C5C58]">Immutable audit ledger</span>
+          </div>
+          <table className="w-full text-xs text-left min-w-[740px]">
+            <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
+              <tr>
+                <th className="py-2 px-3">Timestamp</th>
+                <th className="py-2 px-3">Student</th>
+                <th className="py-2 px-3">Action</th>
+                <th className="py-2 px-3">Transition</th>
+                <th className="py-2 px-3">Officer</th>
+                <th className="py-2 px-3">Reason / Note</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E5E2]">
+              {(payload?.approvalHistory ?? []).map((h) => (
+                <tr key={h.id}>
+                  <td className="py-2 px-3 font-mono text-[11px] text-[#5C5C58]">
+                    {fmtDate(h.createdAt)}
+                  </td>
+                  <td className="py-2 px-3">
+                    <span className="font-medium text-[#242424]">{h.studentName}</span>{' '}
+                    <span className="font-mono text-[11px] text-[#5C5C58]">({h.studentMatric})</span>
+                  </td>
+                  <td className="py-2 px-3 font-semibold uppercase text-[11px]">
+                    {h.action.replace(/_/g, ' ')}
+                  </td>
+                  <td className="py-2 px-3 font-mono text-[11px] text-[#5C5C58]">
+                    {h.previousStatus} → {h.newStatus}
+                  </td>
+                  <td className="py-2 px-3 text-[11px]">
+                    {h.officerName} <span className="text-[#5C5C58]">({h.officerRole})</span>
+                  </td>
+                  <td className="py-2 px-3 text-[#5C5C58]">{h.reason || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* SIDE-BY-SIDE COMPARISON & DECISION MODAL */}
+      {selectedRow && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E5E5E2] rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E5E5E2] pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-[#242424]">{selectedRow.fullName}</h3>
+                <p className="text-xs font-mono text-[#5C5C58]">
+                  {selectedRow.matricNumber} • {selectedRow.departmentCode} •{' '}
+                  {selectedRow.academicLevel} Level
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => {
-                  setActionTarget(null);
-                  setActionReason('');
-                }}
-                className="text-[#5C5C58] hover:text-[#242424] cursor-pointer"
+                onClick={() => setSelectedRow(null)}
+                className="p-1 text-[#5C5C58] hover:text-[#242424] cursor-pointer"
+                aria-label="Close modal"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-[#5C5C58]">
-              Student: <strong className="text-[#242424]">{actionTarget.fullName}</strong> (
-              <span className="font-mono">{actionTarget.matricNumber}</span>)
-              {actionTarget.publicCredentialId ? ` · Ref: ${actionTarget.publicCredentialId}` : ''}
-            </p>
-            <div>
-              <label className="block text-xs font-medium text-[#242424] mb-1">
-                Documented Audit Reason (required, min 8 characters)
-              </label>
-              <textarea
-                required
-                minLength={8}
-                rows={3}
-                value={actionReason}
-                onChange={(e) => setActionReason(e.target.value)}
-                placeholder="State the verified operational or security justification…"
-                className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
-              />
+
+            {/* Side-by-side comparison */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div className="p-4 border border-[#E5E5E2] rounded-md bg-[#F7F7F5] space-y-1.5">
+                <p className="font-bold text-[#242424] flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#25A937]" />
+                  Official HOD Register (Authoritative)
+                </p>
+                <p>Name: <strong>{selectedRow.fullName}</strong></p>
+                <p>Dept: <strong>{selectedRow.departmentCode} — {selectedRow.departmentName}</strong></p>
+                <p>Level: <strong>{selectedRow.academicLevel} Level</strong></p>
+                <p>Session: <strong>{selectedRow.academicSession}</strong></p>
+                <p>Standing: <strong className="uppercase">{selectedRow.studentStatus}</strong></p>
+                <p className="font-mono text-[11px]">Email: {selectedRow.officialEmailMasked || '—'}</p>
+                <p className="font-mono text-[11px]">Phone: {selectedRow.officialPhoneMasked || '—'}</p>
+              </div>
+
+              <div className="p-4 border border-[#E5E5E2] rounded-md bg-white space-y-1.5">
+                <p className="font-bold text-[#242424]">Submitted Student Account</p>
+                {selectedRow.accountId ? (
+                  <>
+                    <p>
+                      Status:{' '}
+                      <span
+                        className={`px-1.5 py-0.5 text-[11px] font-medium border rounded ${
+                          STATUS_STYLE[selectedRow.accountStatus]
+                        }`}
+                      >
+                        {STUDENT_ACCOUNT_STATUS_LABELS[selectedRow.accountStatus]}
+                      </span>
+                    </p>
+                    <p>Match: <strong>{selectedRow.matchLabel}</strong></p>
+                    <p className="font-mono text-[11px]">
+                      Email: {selectedRow.registeredEmailMasked}{' '}
+                      {selectedRow.emailVerified ? '(Verified)' : '(Unverified)'}
+                    </p>
+                    <p className="font-mono text-[11px]">
+                      Phone: {selectedRow.registeredPhoneMasked || '—'}{' '}
+                      {selectedRow.phoneVerified ? '(Verified)' : ''}
+                    </p>
+                    {selectedRow.submittedSnapshot?.fullName && (
+                      <p>Self-reported Name: {selectedRow.submittedSnapshot.fullName}</p>
+                    )}
+                    {selectedRow.submittedSnapshot?.academicLevel && (
+                      <p>Self-reported Level: {selectedRow.submittedSnapshot.academicLevel}L</p>
+                    )}
+                    <p className="text-[11px] text-[#5C5C58]">
+                      Registered: {fmtDate(selectedRow.registeredAt)}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[#5C5C58]">
+                    This student has not registered an account yet.
+                  </p>
+                )}
+              </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setActionTarget(null);
-                  setActionReason('');
-                }}
-                className="px-3.5 py-2 text-xs border border-[#E5E5E2] rounded-md cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submittingAction || actionReason.trim().length < 8}
-                className="px-4 py-2 text-xs font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-50 rounded-md cursor-pointer"
-              >
-                {submittingAction ? 'Saving…' : 'Confirm & Record Audit Log'}
-              </button>
-            </div>
-          </form>
+
+            {selectedRow.discrepancies.length > 0 && (
+              <div className="p-3.5 bg-[#FFFBEB] border border-[#D97706]/40 rounded-md space-y-1.5 text-xs">
+                <p className="font-bold text-[#92400E] flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Flagged Register Discrepancies
+                </p>
+                {selectedRow.discrepancies.map((disc, i) => (
+                  <p key={`${disc.field}-${i}`} className="text-[#92400E]">
+                    • <strong className="uppercase">{disc.field.replace(/_/g, ' ')}</strong>:{' '}
+                    submitted <code className="font-mono">{disc.submittedValue}</code> vs official{' '}
+                    <code className="font-mono">{disc.officialValue}</code> — {disc.note}
+                  </p>
+                ))}
+              </div>
+            )}
+
+            {selectedRow.latestDecisionReason && (
+              <p className="text-xs text-[#5C5C58]">
+                Latest decision note: <strong className="text-[#242424]">{selectedRow.latestDecisionReason}</strong>
+              </p>
+            )}
+
+            {/* Approval Actions */}
+            {selectedRow.accountId && (canReview || canApprove || canSuspend) && (
+              <div className="space-y-3 border-t border-[#E5E5E2] pt-4">
+                <label className="block text-xs font-semibold text-[#242424]">
+                  Committee Decision Reason / Audit Note
+                </label>
+                <textarea
+                  rows={2}
+                  value={decisionReason}
+                  onChange={(e) => setDecisionReason(e.target.value)}
+                  placeholder="Required for reject, request correction, suspend, restore, and revoke (min 6 chars)…"
+                  className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
+                />
+                <div className="flex flex-wrap gap-2">
+                  {canApprove && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void runDecision(selectedRow.studentId, 'approve')}
+                        className="px-3.5 py-2 text-xs font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded cursor-pointer"
+                      >
+                        Approve Account
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void runDecision(selectedRow.studentId, 'reject')}
+                        className="px-3.5 py-2 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded cursor-pointer"
+                      >
+                        Reject
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void runDecision(selectedRow.studentId, 'request_correction')}
+                        className="px-3.5 py-2 text-xs font-semibold text-[#92400E] border border-[#D97706] rounded cursor-pointer"
+                      >
+                        Request Correction
+                      </button>
+                    </>
+                  )}
+                  {canReview && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void runDecision(selectedRow.studentId, 'recommend_approve')}
+                        className="px-3 py-2 text-xs font-medium border border-[#E5E5E2] rounded hover:border-[#242424] cursor-pointer"
+                      >
+                        Recommend Approve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void runDecision(selectedRow.studentId, 'recommend_reject')}
+                        className="px-3 py-2 text-xs font-medium border border-[#E5E5E2] rounded hover:border-[#242424] cursor-pointer"
+                      >
+                        Recommend Reject
+                      </button>
+                    </>
+                  )}
+                  {canSuspend && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void runDecision(selectedRow.studentId, 'suspend')}
+                        className="px-3 py-2 text-xs font-semibold text-[#242424] bg-[#FEF3C7] border border-[#D97706]/50 rounded cursor-pointer"
+                      >
+                        Suspend
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void runDecision(selectedRow.studentId, 'restore')}
+                        className="px-3 py-2 text-xs font-semibold text-[#1E822C] border border-[#25A937] rounded cursor-pointer"
+                      >
+                        Restore
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void runDecision(selectedRow.studentId, 'revoke')}
+                        className="px-3 py-2 text-xs font-semibold text-white bg-[#7F1D1D] rounded cursor-pointer"
+                      >
+                        Revoke
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Separate Election Eligibility Override */}
+            {canApprove && (
+              <div className="space-y-2 border-t border-[#E5E5E2] pt-4 text-xs">
+                <p className="font-semibold text-[#242424]">
+                  Separate Election Eligibility Status ({selectedRow.eligibilityStatus.replace(/_/g, ' ')})
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={eligChoice}
+                    onChange={(e) => setEligChoice(e.target.value as ElectionEligibilityStatus)}
+                    className="px-2.5 py-2 border border-[#E5E5E2] rounded-md bg-white"
+                  >
+                    <option value="eligible">Eligible</option>
+                    <option value="ineligible">Ineligible</option>
+                    <option value="pending_review">Pending Review</option>
+                    <option value="excluded">Excluded</option>
+                  </select>
+                  <input
+                    value={eligReason}
+                    onChange={(e) => setEligReason(e.target.value)}
+                    placeholder="Reason for eligibility update…"
+                    className="flex-1 min-w-[180px] px-3 py-2 border border-[#E5E5E2] rounded-md"
+                  />
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => void runEligibilityUpdate(selectedRow.studentId)}
+                    className="px-3 py-2 font-semibold text-white bg-[#242424] rounded-md cursor-pointer"
+                  >
+                    Save Eligibility
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

@@ -1,4 +1,4 @@
-import { Lock, ShieldCheck, UserCheck, UserPlus } from 'lucide-react';
+import { CheckCircle2, KeyRound, Lock, Mail, Search, ShieldCheck, UserPlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NuesaLogo } from '../components/Brand.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
@@ -10,21 +10,52 @@ interface LoginProps {
   onNavigate: (next: AppRoute) => void;
 }
 
+interface RegisterLookupResult {
+  found: boolean;
+  alreadyRegistered: boolean;
+  official: {
+    fullName: string;
+    matricNumber: string;
+    departmentId: string;
+    departmentCode: string;
+    departmentName: string;
+    academicLevel: number;
+    academicSession: string;
+    studentStatus: string;
+  } | null;
+}
+
 export function StudentOrCandidateLoginPage({
   mode,
   onSuccess,
   onNavigate,
 }: LoginProps & { mode: 'student' | 'candidate' }) {
-  const [authTab, setAuthTab] = useState<'login' | 'signup'>('login');
-  const [fullName, setFullName] = useState('');
-  const [matricNumber, setMatricNumber] = useState('');
+  const [authTab, setAuthTab] = useState<'login' | 'signup' | 'recovery'>('login');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
+
+  // Shared / Login state
   const [email, setEmail] = useState('');
-  const [departmentId, setDepartmentId] = useState('dept_cpe');
-  const [academicLevel, setAcademicLevel] = useState('300');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [otpChannel, setOtpChannel] = useState<'email' | 'sms'>('email');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpRequested, setOtpRequested] = useState(false);
+  const [devPreviewOtp, setDevPreviewOtp] = useState<string | null>(null);
+
+  // Registration state
+  const [matricNumber, setMatricNumber] = useState('');
   const [phone, setPhone] = useState('');
+  const [lookupResult, setLookupResult] = useState<RegisterLookupResult | null>(null);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [showCompareFields, setShowCompareFields] = useState(false);
+  const [selfFullName, setSelfFullName] = useState('');
+  const [selfDepartmentId, setSelfDepartmentId] = useState('');
+  const [selfAcademicLevel, setSelfAcademicLevel] = useState('');
   const [departments, setDepartments] = useState<Department[]>([]);
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const isStudent = mode === 'student';
 
@@ -33,55 +64,195 @@ export function StudentOrCandidateLoginPage({
       .then((res) => {
         if (res.departments?.length) {
           setDepartments(res.departments);
-          setDepartmentId((prev) =>
-            res.departments.some((d) => d.id === prev) ? prev : res.departments[0].id
-          );
         }
       })
-      .catch(() => {
-        // Department dropdown will fall back to default engineering codes if offline
-      });
+      .catch(() => undefined);
   }, []);
+
+  const resetMessages = () => {
+    setError(null);
+    setNotice(null);
+    setDevPreviewOtp(null);
+  };
+
+  const handleLookupRegister = async () => {
+    const cleaned = matricNumber.trim();
+    if (cleaned.length < 4) {
+      setError('Enter your matriculation number first (e.g. ENG/2023/CVE/009).');
+      return;
+    }
+    resetMessages();
+    setLookupLoading(true);
+    try {
+      const res = await apiFetch<RegisterLookupResult>(
+        `/api/auth/register/lookup?matricNumber=${encodeURIComponent(cleaned)}`
+      );
+      setLookupResult(res);
+      if (!res.found) {
+        setError(
+          'Matriculation number not found in the official Engineering Faculty student register. Contact your HOD or the Electoral Committee.'
+        );
+      } else if (res.alreadyRegistered) {
+        setNotice('An account already exists for this matriculation number. Switch to Sign In or Account Recovery.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to check official register.');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const handleRequestOtp = async (purpose: 'login' | 'password_recovery') => {
+    if (!email.trim()) {
+      setError('Enter your registered email address first.');
+      return;
+    }
+    resetMessages();
+    setLoading(true);
+    try {
+      const res = await apiFetch<{
+        sent: boolean;
+        message: string;
+        devPreviewOtp?: string;
+      }>('/api/auth/student/otp/request', {
+        method: 'POST',
+        body: { email: email.trim(), channel: otpChannel, purpose },
+      });
+      setOtpRequested(true);
+      setNotice(res.message);
+      if (res.devPreviewOtp) {
+        setDevPreviewOtp(res.devPreviewOtp);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send verification code.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      if (authTab === 'signup') {
-        const endpoint = isStudent ? '/api/auth/student/signup' : '/api/auth/candidate/signup';
+    resetMessages();
+
+    if (authTab === 'signup') {
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+      setLoading(true);
+      try {
+        const endpoint = isStudent ? '/api/auth/student/register' : '/api/auth/candidate/register';
         const res = await apiFetch<{ token: string; user: AuthSessionUser }>(endpoint, {
           method: 'POST',
           body: {
-            fullName,
-            matricNumber,
-            email,
-            departmentId,
-            academicLevel: Number(academicLevel),
+            matricNumber: matricNumber.trim(),
+            email: email.trim(),
+            password,
             phone: phone.trim() || undefined,
+            fullName: showCompareFields && selfFullName.trim() ? selfFullName.trim() : undefined,
+            departmentId:
+              showCompareFields && selfDepartmentId ? selfDepartmentId : undefined,
+            academicLevel:
+              showCompareFields && selfAcademicLevel ? Number(selfAcademicLevel) : undefined,
           },
         });
+        setSessionToken(res.token);
+        onSuccess(res.user);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to register student account.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (authTab === 'recovery') {
+      if (password.length < 8) {
+        setError('New password must be at least 8 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('New passwords do not match.');
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await apiFetch<{ verified: boolean; message: string }>(
+          '/api/auth/student/otp/verify',
+          {
+            method: 'POST',
+            body: {
+              email: email.trim(),
+              purpose: 'password_recovery',
+              otpCode: otpCode.trim(),
+              newPassword: password,
+              kind: mode,
+            },
+          }
+        );
+        setAuthTab('login');
+        setLoginMethod('password');
+        setOtpCode('');
+        setOtpRequested(false);
+        setPassword('');
+        setConfirmPassword('');
+        setNotice(res.message || 'Password updated. Sign in with your new password.');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to reset password.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // Login tab
+    setLoading(true);
+    try {
+      if (loginMethod === 'otp') {
+        const res = await apiFetch<{ token?: string; user?: AuthSessionUser; message: string }>(
+          '/api/auth/student/otp/verify',
+          {
+            method: 'POST',
+            body: {
+              email: email.trim(),
+              purpose: 'login',
+              otpCode: otpCode.trim(),
+              kind: mode,
+            },
+          }
+        );
+        if (!res.token || !res.user) {
+          throw new Error(res.message || 'Verification failed.');
+        }
         setSessionToken(res.token);
         onSuccess(res.user);
       } else {
         const endpoint = isStudent ? '/api/auth/student/login' : '/api/auth/candidate/login';
         const res = await apiFetch<{ token: string; user: AuthSessionUser }>(endpoint, {
           method: 'POST',
-          body: { matricNumber, email },
+          body: {
+            email: email.trim(),
+            password,
+            otpCode: otpCode.trim() || undefined,
+          },
         });
         setSessionToken(res.token);
         onSuccess(res.user);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : authTab === 'signup' ? 'Unable to sign up.' : 'Unable to sign in.');
+      setError(err instanceof Error ? err.message : 'Invalid email address or password.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="max-w-md mx-auto px-4 py-16">
-      <div className="border border-[#E5E5E2] rounded-lg bg-white p-7 sm:p-8 space-y-6">
+    <div className="max-w-md mx-auto px-4 py-12 sm:py-16">
+      <div className="border border-[#E5E5E2] rounded-lg bg-white p-6 sm:p-8 space-y-5">
         <div className="space-y-2 text-center">
           <div className="flex justify-center">
             <NuesaLogo size={48} />
@@ -89,18 +260,22 @@ export function StudentOrCandidateLoginPage({
           <h1 className="text-2xl font-bold text-[#242424]">
             {authTab === 'signup'
               ? isStudent
-                ? 'Student / Voter Sign Up'
-                : 'Candidate Portal Sign Up'
-              : isStudent
-                ? 'Student / Voter Login'
-                : 'Candidate Portal Login'}
+                ? 'Student Account Registration'
+                : 'Candidate Account Registration'
+              : authTab === 'recovery'
+                ? 'Account Recovery'
+                : isStudent
+                  ? 'Student / Voter Sign In'
+                  : 'Candidate Portal Sign In'}
           </h1>
           <p className="text-xs text-[#5C5C58] leading-relaxed">
             {authTab === 'signup'
-              ? 'Create your account using any valid email address (Gmail, Yahoo, Outlook, or school email) and your matriculation details.'
-              : isStudent
-                ? 'Sign in with your matriculation number and email address to complete accreditation or enter the ballot booth.'
-                : 'Candidate registration is independent of voter accreditation. Sign in with your student details to submit or track a nomination.'}
+              ? 'Register with your official matriculation number, any valid email address, and a secure password. Accounts require Election Committee approval before voting.'
+              : authTab === 'recovery'
+                ? 'Request a 6-digit one-time verification code to reset your account password securely.'
+                : isStudent
+                  ? 'Sign in with your registered email address and password (or OTP). Matriculation-number-only login is disabled.'
+                  : 'Candidate nomination is separate from voter approval. Sign in with your registered student account.'}
           </p>
         </div>
 
@@ -109,7 +284,7 @@ export function StudentOrCandidateLoginPage({
             type="button"
             onClick={() => {
               setAuthTab('login');
-              setError(null);
+              resetMessages();
             }}
             className={`py-2 text-xs font-semibold rounded transition-colors cursor-pointer ${
               authTab === 'login'
@@ -123,7 +298,7 @@ export function StudentOrCandidateLoginPage({
             type="button"
             onClick={() => {
               setAuthTab('signup');
-              setError(null);
+              resetMessages();
             }}
             className={`py-2 text-xs font-semibold rounded transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 ${
               authTab === 'signup'
@@ -132,7 +307,7 @@ export function StudentOrCandidateLoginPage({
             }`}
           >
             <UserPlus className="w-3.5 h-3.5" />
-            Sign Up
+            Register
           </button>
         </div>
 
@@ -141,36 +316,65 @@ export function StudentOrCandidateLoginPage({
             {error}
           </div>
         )}
+        {notice && (
+          <div className="p-3 text-xs text-[#1E822C] bg-[#F0FDF4] border border-[#25A937]/40 rounded-md space-y-1">
+            <p>{notice}</p>
+            {devPreviewOtp && (
+              <p className="font-mono text-[11px] text-[#242424] pt-1">
+                Sandbox OTP (dev only): <strong>{devPreviewOtp}</strong>
+              </p>
+            )}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {authTab === 'signup' && (
-            <div>
-              <label className="block text-xs font-medium text-[#242424] mb-1.5">
-                Full Name
-              </label>
-              <input
-                required
-                minLength={3}
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="e.g. Amina Yusuf"
-                className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
-              />
-            </div>
-          )}
+            <>
+              <div>
+                <label className="block text-xs font-medium text-[#242424] mb-1.5">
+                  Official Matriculation Number
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    required
+                    value={matricNumber}
+                    onChange={(e) => {
+                      setMatricNumber(e.target.value);
+                      setLookupResult(null);
+                    }}
+                    placeholder="e.g. ENG/2023/CVE/009"
+                    className="flex-1 px-3 py-2.5 text-sm font-mono uppercase border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleLookupRegister}
+                    disabled={lookupLoading}
+                    className="px-3 py-2 text-xs font-semibold border border-[#E5E5E2] bg-[#F7F7F5] hover:bg-[#EFEFED] text-[#242424] rounded-md inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    {lookupLoading ? 'Checking…' : 'Check'}
+                  </button>
+                </div>
+              </div>
 
-          <div>
-            <label className="block text-xs font-medium text-[#242424] mb-1.5">
-              Matriculation Number
-            </label>
-            <input
-              required
-              value={matricNumber}
-              onChange={(e) => setMatricNumber(e.target.value)}
-              placeholder={authTab === 'signup' ? 'e.g. ENG/2025/CPE/105' : 'ENG/2023/CVE/009'}
-              className="w-full px-3 py-2.5 text-sm font-mono uppercase border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
-            />
-          </div>
+              {lookupResult?.found && lookupResult.official && (
+                <div className="p-3 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-xs space-y-1">
+                  <p className="font-semibold text-[#242424] flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#25A937]" />
+                    Official Register Record (Read-Only)
+                  </p>
+                  <p className="text-[#242424] font-medium">{lookupResult.official.fullName}</p>
+                  <p className="text-[#5C5C58]">
+                    {lookupResult.official.departmentCode} — {lookupResult.official.departmentName} •{' '}
+                    {lookupResult.official.academicLevel} Level • {lookupResult.official.academicSession}
+                  </p>
+                  <p className="text-[11px] text-[#5C5C58]">
+                    Standing: <span className="uppercase font-semibold">{lookupResult.official.studentStatus}</span>. Students cannot edit official register fields directly.
+                  </p>
+                </div>
+              )}
+            </>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-[#242424] mb-1.5">
@@ -181,68 +385,94 @@ export function StudentOrCandidateLoginPage({
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
+              placeholder="you@gmail.com or you@nuesa.edu.ng"
               className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
             />
             {authTab === 'signup' && (
               <p className="text-[11px] text-[#5C5C58] mt-1">
-                Any valid email provider is accepted.
+                Any valid email address is accepted (Gmail, Yahoo, Outlook, or university email).
               </p>
             )}
           </div>
 
+          {authTab === 'login' && (
+            <div className="flex items-center justify-between text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginMethod(loginMethod === 'password' ? 'otp' : 'password');
+                  setOtpRequested(false);
+                  setOtpCode('');
+                  resetMessages();
+                }}
+                className="text-[#E7742B] font-medium hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                {loginMethod === 'password' ? (
+                  <>
+                    <Mail className="w-3.5 h-3.5" />
+                    Sign in with 6-digit OTP instead
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="w-3.5 h-3.5" />
+                    Sign in with password instead
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab('recovery');
+                  setOtpRequested(false);
+                  setOtpCode('');
+                  setPassword('');
+                  setConfirmPassword('');
+                  resetMessages();
+                }}
+                className="text-[#5C5C58] hover:text-[#242424] hover:underline cursor-pointer"
+              >
+                Forgot password?
+              </button>
+            </div>
+          )}
+
+          {(authTab === 'signup' || (authTab === 'login' && loginMethod === 'password')) && (
+            <div>
+              <label className="block text-xs font-medium text-[#242424] mb-1.5">
+                Password
+              </label>
+              <input
+                required
+                minLength={authTab === 'signup' ? 8 : 1}
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={authTab === 'signup' ? 'Minimum 8 characters' : 'Enter your password'}
+                className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
+              />
+            </div>
+          )}
+
           {authTab === 'signup' && (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#242424] mb-1.5">
-                    Department
-                  </label>
-                  <select
-                    required
-                    value={departmentId}
-                    onChange={(e) => setDepartmentId(e.target.value)}
-                    className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md bg-white focus:border-[#E7742B]"
-                  >
-                    {departments.length > 0 ? (
-                      departments.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.code} — {d.name}
-                        </option>
-                      ))
-                    ) : (
-                      <>
-                        <option value="dept_cpe">CPE — Computer Engineering</option>
-                        <option value="dept_eee">EEE — Electrical & Electronics</option>
-                        <option value="dept_cve">CVE — Civil Engineering</option>
-                        <option value="dept_mee">MEE — Mechanical Engineering</option>
-                        <option value="dept_che">CHE — Chemical Engineering</option>
-                      </>
-                    )}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#242424] mb-1.5">
-                    Academic Level
-                  </label>
-                  <select
-                    required
-                    value={academicLevel}
-                    onChange={(e) => setAcademicLevel(e.target.value)}
-                    className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md bg-white focus:border-[#E7742B]"
-                  >
-                    {[100, 200, 300, 400, 500].map((lvl) => (
-                      <option key={lvl} value={lvl}>
-                        {lvl} Level
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-[#242424] mb-1.5">
+                  Confirm Password
+                </label>
+                <input
+                  required
+                  minLength={8}
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
+                />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-[#242424] mb-1.5">
-                  Phone Number <span className="text-[#5C5C58] font-normal">(optional)</span>
+                  Phone Number <span className="text-[#5C5C58] font-normal">(optional, for SMS OTP)</span>
                 </label>
                 <input
                   type="tel"
@@ -252,7 +482,131 @@ export function StudentOrCandidateLoginPage({
                   className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
                 />
               </div>
+
+              <div className="border-t border-[#E5E5E2] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowCompareFields((v) => !v)}
+                  className="text-xs font-medium text-[#5C5C58] hover:text-[#242424] underline cursor-pointer"
+                >
+                  {showCompareFields
+                    ? 'Hide optional discrepancy check fields'
+                    : 'Notice a mismatch with your official details? Add for committee review'}
+                </button>
+                {showCompareFields && (
+                  <div className="mt-3 space-y-3 p-3 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md">
+                    <p className="text-[11px] text-[#5C5C58]">
+                      Optional self-reported fields are compared against the official register and never overwrite it directly.
+                    </p>
+                    <input
+                      value={selfFullName}
+                      onChange={(e) => setSelfFullName(e.target.value)}
+                      placeholder="Self-reported full name (optional)"
+                      className="w-full px-3 py-2 text-xs bg-white border border-[#E5E5E2] rounded-md"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={selfDepartmentId}
+                        onChange={(e) => setSelfDepartmentId(e.target.value)}
+                        className="px-2.5 py-2 text-xs bg-white border border-[#E5E5E2] rounded-md"
+                      >
+                        <option value="">Dept (match official)</option>
+                        {departments.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.code} — {d.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={selfAcademicLevel}
+                        onChange={(e) => setSelfAcademicLevel(e.target.value)}
+                        className="px-2.5 py-2 text-xs bg-white border border-[#E5E5E2] rounded-md"
+                      >
+                        <option value="">Level (match official)</option>
+                        {[100, 200, 300, 400, 500].map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl} Level
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[11px] text-[#5C5C58]">
+                Registration does not automatically grant voting access. An authorized Election Committee officer must review and approve your account before ballot access is enabled.
+              </div>
             </>
+          )}
+
+          {(authTab === 'recovery' || (authTab === 'login' && loginMethod === 'otp')) && (
+            <div className="space-y-3 p-3.5 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md">
+              <div className="flex items-center justify-between gap-2">
+                <select
+                  value={otpChannel}
+                  onChange={(e) => setOtpChannel(e.target.value as 'email' | 'sms')}
+                  className="px-2.5 py-2 text-xs bg-white border border-[#E5E5E2] rounded-md"
+                >
+                  <option value="email">Send OTP via Email</option>
+                  <option value="sms">Send OTP via SMS</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() =>
+                    handleRequestOtp(authTab === 'recovery' ? 'password_recovery' : 'login')
+                  }
+                  className="px-3 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer"
+                >
+                  {otpRequested ? 'Resend Code' : 'Send 6-Digit OTP'}
+                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#242424] mb-1">
+                  6-Digit Verification Code
+                </label>
+                <input
+                  required
+                  maxLength={6}
+                  pattern="\d{6}"
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full px-3 py-2.5 text-sm font-mono tracking-widest bg-white border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
+                />
+              </div>
+              {authTab === 'recovery' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-[#242424] mb-1">
+                      New Password (min 8 chars)
+                    </label>
+                    <input
+                      required
+                      minLength={8}
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#E5E5E2] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#242424] mb-1">
+                      Confirm New Password
+                    </label>
+                    <input
+                      required
+                      minLength={8}
+                      type="password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#E5E5E2] rounded-md"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
           )}
 
           <button
@@ -261,49 +615,33 @@ export function StudentOrCandidateLoginPage({
             className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
           >
             {loading
-              ? authTab === 'signup'
-                ? 'Creating Account…'
-                : 'Verifying Register…'
+              ? 'Please wait…'
               : authTab === 'signup'
-                ? isStudent
-                  ? 'Create Account & Enter Voter Portal'
-                  : 'Create Account & Enter Candidate Portal'
-                : isStudent
-                  ? 'Continue to Voter Portal'
-                  : 'Continue to Candidate Portal'}
+                ? 'Submit Account for Approval'
+                : authTab === 'recovery'
+                  ? 'Verify OTP & Reset Password'
+                  : loginMethod === 'otp'
+                    ? 'Verify OTP & Sign In'
+                    : isStudent
+                      ? 'Sign In to Student Portal'
+                      : 'Sign In to Candidate Portal'}
           </button>
         </form>
 
-        {authTab === 'login' && (
-          <div className="pt-4 border-t border-[#E5E5E2] space-y-2 text-xs text-[#5C5C58]">
-            <p className="font-semibold text-[#242424] flex items-center gap-1.5">
-              <UserCheck className="w-3.5 h-3.5 text-[#25A937]" />
-              Sample seeded register records (for testing):
-            </p>
-            <div className="grid grid-cols-1 gap-1.5">
-              {[
-                ['ENG/2023/CVE/009', 'zainab.lawal@nuesa.edu.ng', 'Unaccredited 300L (CVE)'],
-                ['ENG/2023/CPE/011', 'grace.oladipo@nuesa.edu.ng', 'Pending Candidate 300L (CPE)'],
-                ['ENG/2021/CPE/001', 'amina.yusuf@nuesa.edu.ng', 'Approved Candidate 500L (CPE)'],
-              ].map(([mat, em, note]) => (
-                <button
-                  key={mat}
-                  type="button"
-                  onClick={() => {
-                    setMatricNumber(mat);
-                    setEmail(em);
-                  }}
-                  className="text-left px-2.5 py-1.5 rounded bg-[#F7F7F5] hover:bg-[#EFEFED] flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <span className="font-mono text-[11px] text-[#242424]">{mat}</span>
-                  <span className="text-[11px] text-[#5C5C58] truncate">{note}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+        {authTab === 'recovery' && (
+          <button
+            type="button"
+            onClick={() => {
+              setAuthTab('login');
+              resetMessages();
+            }}
+            className="w-full text-center text-xs text-[#5C5C58] hover:text-[#242424] hover:underline cursor-pointer"
+          >
+            ← Back to Sign In
+          </button>
         )}
 
-        <div className="flex items-center justify-between text-xs text-[#5C5C58] pt-2">
+        <div className="flex items-center justify-between text-xs text-[#5C5C58] pt-3 border-t border-[#E5E5E2]">
           <button
             type="button"
             onClick={() => onNavigate({ page: isStudent ? 'login-candidate' : 'login-student' })}

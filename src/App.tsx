@@ -18,8 +18,6 @@ import {
 } from './pages/PublicHomeAndInfo.tsx';
 import { PublicResultsPage } from './pages/PublicResultsPage.tsx';
 import { StudentPortal } from './pages/StudentPortal.tsx';
-import { StudentVerificationPage } from './pages/StudentVerificationPage.tsx';
-import { VoteAuthenticatePage } from './pages/VoteAuthenticatePage.tsx';
 import type { AuthSessionUser, PublicCandidateProfile } from './shared/types.ts';
 
 function parseAppRoute(): {
@@ -37,7 +35,7 @@ function parseAppRoute(): {
   if (raw === 'admin/candidates') {
     return { route: { page: 'portal-admin' }, adminInitialSection: 'candidates' };
   }
-  if (raw === 'admin/verification') {
+  if (raw === 'admin/student-verification' || raw === 'admin/verification') {
     return { route: { page: 'portal-admin' }, adminInitialSection: 'verification' };
   }
   if (raw.startsWith('candidates/')) {
@@ -129,6 +127,7 @@ export default function App() {
   }, [loadPublicData]);
 
   const handleLogout = () => {
+    void apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     setSessionToken(null);
     setSessionUser(null);
     navigate({ page: 'home' });
@@ -179,7 +178,7 @@ export default function App() {
     return <StudentPortal user={sessionUser} onLogout={handleLogout} onNavigate={navigate} />;
   }
 
-  if (route.page === 'student-verification') {
+  if (route.page === 'student-verification' || route.page === 'vote-authenticate') {
     if (!sessionUser || sessionUser.kind !== 'student') {
       return (
         <PublicLayout route={{ page: 'login-student' }} onNavigate={navigate} sessionUser={sessionUser}>
@@ -188,28 +187,13 @@ export default function App() {
             onNavigate={navigate}
             onSuccess={(u) => {
               setSessionUser(u);
-              navigate({ page: 'student-verification' });
+              navigate({ page: 'portal-student' });
             }}
           />
         </PublicLayout>
       );
     }
-    return (
-      <StudentVerificationPage
-        user={sessionUser}
-        onLogout={handleLogout}
-        onNavigate={navigate}
-      />
-    );
-  }
-
-  if (route.page === 'vote-authenticate') {
-    return (
-      <VoteAuthenticatePage
-        activeElection={overview.activeElection ?? overview.elections[0] ?? null}
-        onNavigate={navigate}
-      />
-    );
+    return <StudentPortal user={sessionUser} onLogout={handleLogout} onNavigate={navigate} />;
   }
 
   if (route.page === 'portal-candidate') {

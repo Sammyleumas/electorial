@@ -52,7 +52,6 @@ type AdminSection =
   | 'candidates'
   | 'positions'
   | 'schedule'
-  | 'recovery'
   | 'announcements'
   | 'departments'
   | 'results'
@@ -145,11 +144,6 @@ export function AdminPortal({
   const [newPosDesc, setNewPosDesc] = useState('');
   const [newPosLevel, setNewPosLevel] = useState(200);
 
-  // Recovery Desk
-  const [recoveryStudentId, setRecoveryStudentId] = useState('');
-  const [recoveryReason, setRecoveryReason] = useState('');
-  const [recoveredCode, setRecoveredCode] = useState<string | null>(null);
-
   // Announcements
   const [annTitle, setAnnTitle] = useState('');
   const [annCat, setAnnCat] = useState('Official Notice');
@@ -194,16 +188,13 @@ export function AdminPortal({
     try {
       const res = await apiFetch<{ students: StudentRecord[] }>(`/api/admin/students?${params}`);
       setStudents(res.students);
-      if (!recoveryStudentId && res.students.length > 0) {
-        setRecoveryStudentId(res.students[0].id);
-      }
     } catch {
       // handled per-role
     }
   }, [selectedElectionId, stuQuery, stuDept, stuLevel]);
 
   useEffect(() => {
-    if (section === 'students' || section === 'recovery') {
+    if (section === 'students') {
       loadStudents();
     }
     if (section === 'candidates' && can('review_candidates')) {
@@ -243,11 +234,12 @@ export function AdminPortal({
   const navItems: Array<{ id: AdminSection; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: 'Overview & Turnout', icon: LayoutDashboard },
     { id: 'students', label: 'Student Register', icon: Users },
-    { id: 'verification', label: 'Verification & Creds', icon: ShieldCheck },
+    ...(can('view_student_verification')
+      ? [{ id: 'verification' as const, label: 'Student Approval', icon: ShieldCheck }]
+      : []),
     { id: 'candidates', label: 'Candidates Review', icon: UserCheck },
     { id: 'positions', label: 'Electoral Positions', icon: ListChecks },
     { id: 'schedule', label: 'Election & Schedule', icon: CalendarClock },
-    { id: 'recovery', label: 'Recovery Desk', icon: KeyRound },
     { id: 'announcements', label: 'Announcements', icon: Megaphone },
     { id: 'departments', label: 'Faculty & Depts', icon: Building2 },
     { id: 'results', label: 'Results & Reports', icon: BarChart3 },
@@ -386,29 +378,6 @@ export function AdminPortal({
       await loadDashboard();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Cannot delete position.');
-    }
-  };
-
-  const handleRecovery = async (type: 'voting-code' | 'device' | 'biometric') => {
-    setError(null);
-    setRecoveredCode(null);
-    try {
-      const res = await apiFetch<{ newVotingAccessCode?: string }>(`/api/admin/recovery/${type}`, {
-        method: 'POST',
-        body: {
-          electionId: selectedElectionId,
-          studentId: recoveryStudentId,
-          reason: recoveryReason,
-        },
-      });
-      if (res.newVotingAccessCode) {
-        setRecoveredCode(res.newVotingAccessCode);
-      }
-      setRecoveryReason('');
-      flash(`Audited ${type.replace('-', ' ')} recovery recorded.`);
-      await loadDashboard();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Recovery action failed.');
     }
   };
 
@@ -899,12 +868,12 @@ export function AdminPortal({
                 </div>
               )}
 
-              {/* VERIFICATION & VOTING CREDENTIALS MONITORING (Phase 5 Module) */}
+              {/* STUDENT VERIFICATION & APPROVAL DASHBOARD */}
               {section === 'verification' && (
                 <AdminVerificationModule
                   electionId={selectedElectionId}
                   departments={dashboard.departments}
-                  permissions={perms}
+                  permissions={user.permissions ?? []}
                   onError={setError}
                   onNotice={setNotice}
                 />
@@ -1063,8 +1032,6 @@ export function AdminPortal({
                         [
                           ['allowAbstention', 'Enable Abstention Option on Ballot', 'Counts abstentions separately; never treated as YES or NO.'],
                           ['displayCandidateLevel', 'Display Academic Level Publicly', 'Shows candidate level (e.g. 400L) on public directory cards.'],
-                          ['requireBiometricVoting', 'Require Live Facial Verification on Voting Day', 'Compares live capture against enrolled reference token.'],
-                          ['requireDeviceBinding', 'Enforce Registered Device Security', 'Blocks unrecognized devices until Technical Officer recovery.'],
                         ] as const
                       ).map(([key, label, desc]) => (
                         <div key={key} className="py-3.5 flex items-center justify-between gap-4">
@@ -1081,101 +1048,6 @@ export function AdminPortal({
                           />
                         </div>
                       ))}
-                    </div>
-
-                    {can('manage_system') && (
-                      <div className="pt-4 border-t border-[#E5E5E2] flex flex-wrap items-center justify-between gap-3">
-                        <p className="text-xs text-[#5C5C58]">
-                          NDPA Biometric Retention Window: <strong className="font-mono">{dashboard.election.settings.biometricRetentionDays} days</strong>
-                        </p>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const res = await apiFetch<{ purgedCount: number }>('/api/admin/biometrics/purge-expired', { method: 'POST' });
-                            flash(`NDPA retention sweep complete: ${res.purgedCount} expired reference(s) purged.`);
-                          }}
-                          className="px-3.5 py-1.5 text-xs font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
-                        >
-                          Purge Expired Biometric Tokens
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* AUDITED RECOVERY DESK */}
-              {section === 'recovery' && (
-                <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-5 max-w-2xl">
-                  <div>
-                    <h2 className="text-lg font-bold text-[#242424]">Audited Identity, Code & Device Recovery</h2>
-                    <p className="text-xs text-[#5C5C58] mt-1">
-                      Every recovery action invalidates prior credentials where applicable and creates an immutable audit log entry.
-                    </p>
-                  </div>
-
-                  {recoveredCode && (
-                    <div className="p-4 bg-[#F0FDF4] border border-[#25A937] rounded-md space-y-1">
-                      <p className="text-xs font-semibold text-[#1E822C]">
-                        Replacement Voting Access Code (Displayed Once — Old Code Revoked):
-                      </p>
-                      <p className="font-mono text-lg font-bold text-[#242424]">{recoveredCode}</p>
-                    </div>
-                  )}
-
-                  <div className="space-y-4">
-                    <div>
-                      <label className="block text-xs font-medium mb-1">Select Student</label>
-                      <select
-                        value={recoveryStudentId}
-                        onChange={(e) => setRecoveryStudentId(e.target.value)}
-                        className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
-                      >
-                        {students.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.matricNumber} — {s.fullName} ({s.departmentCode}) [{s.accreditationStatus}]
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium mb-1">Mandatory Audit Reason (min 8 chars)</label>
-                      <textarea
-                        rows={3}
-                        value={recoveryReason}
-                        onChange={(e) => setRecoveryReason(e.target.value)}
-                        placeholder="e.g. Verified physical student ID in person; phone lost / front camera fault."
-                        className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
-                      />
-                    </div>
-                    <div className="flex flex-wrap gap-2.5">
-                      {can('recover_voting_code') && (
-                        <button
-                          type="button"
-                          onClick={() => handleRecovery('voting-code')}
-                          className="px-4 py-2 text-xs font-semibold text-white bg-[#E7742B] rounded-md cursor-pointer"
-                        >
-                          Re-Issue Voting Code
-                        </button>
-                      )}
-                      {can('recover_device') && (
-                        <button
-                          type="button"
-                          onClick={() => handleRecovery('device')}
-                          className="px-4 py-2 text-xs font-semibold text-white bg-[#242424] rounded-md cursor-pointer"
-                        >
-                          Reset Registered Device
-                        </button>
-                      )}
-                      {can('manual_biometric_recovery') && (
-                        <button
-                          type="button"
-                          onClick={() => handleRecovery('biometric')}
-                          className="px-4 py-2 text-xs font-semibold text-[#1E822C] border border-[#25A937] rounded-md cursor-pointer"
-                        >
-                          Authorize Manual Facial Override
-                        </button>
-                      )}
                     </div>
                   </div>
                 </div>
@@ -1439,9 +1311,15 @@ export function AdminPortal({
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                       {[
                         ['Supabase DB & Storage', dashboard.integrations.supabaseConfigured],
-                        ['Resend Email API', dashboard.integrations.resendConfigured],
-                        ['Termii SMS API', dashboard.integrations.termiiConfigured],
-                        [`Biometrics (${dashboard.integrations.biometricProvider})`, dashboard.integrations.biometricConfigured],
+                        ['Resend Email & OTP', dashboard.integrations.resendConfigured],
+                        ['Termii SMS & OTP', dashboard.integrations.termiiConfigured],
+                        [
+                          dashboard.integrations.otpRequired
+                            ? 'Login OTP (Enforced)'
+                            : 'Login OTP (Optional)',
+                          dashboard.integrations.otpEmailAvailable ||
+                            dashboard.integrations.otpSmsAvailable,
+                        ],
                       ].map(([label, ok]) => (
                         <div key={label as string} className="p-3 border border-[#E5E5E2] rounded bg-[#F7F7F5]">
                           <p className="font-medium text-[#242424]">{label as string}</p>

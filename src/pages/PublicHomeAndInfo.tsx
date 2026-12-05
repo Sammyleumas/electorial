@@ -68,7 +68,7 @@ export function HomePage({
               </h1>
 
               <p className="text-base sm:text-lg text-[#5C5C58] leading-relaxed max-w-xl">
-                DEPT-VOTE manages candidate screening, official register accreditation, facial identity verification, anonymous balloting, and audited result publication across all five participating departments.
+                DEPT-VOTE manages candidate screening, official register verification, administrator-controlled student approval, anonymous balloting, and audited result publication across all five participating departments.
               </p>
 
               <p className="text-sm text-[#242424] font-medium">
@@ -170,18 +170,18 @@ export function HomePage({
               },
               {
                 num: '02.',
-                title: 'Complete Accreditation',
-                body: 'Verify your matriculation number against the HOD-submitted register, accept NDPA privacy terms, and complete facial enrollment.',
+                title: 'Register Student Account',
+                body: 'Register with your official matriculation number, any valid email address, and a secure password for smart register matching.',
               },
               {
                 num: '03.',
-                title: 'Receive Voting Access Code',
-                body: 'Obtain a unique cryptographic access code stored only as a secure hash. Codes are issued strictly before the accreditation deadline.',
+                title: 'Committee Approval',
+                body: 'An authorized Electoral Committee officer reviews and approves your account against the official faculty register.',
               },
               {
                 num: '04.',
                 title: 'Cast Anonymous Ballot',
-                body: 'Authenticate on voting day, review all selections on one screen, submit once, and receive a non-revealing verification receipt.',
+                body: 'Sign in on voting day with your password or OTP, review all selections on one screen, submit once, and receive a non-revealing verification receipt.',
               },
             ].map((step) => (
               <div key={step.num} className="bg-white border border-[#E5E5E2] rounded-lg p-6">
@@ -241,7 +241,7 @@ export function HomePage({
                 >
                   <div>
                     <p className="text-sm font-semibold text-[#242424]">Student / Voter Portal</p>
-                    <p className="text-xs text-[#5C5C58] mt-0.5">Accreditation, voting access code & ballot booth</p>
+                    <p className="text-xs text-[#5C5C58] mt-0.5">Approval status, contact OTP & anonymous ballot booth</p>
                   </div>
                   <ArrowRight className="w-4 h-4 text-[#E7742B] shrink-0" />
                 </button>
@@ -383,7 +383,7 @@ export function AboutPage({ onNavigate }: { onNavigate: (next: AppRoute) => void
           },
           {
             title: 'Separated Ballot Storage',
-            body: 'Voter identities, accreditation records, and biometric references reside in a separate domain from anonymous ballot records. No matriculation number is stored with vote choices.',
+            body: 'Voter identities, student accounts, and committee approval records reside in a separate domain from anonymous ballot records. No matriculation number is stored with vote choices.',
           },
           {
             title: 'Automatic Constitutional Ballots',
@@ -404,7 +404,7 @@ export function AboutPage({ onNavigate }: { onNavigate: (next: AppRoute) => void
       <div className="p-6 bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg space-y-3">
         <h2 className="text-base font-semibold text-[#242424]">Data Protection (NDPA Compliance)</h2>
         <p className="text-sm text-[#5C5C58] leading-relaxed">
-          Biometric verification requires explicit student consent prior to enrollment, stores only opaque provider reference tokens (never alongside ballot selections), and enforces configurable post-election retention deletion controls.
+          DEPT-VOTE does not collect or store facial images or biometric templates. Contact details are masked in administrative review tables, passwords and OTPs are stored strictly as salted cryptographic hashes, and ballots are detached from voter identities.
         </p>
         <div className="pt-2">
           <button
@@ -721,7 +721,7 @@ export function ContactPage() {
         <div>
           <h1 className="text-3xl font-bold text-[#242424]">Contact & Help Desk</h1>
           <p className="mt-2 text-sm text-[#5C5C58] leading-relaxed">
-            Reach the Independent Electoral Committee for register discrepancies, lost voting access codes, device changes, or camera accessibility support.
+            Reach the Independent Electoral Committee for register discrepancies, student account approval inquiries, OTP delivery support, or candidate screening assistance.
           </p>
         </div>
 
@@ -757,7 +757,7 @@ export function ContactPage() {
             <div className="mt-6 p-5 bg-[#F7F7F5] border border-[#25A937] rounded-md space-y-2">
               <p className="text-sm font-semibold text-[#1E822C]">Inquiry Logged</p>
               <p className="text-sm text-[#5C5C58]">
-                Thank you, {name}. Bring your physical university ID card if your request involves voting code recovery, device reset, or manual facial verification.
+                Thank you, {name}. Bring your physical university ID card if your request involves an official student register correction or account restoration.
               </p>
               <button
                 type="button"
@@ -808,9 +808,9 @@ export function ContactPage() {
                   className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md bg-white focus:border-[#E7742B]"
                 >
                   <option>Register / Matriculation Missing</option>
-                  <option>Voting Access Code Recovery</option>
-                  <option>Lost / Replaced Device Recovery</option>
-                  <option>Camera / Facial Verification Accessibility</option>
+                  <option>Student Account Approval Status</option>
+                  <option>OTP / Password Recovery Assistance</option>
+                  <option>Official Record Correction Inquiry</option>
                   <option>Candidate Nomination Inquiry</option>
                 </select>
               </div>
@@ -821,7 +821,7 @@ export function ContactPage() {
                   rows={4}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
-                  placeholder="Describe your issue concisely (never share your voting access code)."
+                  placeholder="Describe your issue concisely (never share your password or OTP code)."
                   className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
                 />
               </div>
