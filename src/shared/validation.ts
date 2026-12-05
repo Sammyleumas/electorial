@@ -10,7 +10,35 @@ export const matricNumberSchema = z
 
 export const studentLoginSchema = z.object({
   matricNumber: matricNumberSchema,
-  email: z.string().trim().email('Enter your registered email address'),
+  email: z.string().trim().email('Enter a valid email address'),
+});
+
+export const studentSignupSchema = z.object({
+  fullName: z
+    .string()
+    .trim()
+    .min(3, 'Enter your full name (at least 3 characters)')
+    .max(120, 'Full name is too long'),
+  matricNumber: matricNumberSchema,
+  email: z
+    .string()
+    .trim()
+    .email('Enter a valid email address')
+    .max(160, 'Email address is too long')
+    .transform((val) => val.toLowerCase()),
+  departmentId: z.string().trim().min(1, 'Select your department'),
+  academicLevel: z.coerce
+    .number()
+    .int()
+    .refine((lvl) => [100, 200, 300, 400, 500, 600].includes(lvl), {
+      message: 'Select a valid academic level (100–600)',
+    }),
+  phone: z
+    .string()
+    .trim()
+    .max(32, 'Phone number is too long')
+    .optional()
+    .transform((val) => (val && val.length > 0 ? val : null)),
 });
 
 export const adminLoginSchema = z.object({

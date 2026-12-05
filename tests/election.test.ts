@@ -1149,6 +1149,61 @@ describe('VOTING_CODE_PEPPER Fail-Closed Security', () => {
     const scrubbed = scrubCredentialFromText(`Debug dump leaked ${runtimePepper} in text`);
     expect(scrubbed).not.toContain(runtimePepper);
   });
+
+  it('allows students and candidates to sign up with any valid email domain and blocks duplicates', () => {
+    delete process.env.VOTING_CODE_PEPPER;
+    const engine = new ElectionEngine();
+
+    const gmailUser = engine.registerStudentOrCandidate('student', {
+      fullName: 'Adaeze Okonkwo',
+      matricNumber: 'ENG/2025/CPE/501',
+      email: 'adaeze.okonkwo@gmail.com',
+      departmentId: 'dept_cpe',
+      academicLevel: 200,
+      phone: '+2348012345678',
+    });
+    expect(gmailUser.email).toBe('adaeze.okonkwo@gmail.com');
+    expect(gmailUser.matricNumber).toBe('ENG/2025/CPE/501');
+
+    // Subsequent sign-in with the same Gmail address succeeds
+    const signedIn = engine.authenticateStudentOrCandidate(
+      'student',
+      'ENG/2025/CPE/501',
+      'adaeze.okonkwo@gmail.com'
+    );
+    expect(signedIn.id).toBe(gmailUser.id);
+
+    // Custom / Yahoo / Outlook domains also work for candidate sign-up
+    const customUser = engine.registerStudentOrCandidate('candidate', {
+      fullName: 'Musa Ibrahim',
+      matricNumber: 'ENG/2024/EEE/502',
+      email: 'musa@custom-domain.org',
+      departmentId: 'EEE',
+      academicLevel: 400,
+    });
+    expect(customUser.email).toBe('musa@custom-domain.org');
+
+    // Duplicate email or matriculation number is rejected with 409
+    expect(() =>
+      engine.registerStudentOrCandidate('student', {
+        fullName: 'Duplicate Email',
+        matricNumber: 'ENG/2025/CPE/503',
+        email: 'ADAEZE.OKONKWO@GMAIL.COM',
+        departmentId: 'dept_cpe',
+        academicLevel: 200,
+      })
+    ).toThrow(/already exists/i);
+
+    expect(() =>
+      engine.registerStudentOrCandidate('student', {
+        fullName: 'Duplicate Matric',
+        matricNumber: 'ENG/2025/CPE/501',
+        email: 'another@yahoo.com',
+        departmentId: 'dept_cpe',
+        academicLevel: 200,
+      })
+    ).toThrow(/already exists/i);
+  });
 });
 
 

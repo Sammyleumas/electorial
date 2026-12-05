@@ -45,6 +45,7 @@ import {
   positionCreateSchema,
   recoveryActionSchema,
   studentLoginSchema,
+  studentSignupSchema,
   voteDayCompleteAuthSchema,
   voteDayCredentialCheckSchema,
   votingAuthSchema,
@@ -288,6 +289,36 @@ export function createApp() {
       );
       const token = signSessionToken(user);
       res.json({ token, user });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.post('/api/auth/student/signup', rateLimit(20, 10 * 60 * 1000), (req, res) => {
+    try {
+      const parsed = studentSignupSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid sign-up details.' });
+        return;
+      }
+      const user = electionEngine.registerStudentOrCandidate('student', parsed.data);
+      const token = signSessionToken(user);
+      res.status(201).json({ token, user });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.post('/api/auth/candidate/signup', rateLimit(20, 10 * 60 * 1000), (req, res) => {
+    try {
+      const parsed = studentSignupSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid sign-up details.' });
+        return;
+      }
+      const user = electionEngine.registerStudentOrCandidate('candidate', parsed.data);
+      const token = signSessionToken(user);
+      res.status(201).json({ token, user });
     } catch (err) {
       handleError(res, err);
     }

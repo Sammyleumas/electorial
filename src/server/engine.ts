@@ -1529,17 +1529,128 @@ export class ElectionEngine {
     if (student.verifiedEmail && student.verifiedEmail.toLowerCase() !== normEmail) {
       throw new DomainError('Email address does not match the official student register record.', 401);
     }
+    if (!student.verifiedEmail) {
+      student.verifiedEmail = normEmail;
+    }
 
     return {
       kind,
       id: student.id,
       fullName: student.fullName,
-      email: student.verifiedEmail ?? normEmail,
+      email: student.verifiedEmail,
       matricNumber: student.matricNumber,
       departmentId: student.departmentId,
       departmentCode: student.departmentCode,
       departmentName: student.departmentName,
       academicLevel: student.academicLevel,
+    };
+  }
+
+  registerStudentOrCandidate(
+    kind: 'student' | 'candidate',
+    input: {
+      fullName: string;
+      matricNumber: string;
+      email: string;
+      departmentId: string;
+      academicLevel: number;
+      phone?: string | null;
+    }
+  ): AuthSessionUser {
+    const normMatric = input.matricNumber.trim().toUpperCase();
+    const normEmail = input.email.trim().toLowerCase();
+    const cleanName = input.fullName.trim().replace(/\s+/g, ' ');
+
+    const dept = this.departments.find(
+      (d) => d.id === input.departmentId || d.code.toUpperCase() === input.departmentId.trim().toUpperCase()
+    );
+    if (!dept) {
+      throw new DomainError('Selected department was not found in the Faculty of Engineering.', 400);
+    }
+
+    const emailInUse = this.students.find(
+      (s) => s.verifiedEmail && s.verifiedEmail.toLowerCase() === normEmail
+    );
+    if (emailInUse) {
+      throw new DomainError(
+        'An account with this email address already exists. Please use Sign In instead.',
+        409
+      );
+    }
+
+    const existingMatric = this.students.find(
+      (s) => s.matricNumber.toUpperCase() === normMatric
+    );
+    if (existingMatric) {
+      if (existingMatric.verifiedEmail) {
+        throw new DomainError(
+          'A student account with this matriculation number already exists. Please use Sign In instead.',
+          409
+        );
+      }
+      if (!existingMatric.isEligible) {
+        throw new DomainError(
+          'Your student record is currently marked ineligible by the Election Committee.',
+          403
+        );
+      }
+      existingMatric.verifiedEmail = normEmail;
+      if (input.phone) existingMatric.verifiedPhone = input.phone;
+      this.recordAudit({
+        actorName: existingMatric.fullName,
+        actorRole: kind,
+        action: 'student.email_claimed',
+        targetType: 'student',
+        targetId: existingMatric.id,
+        details: `Claimed register record ${existingMatric.matricNumber} with email ${normEmail}.`,
+      });
+      return {
+        kind,
+        id: existingMatric.id,
+        fullName: existingMatric.fullName,
+        email: normEmail,
+        matricNumber: existingMatric.matricNumber,
+        departmentId: existingMatric.departmentId,
+        departmentCode: existingMatric.departmentCode,
+        departmentName: existingMatric.departmentName,
+        academicLevel: existingMatric.academicLevel,
+      };
+    }
+
+    const newStudent: StudentRecord = {
+      id: `stu_${crypto.randomBytes(6).toString('hex')}`,
+      facultyId: dept.facultyId,
+      departmentId: dept.id,
+      departmentCode: dept.code,
+      departmentName: dept.name,
+      matricNumber: normMatric,
+      fullName: cleanName,
+      academicLevel: input.academicLevel,
+      verifiedEmail: normEmail,
+      verifiedPhone: input.phone ?? null,
+      isEligible: true,
+    };
+    this.students.push(newStudent);
+
+    this.recordAudit({
+      actorName: newStudent.fullName,
+      actorRole: kind,
+      action: 'student.signup',
+      targetType: 'student',
+      targetId: newStudent.id,
+      details: `Registered ${newStudent.matricNumber} (${newStudent.departmentCode}, ${newStudent.academicLevel}L) via ${kind} sign-up.`,
+    });
+
+    return {
+      kind,
+      id: newStudent.id,
+      fullName: newStudent.fullName,
+      email: normEmail,
+      matricNumber: newStudent.matricNumber,
+      departmentId: newStudent.departmentId,
+      departmentCode: newStudent.departmentCode,
+      departmentName: newStudent.departmentName,
+      academicLevel: newStudent.academicLevel,
     };
   }
 
