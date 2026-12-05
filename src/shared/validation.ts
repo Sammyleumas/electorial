@@ -1,0 +1,317 @@
+import { z } from 'zod';
+
+export const matricNumberSchema = z
+  .string()
+  .trim()
+  .min(5, 'Enter a valid matriculation number')
+  .max(32, 'Matriculation number is too long')
+  .regex(/^[A-Za-z0-9/\-_]+$/, 'Matriculation number contains invalid characters')
+  .transform((val) => val.toUpperCase());
+
+export const studentLoginSchema = z.object({
+  matricNumber: matricNumberSchema,
+  email: z.string().trim().email('Enter your registered email address'),
+});
+
+export const adminLoginSchema = z.object({
+  email: z.string().trim().email('Enter a valid officer email'),
+  passcode: z.string().min(6, 'Passcode must be at least 6 characters'),
+});
+
+export const adminClaimSchema = z.object({
+  passcode: z.string().min(8, 'Choose a passcode of at least 8 characters').max(128),
+  confirmPasscode: z.string(),
+}).refine((d) => d.passcode === d.confirmPasscode, {
+  message: 'Passcodes do not match',
+  path: ['confirmPasscode'],
+});
+
+export const accreditationStartSchema = z.object({
+  electionId: z.string().min(1),
+  matricNumber: matricNumberSchema,
+});
+
+export const accreditationCompleteSchema = z.object({
+  electionId: z.string().min(1),
+  ndpaConsentAccepted: z.literal(true, {
+    error: 'Explicit biometric privacy consent is required under NDPA guidelines.',
+  }),
+  livenessCaptureToken: z.string().min(4, 'Complete the live facial capture check first.'),
+  deviceLabel: z.string().trim().min(2).max(120).default('Web Browser'),
+  deviceFingerprint: z.string().trim().min(8).max(256),
+});
+
+export const votingAuthSchema = z.object({
+  electionId: z.string().min(1),
+  votingCode: z.string().trim().min(6, 'Enter your unique voting access code').max(32),
+  livenessCaptureToken: z.string().min(4, 'Complete live facial verification to unlock ballot.'),
+  deviceFingerprint: z.string().trim().min(8).max(256),
+});
+
+export const ballotSubmitSchema = z.object({
+  electionId: z.string().min(1),
+  idempotencyKey: z.string().trim().min(8).max(128),
+  selections: z.array(
+    z.object({
+      positionId: z.string().min(1),
+      candidateId: z.string().nullable(),
+      choiceType: z.enum(['candidate', 'yes', 'no', 'abstain']),
+    })
+  ).min(1, 'At least one ballot selection is required.'),
+});
+
+export const manifestoSectionsSchema = z.object({
+  vision: z.string().trim().max(1200).optional().default(''),
+  mission: z.string().trim().max(1200).optional().default(''),
+  mainObjectives: z.string().trim().max(1600).optional().default(''),
+  proposedInitiatives: z.string().trim().max(1600).optional().default(''),
+  welfare: z.string().trim().max(1200).optional().default(''),
+  academics: z.string().trim().max(1200).optional().default(''),
+  departmentalDevelopment: z.string().trim().max(1200).optional().default(''),
+  accountability: z.string().trim().max(1200).optional().default(''),
+  implementationStrategy: z.string().trim().max(1600).optional().default(''),
+});
+
+export const photoPositionSchema = z.object({
+  x: z.number().min(0).max(100).default(50),
+  y: z.number().min(0).max(100).default(50),
+  zoom: z.number().min(1).max(2.5).default(1),
+});
+
+export const candidateEligibilitySchema = z.object({
+  electionId: z.string().min(1),
+  matricNumber: matricNumberSchema.optional(),
+  positionId: z.string().optional(),
+});
+
+export const candidatePhotoUploadSchema = z.object({
+  dataUri: z.string().min(32).max(3_200_000, 'Image payload exceeds 2 MB limit.'),
+  fileName: z.string().trim().max(140).optional().default('passport.jpg'),
+});
+
+export const candidateApplicationSchema = z
+  .object({
+    applicationId: z.string().optional(),
+    electionId: z.string().min(1),
+    positionId: z.string().min(1, 'Select an electoral position'),
+    matricNumber: matricNumberSchema,
+    phone: z.string().trim().max(24).default(''),
+    email: z.string().trim().max(160).default(''),
+    photoUrl: z.string().trim().max(3_200_000).nullable().optional(),
+    photoPosition: photoPositionSchema.optional(),
+    biography: z.string().trim().max(1500).default(''),
+    educationalBackground: z.string().trim().max(1000).optional().default(''),
+    previousResponsibilities: z.string().trim().max(1500).optional().default(''),
+    achievements: z.array(z.string().trim().max(260)).max(10).optional().default([]),
+    campaignStatement: z.string().trim().max(400).optional().default(''),
+    manifestoSummary: z.string().trim().max(450).default(''),
+    manifestoFull: z.string().trim().max(10000).default(''),
+    manifestoSections: manifestoSectionsSchema.optional().default({
+      vision: '',
+      mission: '',
+      mainObjectives: '',
+      proposedInitiatives: '',
+      welfare: '',
+      academics: '',
+      departmentalDevelopment: '',
+      accountability: '',
+      implementationStrategy: '',
+    }),
+    proposedPlans: z.array(z.string().trim().max(300)).max(12).default([]),
+    leadershipExperience: z.string().trim().max(2500).default(''),
+    declarationAccepted: z.boolean().optional().default(false),
+    revisionSummary: z.string().trim().max(300).optional().default(''),
+    submitNow: z.boolean().default(false),
+  })
+  .superRefine((data, ctx) => {
+    if (!data.submitNow) return; // Drafts can be partially complete and autosaved freely
+    if (data.phone.trim().length < 8) {
+      ctx.addIssue({ code: 'custom', path: ['phone'], message: 'Enter a valid phone number (min 8 digits).' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email.trim())) {
+      ctx.addIssue({ code: 'custom', path: ['email'], message: 'Enter a valid email address.' });
+    }
+    if (data.biography.trim().length < 30) {
+      ctx.addIssue({ code: 'custom', path: ['biography'], message: 'Biography must be at least 30 characters before submission.' });
+    }
+    if (data.manifestoSummary.trim().length < 20) {
+      ctx.addIssue({ code: 'custom', path: ['manifestoSummary'], message: 'Short manifesto intro must be at least 20 characters.' });
+    }
+    const sectionTextLen = Object.values(data.manifestoSections ?? {}).join('').trim().length;
+    if (data.manifestoFull.trim().length < 80 && sectionTextLen < 80) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['manifestoFull'],
+        message: 'Provide at least 80 characters in your full manifesto or structured manifesto sections.',
+      });
+    }
+    const cleanedPlans = data.proposedPlans.map((p) => p.trim()).filter((p) => p.length >= 3);
+    if (cleanedPlans.length < 1) {
+      ctx.addIssue({ code: 'custom', path: ['proposedPlans'], message: 'Add at least one proposed initiative / action plan.' });
+    }
+    if (!data.declarationAccepted) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['declarationAccepted'],
+        message: 'You must accept the candidate declaration before final submission.',
+      });
+    }
+  });
+
+export const candidateReviewSchema = z.object({
+  action: z.enum(['pending_review', 'approved', 'rejected', 'disqualified', 'request_correction']),
+  reason: z.string().trim().max(800).default(''),
+  internalNote: z.string().trim().max(1000).optional().default(''),
+  overrideLock: z.boolean().default(false),
+});
+
+export const candidateInternalNoteSchema = z.object({
+  note: z.string().trim().min(3, 'Enter an internal note (min 3 characters).').max(1200),
+});
+
+export const candidateFlagCompletenessSchema = z.object({
+  flagged: z.boolean(),
+  note: z.string().trim().max(600).default(''),
+});
+
+export const candidatePublishSchema = z.object({
+  published: z.boolean(),
+  reason: z.string().trim().max(400).optional().default(''),
+});
+
+export const candidateBulkPublishSchema = z.object({
+  electionId: z.string().min(1),
+  published: z.boolean().default(true),
+  applicationIds: z.array(z.string()).optional(),
+});
+
+export const positionCreateSchema = z.object({
+  electionId: z.string().min(1),
+  title: z.string().trim().min(3).max(100),
+  description: z.string().trim().max(400).default(''),
+  displayOrder: z.number().int().min(1).max(100).default(1),
+  minLevel: z.number().int().refine((v) => [100, 200, 300, 400, 500].includes(v), {
+    message: 'Level must be 100, 200, 300, 400, or 500',
+  }).default(200),
+});
+
+export const electionUpdateSchema = z.object({
+  title: z.string().trim().min(4).max(160).optional(),
+  academicSession: z.string().trim().min(4).max(32).optional(),
+  description: z.string().trim().max(2000).optional(),
+  guidelines: z.string().trim().max(5000).optional(),
+  eligibilityRules: z.string().trim().max(2000).optional(),
+  candidateRegOpensAt: z.string().optional(),
+  candidateRegClosesAt: z.string().optional(),
+  candidateApprovalDeadlineAt: z.string().optional(),
+  accreditationOpensAt: z.string().optional(),
+  accreditationClosesAt: z.string().optional(),
+  votingOpensAt: z.string().optional(),
+  votingClosesAt: z.string().optional(),
+  participatingDepartmentIds: z.array(z.string()).optional(),
+  settings: z.object({
+    allowAbstention: z.boolean().optional(),
+    displayCandidateLevel: z.boolean().optional(),
+    requireBiometricAccreditation: z.boolean().optional(),
+    requireBiometricVoting: z.boolean().optional(),
+    requireDeviceBinding: z.boolean().optional(),
+    maxCodeAttempts: z.number().int().min(1).max(10).optional(),
+    maxBiometricRetries: z.number().int().min(1).max(10).optional(),
+    biometricRetentionDays: z.number().int().min(7).max(365).optional(),
+  }).optional(),
+});
+
+export const studentImportRowSchema = z.object({
+  fullName: z.string().trim().min(3),
+  matricNumber: matricNumberSchema,
+  departmentCode: z.string().trim().min(2).max(12).transform((v) => v.toUpperCase()),
+  academicLevel: z.coerce.number().int().refine((v) => [100, 200, 300, 400, 500, 600].includes(v)),
+  verifiedEmail: z.string().trim().email().optional().or(z.literal('')),
+  verifiedPhone: z.string().trim().max(24).optional().or(z.literal('')),
+});
+
+export const announcementCreateSchema = z.object({
+  electionId: z.string().min(1),
+  title: z.string().trim().min(4).max(160),
+  category: z.string().trim().min(2).max(40).default('Official Notice'),
+  body: z.string().trim().min(10).max(4000),
+});
+
+export const departmentCreateSchema = z.object({
+  facultyId: z.string().min(1),
+  code: z.string().trim().min(2).max(10).transform((v) => v.toUpperCase()),
+  name: z.string().trim().min(3).max(120),
+  hodName: z.string().trim().min(3).max(120).default('TBD'),
+});
+
+export const recoveryActionSchema = z.object({
+  electionId: z.string().min(1),
+  studentId: z.string().min(1),
+  reason: z.string().trim().min(8, 'Provide a clear audit reason (minimum 8 characters)').max(400),
+});
+
+// ============================================================================
+// PHASE 5 — FACIAL VERIFICATION, CREDENTIAL ENGINE & ELECTION-DAY AUTH SCHEMAS
+// ============================================================================
+
+export const phase5SessionCreateSchema = z.object({
+  electionId: z.string().min(1),
+  purpose: z.enum(['enrollment', 'credential_recovery', 'voting_auth']).default('enrollment'),
+  privacyNoticeAcknowledged: z.literal(true, {
+    error: 'You must read and acknowledge the biometric privacy notice before starting verification.',
+  }),
+});
+
+export const phase5FacialSubmitSchema = z.object({
+  sessionId: z.string().min(1),
+  captureToken: z.string().trim().min(4, 'Complete camera verification capture before submitting.').max(256),
+});
+
+export const phase5ManualReviewRequestSchema = z.object({
+  electionId: z.string().min(1),
+  reason: z.string().trim().min(12, 'Explain briefly why you need manual verification assistance (min 12 chars).').max(600),
+});
+
+export const phase5CredentialIssueSchema = z.object({
+  electionId: z.string().min(1),
+  idempotencyKey: z.string().trim().min(8).max(128),
+  deviceLabel: z.string().trim().min(2).max(120).optional().default('Web Browser'),
+});
+
+export const phase5CredentialRecoverSchema = z.object({
+  electionId: z.string().min(1),
+  verificationSessionId: z.string().min(1, 'Fresh identity verification is required before recovering your credential.').optional(),
+  captureToken: z.string().trim().min(4).max(256).optional(),
+  confirmRevokePrevious: z.literal(true, {
+    error: 'Confirm that your previous voting credential should be permanently revoked.',
+  }),
+  reason: z.string().trim().min(8, 'Provide a brief reason for credential recovery (min 8 chars).').max(400),
+  idempotencyKey: z.string().trim().min(8).max(128),
+});
+
+export const phase5BiometricDeleteSchema = z.object({
+  electionId: z.string().min(1),
+  reason: z.string().trim().min(8, 'Provide a reason for your biometric deletion request.').max(400),
+});
+
+export const voteDayCredentialCheckSchema = z.object({
+  electionId: z.string().min(1),
+  matricNumber: matricNumberSchema,
+  votingCredential: z.string().trim().min(8, 'Enter your voting access credential.').max(48),
+});
+
+export const voteDayCompleteAuthSchema = z.object({
+  challengeId: z.string().min(1),
+  captureToken: z.string().trim().min(4, 'Complete fresh facial re-verification to proceed.').max(256),
+});
+
+export const adminCredentialStatusSchema = z.object({
+  action: z.enum(['suspend', 'reinstate', 'revoke', 'authorize_recovery']),
+  reason: z.string().trim().min(8, 'A documented audit reason (min 8 chars) is required.').max(500),
+});
+
+export const adminManualReviewResolveSchema = z.object({
+  decision: z.enum(['approved', 'rejected']),
+  reason: z.string().trim().min(8, 'A documented review reason (min 8 chars) is required.').max(500),
+});
+

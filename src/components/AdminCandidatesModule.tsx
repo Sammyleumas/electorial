@@ -1,0 +1,1197 @@
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  Flag,
+  Globe,
+  History,
+  Lock,
+  MessageSquareLock,
+  Search,
+  Unlock,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { CandidatePortrait, StatusText } from './Brand.tsx';
+import type { AppRoute } from './PublicLayout.tsx';
+import { apiFetch, formatDateTime } from '../lib/api.ts';
+import type {
+  AuthSessionUser,
+  CandidateApplication,
+  CandidateApplicationStatus,
+  CandidateLockPreview,
+  Department,
+  Election,
+  Position,
+} from '../shared/types.ts';
+
+type SubTab = 'queue' | 'publication';
+
+type ReviewActionType = 'pending_review' | 'approved' | 'rejected' | 'disqualified' | 'request_correction';
+
+interface RegisterVerification {
+  foundInRegister: boolean;
+  facultyMatches: boolean;
+  departmentMatches: boolean;
+  levelMatches: boolean;
+  meetsMinLevel: boolean;
+  officialFullName: string | null;
+  officialDepartment: string | null;
+  officialLevel: number | null;
+}
+
+function statusTone(status: CandidateApplicationStatus): 'success' | 'accent' | 'warning' | 'danger' | 'neutral' {
+  switch (status) {
+    case 'approved':
+      return 'success';
+    case 'submitted':
+    case 'pending_review':
+      return 'warning';
+    case 'rejected':
+    case 'disqualified':
+      return 'danger';
+    default:
+      return 'neutral';
+  }
+}
+
+export function AdminCandidatesModule({
+  user,
+  election,
+  positions,
+  departments,
+  onNavigate,
+  onFlash,
+  onError,
+  onRefreshDashboard,
+}: {
+  user: AuthSessionUser;
+  election: Election;
+  positions: Position[];
+  departments: Department[];
+  onNavigate: (next: AppRoute) => void;
+  onFlash: (msg: string) => void;
+  onError: (msg: string) => void;
+  onRefreshDashboard: () => Promise<void>;
+}) {
+  const perms = new Set(user.permissions ?? []);
+  const can = (p: string) => perms.has(p);
+
+  const [subTab, setSubTab] = useState<SubTab>('queue');
+
+  // Queue filters & pagination
+  const [apps, setApps] = useState<CandidateApplication[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [loading, setLoading] = useState(false);
+
+  const [q, setQ] = useState('');
+  const [filterPos, setFilterPos] = useState('');
+  const [filterDept, setFilterDept] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+
+  // Detail modal
+  const [detailApp, setDetailApp] = useState<CandidateApplication | null>(null);
+  const [regCheck, setRegCheck] = useState<RegisterVerification | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
+  // Reviewer inputs
+  const [feedbackText, setFeedbackText] = useState('');
+  const [internalNoteText, setInternalNoteText] = useState('');
+  const [standaloneNote, setStandaloneNote] = useState('');
+  const [flagNote, setFlagNote] = useState('');
+  const [overrideLock, setOverrideLock] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<ReviewActionType | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Publication & Lock preview
+  const [lockPreview, setLockPreview] = useState<CandidateLockPreview | null>(null);
+  const [lockNotes, setLockNotes] = useState('');
+  const [lockConfirmOpen, setLockConfirmOpen] = useState(false);
+
+  const loadQueue = useCallback(async () => {
+    if (!can('view_candidate_applications')) return;
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({
+        electionId: election.id,
+        page: String(page),
+        pageSize: '12',
+      });
+      if (q.trim()) params.set('q', q.trim());
+      if (filterPos) params.set('positionId', filterPos);
+      if (filterDept) params.set('departmentId', filterDept);
+      if (filterStatus) params.set('status', filterStatus);
+      if (dateFrom) params.set('dateFrom', dateFrom);
+
+      const res = await apiFetch<{
+        applications: CandidateApplication[];
+        total: number;
+        page: number;
+        totalPages: number;
+      }>(`/api/admin/applications?${params}`);
+      setApps(res.applications);
+      setTotal(res.total);
+      setTotalPages(res.totalPages);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to load candidate applications.');
+    } finally {
+      setLoading(false);
+    }
+  }, [election.id, page, q, filterPos, filterDept, filterStatus, dateFrom]);
+
+  const loadLockPreview = useCallback(async () => {
+    if (!can('view_candidate_applications')) return;
+    try {
+      const res = await apiFetch<{ preview: CandidateLockPreview }>(
+        `/api/admin/elections/${encodeURIComponent(election.id)}/candidate-lock-preview`
+      );
+      setLockPreview(res.preview);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to load publication preview.');
+    }
+  }, [election.id]);
+
+  useEffect(() => {
+    loadQueue();
+  }, [loadQueue]);
+
+  useEffect(() => {
+    if (subTab === 'publication') {
+      loadLockPreview();
+    }
+  }, [subTab, loadLockPreview]);
+
+  const openDetail = async (appId: string) => {
+    setLoadingDetail(true);
+    setPendingConfirm(null);
+    setFeedbackText('');
+    setInternalNoteText('');
+    setStandaloneNote('');
+    try {
+      const res = await apiFetch<{
+        application: CandidateApplication;
+        registerVerification: RegisterVerification;
+      }>(`/api/admin/applications/${encodeURIComponent(appId)}`);
+      setDetailApp(res.application);
+      setRegCheck(res.registerVerification);
+      setFlagNote(res.application.completenessFlagNote ?? '');
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to load application details.');
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const executeReviewAction = async (action: ReviewActionType) => {
+    if (!detailApp) return;
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ application: CandidateApplication }>(
+        `/api/admin/applications/${encodeURIComponent(detailApp.id)}/review`,
+        {
+          method: 'POST',
+          body: {
+            action,
+            reason: feedbackText.trim(),
+            internalNote: internalNoteText.trim(),
+            overrideLock,
+          },
+        }
+      );
+      setDetailApp(res.application);
+      setPendingConfirm(null);
+      setFeedbackText('');
+      setInternalNoteText('');
+      onFlash(
+        action === 'approved'
+          ? `Approved ${res.application.applicationReference}. Use Publish to make it publicly visible.`
+          : `Updated ${res.application.applicationReference} -> ${action.replace(/_/g, ' ')}.`
+      );
+      await Promise.all([loadQueue(), onRefreshDashboard()]);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Review action failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleAddInternalNote = async () => {
+    if (!detailApp || standaloneNote.trim().length < 3) return;
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ application: CandidateApplication }>(
+        `/api/admin/applications/${encodeURIComponent(detailApp.id)}/internal-note`,
+        {
+          method: 'POST',
+          body: { note: standaloneNote.trim() },
+        }
+      );
+      setDetailApp(res.application);
+      setStandaloneNote('');
+      onFlash('Internal reviewer note saved (never visible to candidate).');
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to save internal note.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleFlag = async (flagged: boolean) => {
+    if (!detailApp) return;
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ application: CandidateApplication }>(
+        `/api/admin/applications/${encodeURIComponent(detailApp.id)}/flag`,
+        {
+          method: 'POST',
+          body: { flagged, note: flagNote.trim() },
+        }
+      );
+      setDetailApp(res.application);
+      onFlash(flagged ? 'Application flagged for missing information.' : 'Completeness flag cleared.');
+      await loadQueue();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to update completeness flag.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePublishSingle = async (appId: string, published: boolean) => {
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ application: CandidateApplication }>(
+        `/api/admin/applications/${encodeURIComponent(appId)}/publish`,
+        {
+          method: 'POST',
+          body: { published },
+        }
+      );
+      if (detailApp?.id === appId) {
+        setDetailApp(res.application);
+      }
+      onFlash(
+        published
+          ? `${res.application.fullName} is now published in the public Candidates Directory.`
+          : `${res.application.fullName} removed from the public Candidates Directory.`
+      );
+      await Promise.all([loadQueue(), loadLockPreview(), onRefreshDashboard()]);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Publication update failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePublishAll = async () => {
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ updatedCount: number }>('/api/admin/candidates/publish-bulk', {
+        method: 'POST',
+        body: { electionId: election.id, published: true },
+      });
+      onFlash(`Published ${res.updatedCount} approved candidate profile(s) to the public directory.`);
+      await Promise.all([loadQueue(), loadLockPreview(), onRefreshDashboard()]);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Bulk publication failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLockToggle = async (locked: boolean) => {
+    setSubmitting(true);
+    try {
+      await apiFetch(`/api/admin/elections/${encodeURIComponent(election.id)}/lock-candidates`, {
+        method: 'POST',
+        body: { locked, notes: lockNotes.trim() || undefined },
+      });
+      setLockConfirmOpen(false);
+      setLockNotes('');
+      onFlash(
+        locked
+          ? 'Candidate list locked and immutable SHA-256 snapshot recorded.'
+          : 'Candidate list unlocked with authorized Chairperson action.'
+      );
+      await Promise.all([loadLockPreview(), onRefreshDashboard()]);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to update candidate list lock.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (!can('view_candidate_applications')) {
+    return (
+      <div className="bg-white border border-[#E5E5E2] rounded-lg p-8 text-center space-y-2">
+        <h2 className="text-base font-bold text-[#242424]">Restricted Module</h2>
+        <p className="text-xs text-[#5C5C58] max-w-md mx-auto">
+          Under least-privilege governance, your assigned administrative role does not have candidate application review or approval privileges.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Sub-navigation bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E5E2] pb-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSubTab('queue')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md cursor-pointer ${
+              subTab === 'queue'
+                ? 'bg-[#242424] text-white'
+                : 'bg-white border border-[#E5E5E2] text-[#5C5C58] hover:text-[#242424]'
+            }`}
+          >
+            Applications Queue ({total})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('publication')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md cursor-pointer ${
+              subTab === 'publication'
+                ? 'bg-[#242424] text-white'
+                : 'bg-white border border-[#E5E5E2] text-[#5C5C58] hover:text-[#242424]'
+            }`}
+          >
+            Publication & List Locking
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs">
+          <StatusText
+            tone={election.candidateListLocked ? 'danger' : 'success'}
+            label={election.candidateListLocked ? 'Candidate List Locked' : 'List Unlocked'}
+          />
+          <button
+            type="button"
+            onClick={() => onNavigate({ page: 'candidates' })}
+            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            Preview Public Directory
+          </button>
+        </div>
+      </div>
+
+      {/* QUEUE SUB-TAB */}
+      {subTab === 'queue' && (
+        <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
+          <div className="p-4 border-b border-[#E5E5E2] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="relative lg:col-span-2">
+              <Search className="w-3.5 h-3.5 text-[#5C5C58] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={q}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search name, matric number, or ref…"
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-[#E5E5E2] rounded-md"
+              />
+            </div>
+            <select
+              value={filterPos}
+              onChange={(e) => {
+                setFilterPos(e.target.value);
+                setPage(1);
+              }}
+              className="px-2.5 py-1.5 text-xs border border-[#E5E5E2] rounded-md bg-white"
+            >
+              <option value="">All Positions</option>
+              {positions.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+            <select
+              value={filterDept}
+              onChange={(e) => {
+                setFilterDept(e.target.value);
+                setPage(1);
+              }}
+              className="px-2.5 py-1.5 text-xs border border-[#E5E5E2] rounded-md bg-white"
+            >
+              <option value="">All Departments</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code} — {d.name}
+                </option>
+              ))}
+            </select>
+            <div className="flex gap-2">
+              <select
+                value={filterStatus}
+                onChange={(e) => {
+                  setFilterStatus(e.target.value);
+                  setPage(1);
+                }}
+                className="flex-1 px-2 py-1.5 text-xs border border-[#E5E5E2] rounded-md bg-white"
+              >
+                <option value="">All Statuses</option>
+                {['draft', 'submitted', 'pending_review', 'approved', 'rejected', 'withdrawn', 'disqualified'].map(
+                  (st) => (
+                    <option key={st} value={st}>
+                      {st.replace(/_/g, ' ')}
+                    </option>
+                  )
+                )}
+              </select>
+              <input
+                type="date"
+                aria-label="Submitted from date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setPage(1);
+                }}
+                className="px-2 py-1.5 text-xs border border-[#E5E5E2] rounded-md bg-white"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
+                <tr>
+                  <th className="py-2.5 px-4 font-semibold">Candidate</th>
+                  <th className="py-2.5 px-3 font-semibold">Matric / Ref</th>
+                  <th className="py-2.5 px-3 font-semibold">Dept / Level</th>
+                  <th className="py-2.5 px-3 font-semibold">Position</th>
+                  <th className="py-2.5 px-3 font-semibold">Submitted</th>
+                  <th className="py-2.5 px-3 font-semibold">Status</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E5E2]">
+                {loading ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-[#5C5C58]">
+                      Loading candidate applications…
+                    </td>
+                  </tr>
+                ) : apps.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-[#5C5C58]">
+                      No candidate applications match your filters.
+                    </td>
+                  </tr>
+                ) : (
+                  apps.map((app) => (
+                    <tr key={app.id} className="hover:bg-[#F7F7F5]/60">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-9 h-9 rounded overflow-hidden border border-[#E5E5E2] shrink-0">
+                            <CandidatePortrait
+                              name={app.fullName}
+                              departmentCode={app.departmentCode}
+                              photoUrl={app.photoUrl}
+                            />
+                          </div>
+                          <div>
+                            <p className="font-semibold text-[#242424]">{app.fullName}</p>
+                            {app.completenessFlagged && (
+                              <span className="text-[10px] text-[#92400E] font-medium">Flagged incomplete</span>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 font-mono text-[11px]">
+                        <p className="text-[#242424]">{app.matricNumber}</p>
+                        <p className="text-[#5C5C58]">{app.applicationReference}</p>
+                      </td>
+                      <td className="py-3 px-3 font-mono tabular-nums">
+                        {app.departmentCode} · {app.academicLevel}L
+                      </td>
+                      <td className="py-3 px-3 font-medium text-[#242424]">{app.positionTitle}</td>
+                      <td className="py-3 px-3 font-mono text-[11px] text-[#5C5C58] tabular-nums">
+                        {app.submittedAt ? formatDateTime(app.submittedAt) : 'Draft'}
+                      </td>
+                      <td className="py-3 px-3 space-y-0.5">
+                        <div>
+                          <StatusText
+                            tone={statusTone(app.status)}
+                            label={app.status.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
+                          />
+                        </div>
+                        {app.status === 'approved' && (
+                          <div className="text-[10px] text-[#5C5C58]">
+                            {app.isPublished ? 'Published' : 'Unpublished'}
+                          </div>
+                        )}
+                        {app.correctionRequested && (
+                          <div className="text-[10px] text-[#92400E]">Revision requested</div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openDetail(app.id)}
+                          className="px-3 py-1.5 text-xs font-semibold text-[#242424] border border-[#E5E5E2] hover:border-[#242424] rounded-md cursor-pointer"
+                        >
+                          Review
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {totalPages > 1 && (
+            <div className="px-4 py-3 border-t border-[#E5E5E2] flex items-center justify-between text-xs text-[#5C5C58]">
+              <span>
+                Page {page} of {totalPages} ({total} total)
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => p - 1)}
+                  className="px-3 py-1 border border-[#E5E5E2] rounded disabled:opacity-40 cursor-pointer"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="px-3 py-1 border border-[#E5E5E2] rounded disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* PUBLICATION & LOCKING SUB-TAB */}
+      {subTab === 'publication' && lockPreview && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              ['Approved Candidates', lockPreview.totalApproved, 'Cleared by committee'],
+              ['Officially Published', lockPreview.totalPublished, 'Visible in public directory'],
+              ['Approved — Unpublished', lockPreview.totalUnpublishedApproved, 'Awaiting publication'],
+              ['Unresolved Issues', lockPreview.unresolvedIssues.length, 'Pending / flagged / revisions'],
+            ].map(([label, val, sub]) => (
+              <div key={label as string} className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+                <p className="text-xs text-[#5C5C58]">{label as string}</p>
+                <p className="mt-1 font-mono text-2xl font-bold text-[#242424] tabular-nums">
+                  {val as number}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#5C5C58]">{sub as string}</p>
+              </div>
+            ))}
+          </div>
+
+          {/* Action Banner */}
+          <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-[#242424]">Official Candidate Publication & Locking</h2>
+              <p className="text-xs text-[#5C5C58] mt-0.5">
+                Approval and public publication are separate operations. Locking preserves an immutable SHA-256 snapshot of the final approved list.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {can('publish_candidates') && lockPreview.totalUnpublishedApproved > 0 && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handlePublishAll}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md cursor-pointer"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  Publish All Approved ({lockPreview.totalUnpublishedApproved})
+                </button>
+              )}
+              {can('lock_candidates') && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() =>
+                    election.candidateListLocked ? handleLockToggle(false) : setLockConfirmOpen(true)
+                  }
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md cursor-pointer ${
+                    election.candidateListLocked
+                      ? 'border border-[#E5E5E2] text-[#242424] hover:border-[#242424]'
+                      : 'bg-[#242424] text-white hover:bg-black'
+                  }`}
+                >
+                  {election.candidateListLocked ? (
+                    <>
+                      <Unlock className="w-3.5 h-3.5" />
+                      Unlock Candidate List
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5" />
+                      Lock Approved List & Snapshot
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Unresolved & Missing Warnings */}
+          {(lockPreview.unresolvedIssues.length > 0 || lockPreview.missingProfileWarnings.length > 0) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {lockPreview.unresolvedIssues.length > 0 && (
+                <div className="bg-[#FFFBEB] border border-[#D97706]/40 rounded-lg p-4 space-y-2 text-xs">
+                  <p className="font-bold text-[#92400E] flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4" />
+                    Unresolved Review Issues ({lockPreview.unresolvedIssues.length})
+                  </p>
+                  <ul className="space-y-1.5 text-[#92400E]">
+                    {lockPreview.unresolvedIssues.map((u) => (
+                      <li key={u.applicationId} className="flex items-center justify-between gap-2">
+                        <span>
+                          <strong className="font-mono">{u.applicationReference}</strong> {u.fullName} ({u.positionTitle}) — {u.issue}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openDetail(u.applicationId)}
+                          className="underline shrink-0 cursor-pointer"
+                        >
+                          Open
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {lockPreview.missingProfileWarnings.length > 0 && (
+                <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 space-y-2 text-xs">
+                  <p className="font-bold text-[#242424]">
+                    Approved Candidates Missing Optional Media/Details ({lockPreview.missingProfileWarnings.length})
+                  </p>
+                  <ul className="space-y-1 text-[#5C5C58] max-h-40 overflow-y-auto">
+                    {lockPreview.missingProfileWarnings.map((w) => (
+                      <li key={w.applicationId}>
+                        <strong className="text-[#242424]">{w.fullName}</strong> ({w.positionTitle}): missing{' '}
+                        {w.missingFields.join(', ')}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Grouped by Position */}
+          <div className="space-y-3">
+            {lockPreview.byPosition.map((group) => (
+              <div key={group.positionId} className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
+                <div className="px-4 py-3 bg-[#F7F7F5] border-b border-[#E5E5E2] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-[#242424]">{group.positionTitle}</span>
+                  <span className="font-mono text-[#5C5C58] tabular-nums">
+                    {group.approvedCount} approved · {group.publishedCount} published · Mode:{' '}
+                    <strong className="text-[#242424] uppercase">{group.ballotMode}</strong>
+                  </span>
+                </div>
+                {group.candidates.length === 0 ? (
+                  <p className="px-4 py-3 text-xs text-[#5C5C58]">
+                    0 approved candidates — this position will be automatically omitted from the ballot.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#E5E5E2]">
+                    {group.candidates.map((c) => (
+                      <div key={c.candidateId} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono text-[#5C5C58] w-5">#{c.ballotOrder}</span>
+                          <span className="font-semibold text-[#242424]">{c.fullName}</span>
+                          <span className="font-mono text-[#5C5C58]">
+                            {c.departmentCode} · {c.academicLevel}L · {c.applicationReference}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <StatusText
+                            tone={c.isPublished ? 'success' : 'neutral'}
+                            label={c.isPublished ? 'Published' : 'Unpublished'}
+                          />
+                          {can('publish_candidates') && (
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => handlePublishSingle(c.applicationId, !c.isPublished)}
+                              className="px-2.5 py-1 text-[11px] font-medium border border-[#E5E5E2] rounded hover:border-[#242424] cursor-pointer"
+                            >
+                              {c.isPublished ? 'Unpublish' : 'Publish'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Snapshot History */}
+          {lockPreview.snapshots.length > 0 && (
+            <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-3">
+              <h3 className="text-sm font-bold text-[#242424] flex items-center gap-2">
+                <History className="w-4 h-4 text-[#E7742B]" />
+                Immutable Candidate List Lock Snapshots
+              </h3>
+              <div className="divide-y divide-[#E5E5E2] text-xs">
+                {lockPreview.snapshots.map((s) => (
+                  <div key={s.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-[#242424]">
+                        Snapshot v{s.snapshotVersion} · Locked by {s.lockedByName}
+                      </p>
+                      <p className="text-[#5C5C58]">{s.notes}</p>
+                    </div>
+                    <div className="text-right font-mono text-[11px] text-[#5C5C58] tabular-nums">
+                      <p>
+                        {s.totalApproved} approved / {s.totalPublished} published
+                      </p>
+                      <p>SHA-256: {s.snapshotHash.slice(0, 16)}…</p>
+                      <p>{formatDateTime(s.createdAt)}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* DETAIL REVIEW MODAL */}
+      {(detailApp || loadingDetail) && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+          <div className="bg-white border border-[#E5E5E2] rounded-lg max-w-4xl w-full max-h-[92vh] overflow-y-auto flex flex-col">
+            <div className="sticky top-0 z-10 bg-white border-b border-[#E5E5E2] px-5 py-4 flex items-center justify-between gap-4">
+              <div>
+                <p className="font-mono text-xs text-[#5C5C58]">
+                  {detailApp?.applicationReference ?? 'Loading…'} · Reviewer View (Authorized Only)
+                </p>
+                <h2 className="text-lg font-bold text-[#242424]">
+                  {detailApp ? `${detailApp.fullName} — ${detailApp.positionTitle}` : 'Loading application…'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close review"
+                onClick={() => {
+                  setDetailApp(null);
+                  setPendingConfirm(null);
+                }}
+                className="p-1.5 text-[#5C5C58] hover:text-[#242424] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {detailApp && (
+              <div className="p-5 sm:p-6 space-y-6 text-xs">
+                {/* Identity + Register Verification */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+                  <div className="md:col-span-3">
+                    <div className="aspect-square border border-[#E5E5E2] rounded-lg overflow-hidden bg-[#F7F7F5]">
+                      {detailApp.photoUrl ? (
+                        <img
+                          src={detailApp.photoUrl}
+                          alt={detailApp.fullName}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                          style={
+                            detailApp.photoPosition
+                              ? {
+                                  objectPosition: `${detailApp.photoPosition.x}% ${detailApp.photoPosition.y}%`,
+                                  transform: `scale(${detailApp.photoPosition.zoom})`,
+                                }
+                              : undefined
+                          }
+                        />
+                      ) : (
+                        <CandidatePortrait
+                          name={detailApp.fullName}
+                          departmentCode={detailApp.departmentCode}
+                          photoUrl={null}
+                        />
+                      )}
+                    </div>
+                  </div>
+                  <div className="md:col-span-5 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusText
+                        tone={statusTone(detailApp.status)}
+                        label={detailApp.status.replace(/_/g, ' ').toUpperCase()}
+                      />
+                      {detailApp.status === 'approved' && (
+                        <StatusText
+                          tone={detailApp.isPublished ? 'success' : 'neutral'}
+                          label={detailApp.isPublished ? 'Published Publicly' : 'Not Yet Published'}
+                        />
+                      )}
+                    </div>
+                    <p className="font-mono text-[#242424] pt-1">Matric: {detailApp.matricNumber}</p>
+                    <p className="text-[#5C5C58]">
+                      {detailApp.departmentName} ({detailApp.departmentCode}) · {detailApp.academicLevel}L
+                    </p>
+                    <p className="text-[#5C5C58]">Email: {detailApp.email}</p>
+                    <p className="text-[#5C5C58] font-mono">Phone: {detailApp.phone}</p>
+                    <p className="text-[#5C5C58]">
+                      Declaration accepted:{' '}
+                      <strong>{detailApp.declarationAccepted ? 'Yes' : 'No'}</strong> · Revisions:{' '}
+                      <strong className="font-mono">{detailApp.revisionCount ?? 0}</strong>
+                    </p>
+                  </div>
+
+                  {regCheck && (
+                    <div className="md:col-span-4 bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg p-3.5 space-y-1.5">
+                      <p className="font-bold text-[#242424] flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#25A937]" />
+                        Official Register Match
+                      </p>
+                      {[
+                        ['In student register', regCheck.foundInRegister],
+                        ['Engineering Faculty', regCheck.facultyMatches],
+                        ['Department matches', regCheck.departmentMatches],
+                        ['Level matches', regCheck.levelMatches],
+                        ['Meets position min level', regCheck.meetsMinLevel],
+                      ].map(([label, ok]) => (
+                        <div key={label as string} className="flex justify-between">
+                          <span className="text-[#5C5C58]">{label as string}</span>
+                          <StatusText tone={ok ? 'success' : 'danger'} label={ok ? 'OK' : 'Fail'} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Biography & Manifesto Content */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-[#E5E5E2] pt-4">
+                  <div className="space-y-1.5">
+                    <h3 className="font-bold text-[#242424] uppercase">Biography</h3>
+                    <p className="text-[#5C5C58] whitespace-pre-line leading-relaxed">{detailApp.biography}</p>
+                    {detailApp.educationalBackground && (
+                      <p className="text-[#5C5C58] pt-1">
+                        <strong className="text-[#242424]">Education:</strong> {detailApp.educationalBackground}
+                      </p>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    <h3 className="font-bold text-[#242424] uppercase">Leadership & Achievements</h3>
+                    <p className="text-[#5C5C58] whitespace-pre-line leading-relaxed">
+                      {detailApp.leadershipExperience || '—'}
+                    </p>
+                    {detailApp.achievements && detailApp.achievements.length > 0 && (
+                      <ul className="list-disc pl-4 text-[#5C5C58] space-y-0.5 pt-1">
+                        {detailApp.achievements.map((a, i) => (
+                          <li key={i}>{a}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+
+                <div className="border-t border-[#E5E5E2] pt-4 space-y-2">
+                  <h3 className="font-bold text-[#242424] uppercase">Manifesto & Initiatives</h3>
+                  {detailApp.campaignStatement && (
+                    <p className="italic text-[#242424]">“{detailApp.campaignStatement}”</p>
+                  )}
+                  <p className="text-[#5C5C58] whitespace-pre-line leading-relaxed">{detailApp.manifestoFull}</p>
+                  {detailApp.proposedPlans.length > 0 && (
+                    <ul className="list-disc pl-5 text-[#242424] space-y-0.5 pt-1">
+                      {detailApp.proposedPlans.map((p, i) => (
+                        <li key={i}>{p}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                {/* Registration Officer Completeness Flag */}
+                {can('flag_candidate_applications') && (
+                  <div className="border border-[#E5E5E2] rounded-lg p-4 space-y-2 bg-[#F7F7F5]">
+                    <p className="font-bold text-[#242424] flex items-center gap-1.5">
+                      <Flag className="w-3.5 h-3.5 text-[#E7742B]" />
+                      Registration Completeness Flag (Internal)
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        value={flagNote}
+                        onChange={(e) => setFlagNote(e.target.value)}
+                        placeholder="Note missing document, photo, or discrepancy…"
+                        className="flex-1 px-3 py-1.5 bg-white border border-[#E5E5E2] rounded-md"
+                      />
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => handleToggleFlag(true)}
+                        className="px-3 py-1.5 font-semibold text-[#92400E] border border-[#D97706]/50 bg-[#FFFBEB] rounded-md cursor-pointer"
+                      >
+                        Flag Missing Info
+                      </button>
+                      {detailApp.completenessFlagged && (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handleToggleFlag(false)}
+                          className="px-3 py-1.5 font-medium border border-[#E5E5E2] bg-white rounded-md cursor-pointer"
+                        >
+                          Clear Flag
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Candidate Review Decision Controls */}
+                {can('review_candidates') && (
+                  <div className="border border-[#E5E5E2] rounded-lg p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-bold text-[#242424]">Committee Decision & Feedback</h3>
+                      {detailApp.status === 'approved' && can('publish_candidates') && (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handlePublishSingle(detailApp.id, !detailApp.isPublished)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold rounded-md cursor-pointer ${
+                            detailApp.isPublished
+                              ? 'border border-[#E5E5E2] text-[#242424]'
+                              : 'bg-[#25A937] text-white'
+                          }`}
+                        >
+                          <Globe className="w-3.5 h-3.5" />
+                          {detailApp.isPublished ? 'Unpublish Profile' : 'Publish to Public Directory'}
+                        </button>
+                      )}
+                    </div>
+
+                    {election.candidateListLocked && can('override_locked_candidates') && (
+                      <label className="flex items-center gap-2 text-[#92400E]">
+                        <input
+                          type="checkbox"
+                          checked={overrideLock}
+                          onChange={(e) => setOverrideLock(e.target.checked)}
+                          className="accent-[#E7742B]"
+                        />
+                        Authorize Chairperson post-lock override (requires 10+ char reason)
+                      </label>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium text-[#242424] mb-1">
+                          Candidate-Visible Feedback / Decision Reason
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={feedbackText}
+                          onChange={(e) => setFeedbackText(e.target.value)}
+                          placeholder="Visible to the candidate. Required for Reject, Disqualify, or Request Corrections."
+                          className="w-full px-3 py-2 border border-[#E5E5E2] rounded-md"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-[#92400E] mb-1 flex items-center gap-1">
+                          <MessageSquareLock className="w-3.5 h-3.5" />
+                          Internal Reviewer Note (Never shown to candidate)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={internalNoteText}
+                          onChange={(e) => setInternalNoteText(e.target.value)}
+                          placeholder="Optional private committee note stored with this decision."
+                          className="w-full px-3 py-2 border border-[#D97706]/35 bg-[#FFFBEB]/40 rounded-md"
+                        />
+                      </div>
+                    </div>
+
+                    {pendingConfirm ? (
+                      <div className="p-3.5 bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-md flex flex-wrap items-center justify-between gap-3">
+                        <p className="text-[#242424]">
+                          Confirm decision:{' '}
+                          <strong className="uppercase">{pendingConfirm.replace(/_/g, ' ')}</strong> for{' '}
+                          <strong>{detailApp.fullName}</strong>?
+                        </p>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPendingConfirm(null)}
+                            className="px-3 py-1.5 bg-white border border-[#E5E5E2] rounded-md cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => executeReviewAction(pendingConfirm)}
+                            className="px-4 py-1.5 font-semibold text-white bg-[#242424] rounded-md cursor-pointer"
+                          >
+                            {submitting ? 'Saving…' : 'Confirm Action'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPendingConfirm('approved')}
+                          className="px-3.5 py-2 font-semibold text-white bg-[#25A937] rounded-md cursor-pointer"
+                        >
+                          Approve (Unpublished)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingConfirm('request_correction')}
+                          className="px-3.5 py-2 font-semibold text-[#92400E] border border-[#D97706]/50 bg-[#FFFBEB] rounded-md cursor-pointer"
+                        >
+                          Request Corrections
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingConfirm('pending_review')}
+                          className="px-3 py-2 font-medium border border-[#E5E5E2] rounded-md cursor-pointer"
+                        >
+                          Mark Pending Review
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingConfirm('rejected')}
+                          className="px-3.5 py-2 font-semibold text-[#B91C1C] border border-[#B91C1C]/40 rounded-md cursor-pointer"
+                        >
+                          Reject
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingConfirm('disqualified')}
+                          className="px-3 py-2 font-medium text-[#5C5C58] border border-[#E5E5E2] rounded-md cursor-pointer"
+                        >
+                          Disqualify
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Standalone Internal Note */}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    value={standaloneNote}
+                    onChange={(e) => setStandaloneNote(e.target.value)}
+                    placeholder="Add standalone internal committee note (private)…"
+                    className="flex-1 px-3 py-1.5 border border-[#E5E5E2] rounded-md"
+                  />
+                  <button
+                    type="button"
+                    disabled={submitting || standaloneNote.trim().length < 3}
+                    onClick={handleAddInternalNote}
+                    className="px-3.5 py-1.5 font-medium bg-[#242424] text-white rounded-md disabled:opacity-40 cursor-pointer"
+                  >
+                    Save Internal Note
+                  </button>
+                </div>
+
+                {/* History & Revisions */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-[#E5E5E2] pt-4">
+                  <div className="space-y-2">
+                    <h3 className="font-bold text-[#242424] uppercase">
+                      Audit Review History ({detailApp.reviewHistory?.length ?? 0})
+                    </h3>
+                    <div className="divide-y divide-[#E5E5E2] border border-[#E5E5E2] rounded-md max-h-56 overflow-y-auto">
+                      {(detailApp.reviewHistory ?? []).map((ev) => (
+                        <div key={ev.id} className="p-2.5 space-y-0.5">
+                          <div className="flex justify-between gap-2">
+                            <span className="font-semibold text-[#242424]">
+                              {ev.action.replace(/_/g, ' ')} · {ev.reviewerName}
+                            </span>
+                            <span className="font-mono text-[10px] text-[#5C5C58]">
+                              {formatDateTime(ev.createdAt)}
+                            </span>
+                          </div>
+                          {ev.candidateFeedback && (
+                            <p className="text-[#5C5C58]">Public feedback: {ev.candidateFeedback}</p>
+                          )}
+                          {ev.internalNote && (
+                            <p className="text-[#92400E] bg-[#FFFBEB] px-2 py-1 rounded">
+                              Internal: {ev.internalNote}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <h3 className="font-bold text-[#242424] uppercase">
+                      Preserved Submission Revisions ({detailApp.revisions?.length ?? 0})
+                    </h3>
+                    <div className="divide-y divide-[#E5E5E2] border border-[#E5E5E2] rounded-md max-h-56 overflow-y-auto">
+                      {(detailApp.revisions ?? []).map((rev) => (
+                        <div key={rev.id} className="p-2.5 space-y-0.5">
+                          <div className="flex justify-between gap-2">
+                            <span className="font-semibold text-[#242424]">
+                              Revision v{rev.revisionNumber}
+                            </span>
+                            <span className="font-mono text-[10px] text-[#5C5C58]">
+                              {formatDateTime(rev.createdAt)}
+                            </span>
+                          </div>
+                          <p className="text-[#5C5C58]">{rev.changeSummary}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Lock Confirmation Modal */}
+      {lockConfirmOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E5E5E2] rounded-lg max-w-md w-full p-6 space-y-4">
+            <h2 className="text-base font-bold text-[#242424]">Lock Final Approved Candidate List?</h2>
+            <p className="text-xs text-[#5C5C58]">
+              Locking prevents unauthorized edits or new applications and records an immutable SHA-256 hashed snapshot of all approved candidates.
+            </p>
+            <div>
+              <label className="block text-xs font-medium text-[#242424] mb-1">Snapshot Notes (optional)</label>
+              <input
+                value={lockNotes}
+                onChange={(e) => setLockNotes(e.target.value)}
+                placeholder="e.g. Final cleared list ratified by Committee meeting"
+                className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setLockConfirmOpen(false)}
+                className="px-3.5 py-2 text-xs font-medium border border-[#E5E5E2] rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleLockToggle(true)}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#242424] rounded-md cursor-pointer"
+              >
+                {submitting ? 'Locking…' : 'Confirm Lock & Snapshot'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

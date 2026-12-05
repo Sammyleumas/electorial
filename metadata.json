@@ -1,0 +1,6 @@
+{
+  "name": "DEPT-VOTE — NUESA Faculty Election Platform",
+  "description": "Secure, multi-department electronic student election management platform for the Faculty of Engineering (NUESA). Towards Indigenous Technological Advancement.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
