@@ -1,11 +1,16 @@
 import { z } from 'zod';
 
+export const MATRIC_NUMBER_REGEX = /^ENG\/(COE|CHE|AGE|CIE|MEE|EEE)\/\d{4}\/\d{2,6}$/i;
+
 export const matricNumberSchema = z
   .string()
   .trim()
-  .min(5, 'Enter a valid matriculation number')
+  .min(12, 'Use format ENG/DEPT/YEAR/NUMBER (e.g. ENG/COE/2023/001)')
   .max(32, 'Matriculation number is too long')
-  .regex(/^[A-Za-z0-9/\-_]+$/, 'Matriculation number contains invalid characters')
+  .regex(
+    MATRIC_NUMBER_REGEX,
+    'Invalid matric number format. Use ENG/COE/YEAR/NUMBER, ENG/CHE/YEAR/NUMBER, ENG/AGE/YEAR/NUMBER, ENG/CIE/YEAR/NUMBER, or ENG/MEE/YEAR/NUMBER.'
+  )
   .transform((val) => val.toUpperCase());
 
 export const studentLoginSchema = z.object({
@@ -307,19 +312,26 @@ export const studentRegisterSchema = z.object({
   academicLevel: z.coerce.number().int().optional(),
 });
 
-export const studentPasswordLoginSchema = z.object({
-  email: z
-    .string()
-    .trim()
-    .email('Enter a valid email address')
-    .transform((val) => val.toLowerCase()),
-  password: z.string().min(1, 'Enter your password').max(128),
-  otpCode: z
-    .string()
-    .trim()
-    .regex(/^\d{6}$/, 'OTP must be a 6-digit code')
-    .optional(),
-});
+export const studentPasswordLoginSchema = z
+  .object({
+    matricNumber: matricNumberSchema.optional(),
+    email: z
+      .string()
+      .trim()
+      .email('Enter a valid email address')
+      .transform((val) => val.toLowerCase())
+      .optional(),
+    password: z.string().min(1, 'Enter your password').max(128),
+    otpCode: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'OTP must be a 6-digit code')
+      .optional(),
+  })
+  .refine((d) => Boolean(d.matricNumber || d.email), {
+    message: 'Enter your matriculation number (e.g. ENG/COE/2023/001) or registered email address.',
+    path: ['matricNumber'],
+  });
 
 export const studentOtpRequestSchema = z.object({
   email: z

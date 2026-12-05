@@ -68,7 +68,7 @@ export function HomePage({
               </h1>
 
               <p className="text-base sm:text-lg text-[#5C5C58] leading-relaxed max-w-xl">
-                DEPT-VOTE manages candidate screening, official register verification, administrator-controlled student approval, anonymous balloting, and audited result publication across all five participating departments.
+                DEPT-VOTE manages candidate screening, official register verification, administrator-controlled student approval, anonymous balloting, and audited result publication across all six participating departments.
               </p>
 
               <p className="text-sm text-[#242424] font-medium">
@@ -795,7 +795,7 @@ export function ContactPage() {
                     required
                     value={matric}
                     onChange={(e) => setMatric(e.target.value)}
-                    placeholder="ENG/2023/CVE/009"
+                    placeholder="ENG/CIE/2023/009"
                     className="w-full px-3 py-2 text-sm font-mono border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
                   />
                 </div>

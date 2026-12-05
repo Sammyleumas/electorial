@@ -8,6 +8,7 @@ import {
   verifySessionToken,
 } from '../src/server/crypto.ts';
 import { ElectionEngine } from '../src/server/engine.ts';
+import { matricNumberSchema } from '../src/shared/validation.ts';
 
 function setupClaimedEngine() {
   // Explicitly confirm zero dependency on removed env vars
@@ -66,21 +67,45 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(scrubSensitiveText('OTP code 123456 sent')).not.toContain('123456');
   });
 
-  // 2. Official register lookup & blocking unknown matriculation numbers
-  it('verifies official register lookup and blocks unknown matriculation numbers', async () => {
+  // 2. Official register lookup, Agric Engineering (AGE), matric pattern validation & blocking unknown matrics
+  it('includes Agricultural Engineering (AGE), enforces ENG/DEPT/YEAR/NUMBER pattern, and blocks unknown matrics', async () => {
     const { engine } = setupClaimedEngine();
-    const missing = engine.lookupRegisterForRegistration('ENG/2099/FAKE/999');
+    const overview = engine.getPublicOverview();
+    const codes = overview.departments.map((d) => d.code);
+    expect(codes).toEqual(expect.arrayContaining(['COE', 'CHE', 'AGE', 'CIE', 'MEE']));
+
+    // Valid patterns accepted
+    for (const valid of [
+      'ENG/COE/2021/001',
+      'ENG/CHE/2022/005',
+      'ENG/AGE/2023/028',
+      'ENG/CIE/2023/009',
+      'ENG/MEE/2022/004',
+    ]) {
+      expect(matricNumberSchema.safeParse(valid).success).toBe(true);
+    }
+    // Old reversed pattern & malformed patterns rejected
+    expect(matricNumberSchema.safeParse('ENG/2023/CVE/009').success).toBe(false);
+    expect(matricNumberSchema.safeParse('ENG/CPE/2021/001').success).toBe(false);
+    expect(matricNumberSchema.safeParse('ENG/XYZ/2023/001').success).toBe(false);
+
+    const missing = engine.lookupRegisterForRegistration('ENG/COE/2099/999');
     expect(missing.found).toBe(false);
     expect(missing.official).toBeNull();
 
-    const found = engine.lookupRegisterForRegistration('ENG/2023/CVE/009');
+    const foundAge = engine.lookupRegisterForRegistration('ENG/AGE/2023/028');
+    expect(foundAge.found).toBe(true);
+    expect(foundAge.official?.departmentCode).toBe('AGE');
+    expect(foundAge.official?.departmentName).toBe('Agricultural Engineering');
+
+    const found = engine.lookupRegisterForRegistration('ENG/CIE/2023/009');
     expect(found.found).toBe(true);
     expect(found.alreadyRegistered).toBe(false);
-    expect(found.official?.departmentCode).toBe('CVE');
+    expect(found.official?.departmentCode).toBe('CIE');
 
     await expect(
       engine.registerStudentAccount('student', {
-        matricNumber: 'ENG/2099/FAKE/999',
+        matricNumber: 'ENG/COE/2099/999',
         email: 'fake@gmail.com',
         password: 'StrongPassword#1',
       })
@@ -91,12 +116,13 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
   it('allows registration with any valid email domain (e.g. Gmail) and NEVER auto-approves', async () => {
     const { engine } = setupClaimedEngine();
     const res = await engine.registerStudentAccount('student', {
-      matricNumber: 'ENG/2023/CVE/009',
-      email: 'zainab.personal@gmail.com',
+      matricNumber: 'ENG/AGE/2023/028',
+      email: 'ridwan.personal@gmail.com',
       password: 'StrongPassword#1',
       phone: '+2348099988877',
     });
-    expect(res.user.email).toBe('zainab.personal@gmail.com');
+    expect(res.user.email).toBe('ridwan.personal@gmail.com');
+    expect(res.user.matricNumber).toBe('ENG/AGE/2023/028');
     expect(res.accountStatus).not.toBe('approved');
     expect(['pending_admin_approval', 'pending_verification', 'registered']).toContain(
       res.accountStatus
@@ -107,14 +133,14 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
   it('prevents duplicate student accounts by matriculation number or email address', async () => {
     const { engine } = setupClaimedEngine();
     await engine.registerStudentAccount('student', {
-      matricNumber: 'ENG/2023/CVE/009',
+      matricNumber: 'ENG/CIE/2023/009',
       email: 'unique.zainab@yahoo.com',
       password: 'StrongPassword#1',
     });
 
     await expect(
       engine.registerStudentAccount('student', {
-        matricNumber: 'ENG/2023/CVE/009',
+        matricNumber: 'ENG/CIE/2023/009',
         email: 'another.email@outlook.com',
         password: 'StrongPassword#1',
       })
@@ -122,7 +148,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
 
     await expect(
       engine.registerStudentAccount('student', {
-        matricNumber: 'ENG/2023/CHE/010',
+        matricNumber: 'ENG/CHE/2023/010',
         email: 'unique.zainab@yahoo.com',
         password: 'StrongPassword#1',
       })
@@ -133,7 +159,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
   it('flags discrepancies when self-reported registration details differ from official register without overwriting it', async () => {
     const { engine } = setupClaimedEngine();
     const res = await engine.registerStudentAccount('student', {
-      matricNumber: 'ENG/2023/CVE/009',
+      matricNumber: 'ENG/CIE/2023/009',
       email: 'zainab.personal@gmail.com',
       password: 'StrongPassword#1',
       fullName: 'Different Name Entirely',
@@ -152,7 +178,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
   it('supports student correction requests without allowing direct modification of official records', async () => {
     const { engine, chair } = setupClaimedEngine();
     const reg = await engine.registerStudentAccount('student', {
-      matricNumber: 'ENG/2023/CVE/009',
+      matricNumber: 'ENG/CIE/2023/009',
       email: 'zainab.corr@gmail.com',
       password: 'StrongPassword#1',
     });
@@ -206,7 +232,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     transitionToVotingOpen(engine, chair);
 
     const reg = await engine.registerStudentAccount('student', {
-      matricNumber: 'ENG/2023/CVE/009',
+      matricNumber: 'ENG/CIE/2023/009',
       email: 'zainab.flow@gmail.com',
       password: 'StrongPassword#1',
     });
@@ -292,7 +318,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
   it('authenticates with salted password hash, masks account existence, and locks out after 5 failed attempts', async () => {
     const { engine } = setupClaimedEngine();
     await engine.registerStudentAccount('student', {
-      matricNumber: 'ENG/2023/CVE/009',
+      matricNumber: 'ENG/CIE/2023/009',
       email: 'zainab.auth@gmail.com',
       password: 'CorrectPassword#2026',
     });
@@ -301,7 +327,13 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       email: 'zainab.auth@gmail.com',
       password: 'CorrectPassword#2026',
     });
-    expect(ok.matricNumber).toBe('ENG/2023/CVE/009');
+    expect(ok.matricNumber).toBe('ENG/CIE/2023/009');
+
+    const okByMatric = engine.loginStudentWithPassword('student', {
+      matricNumber: 'ENG/CIE/2023/009',
+      password: 'CorrectPassword#2026',
+    });
+    expect(okByMatric.email).toBe('zainab.auth@gmail.com');
 
     for (let i = 0; i < 5; i++) {
       expect(() =>
@@ -309,7 +341,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
           email: 'zainab.auth@gmail.com',
           password: 'WrongPassword!',
         })
-      ).toThrow(/invalid email address or password/i);
+      ).toThrow(/invalid matriculation number, email address, or password/i);
     }
 
     // 6th attempt returns rate-limit lockout (429) even with correct password
@@ -325,7 +357,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
   it('supports 6-digit OTP verification, login, password recovery, and enforces OTP attempt limits', async () => {
     const { engine } = setupClaimedEngine();
     const reg = await engine.registerStudentAccount('student', {
-      matricNumber: 'ENG/2023/CHE/010',
+      matricNumber: 'ENG/CHE/2023/010',
       email: 'tunde.otp@gmail.com',
       password: 'InitialPassword#1',
     });
@@ -485,7 +517,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(rawBallots.length).toBe(1);
     const serialized = JSON.stringify(rawBallots[0]);
     expect(serialized).not.toContain('stu_001');
-    expect(serialized).not.toContain('ENG/2021/CPE/001');
+    expect(serialized).not.toContain('ENG/COE/2021/001');
     expect(serialized).not.toContain('amina.yusuf');
     expect(rawBallots[0].studentId).toBeUndefined();
     expect(rawBallots[0].matricNumber).toBeUndefined();
@@ -499,9 +531,9 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     // CSV duplicate preview
     const csv = [
       'full_name,matric_number,department_code,academic_level,email,phone',
-      'Duplicate Existing,ENG/2021/CPE/001,CPE,500,dup1@nuesa.edu.ng,+2348011111111',
-      'New Student One,ENG/2025/EEE/101,EEE,100,new1@gmail.com,+2348011111112',
-      'Duplicate In File,ENG/2025/EEE/101,EEE,100,new2@gmail.com,+2348011111113',
+      'Duplicate Existing,ENG/COE/2021/001,COE,500,dup1@nuesa.edu.ng,+2348011111111',
+      'New Student One,ENG/AGE/2025/101,AGE,100,new1@gmail.com,+2348011111112',
+      'Duplicate In File,ENG/AGE/2025/101,AGE,100,new2@gmail.com,+2348011111113',
     ].join('\n');
     const preview = engine.previewStudentCsv(superAdmin, csv);
     expect(preview.validCount).toBe(1);

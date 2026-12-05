@@ -102,9 +102,9 @@ interface CsvPreview {
 }
 
 const SAMPLE_CSV = `full_name,matric_number,department_code,academic_level,email,phone
-Chibuzo Ezeaku,ENG/2025/CPE/101,CPE,100,chibuzo.ezeaku@nuesa.edu.ng,+2348039990001
-Suleiman Musa,ENG/2024/EEE/102,EEE,200,suleiman.musa@nuesa.edu.ng,+2348039990002
-Duplicate Test,ENG/2021/CPE/001,CPE,500,dup@nuesa.edu.ng,+2348039990003`;
+Chibuzo Ezeaku,ENG/COE/2025/101,COE,100,chibuzo.ezeaku@nuesa.edu.ng,+2348039990001
+Suleiman Musa,ENG/AGE/2024/102,AGE,200,suleiman.musa@nuesa.edu.ng,+2348039990002
+Duplicate Test,ENG/COE/2021/001,COE,500,dup@nuesa.edu.ng,+2348039990003`;
 
 export function AdminPortal({
   user,

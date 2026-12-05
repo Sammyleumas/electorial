@@ -32,6 +32,7 @@ export function StudentOrCandidateLoginPage({
 }: LoginProps & { mode: 'student' | 'candidate' }) {
   const [authTab, setAuthTab] = useState<'login' | 'signup' | 'recovery'>('login');
   const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
+  const [loginIdType, setLoginIdType] = useState<'matric' | 'email'>('matric');
 
   // Shared / Login state
   const [email, setEmail] = useState('');
@@ -76,9 +77,11 @@ export function StudentOrCandidateLoginPage({
   };
 
   const handleLookupRegister = async () => {
-    const cleaned = matricNumber.trim();
-    if (cleaned.length < 4) {
-      setError('Enter your matriculation number first (e.g. ENG/2023/CVE/009).');
+    const cleaned = matricNumber.trim().toUpperCase();
+    if (!/^ENG\/(COE|CHE|AGE|CIE|MEE|EEE)\/\d{4}\/\d{2,6}$/.test(cleaned)) {
+      setError(
+        'Invalid matric number format. Use ENG/COE/YEAR/NUMBER, ENG/CHE/YEAR/NUMBER, ENG/AGE/YEAR/NUMBER, ENG/CIE/YEAR/NUMBER, or ENG/MEE/YEAR/NUMBER.'
+      );
       return;
     }
     resetMessages();
@@ -232,13 +235,21 @@ export function StudentOrCandidateLoginPage({
         onSuccess(res.user);
       } else {
         const endpoint = isStudent ? '/api/auth/student/login' : '/api/auth/candidate/login';
+        const loginPayload =
+          loginIdType === 'matric'
+            ? {
+                matricNumber: matricNumber.trim().toUpperCase(),
+                password,
+                otpCode: otpCode.trim() || undefined,
+              }
+            : {
+                email: email.trim(),
+                password,
+                otpCode: otpCode.trim() || undefined,
+              };
         const res = await apiFetch<{ token: string; user: AuthSessionUser }>(endpoint, {
           method: 'POST',
-          body: {
-            email: email.trim(),
-            password,
-            otpCode: otpCode.trim() || undefined,
-          },
+          body: loginPayload,
         });
         setSessionToken(res.token);
         onSuccess(res.user);
@@ -274,7 +285,7 @@ export function StudentOrCandidateLoginPage({
               : authTab === 'recovery'
                 ? 'Request a 6-digit one-time verification code to reset your account password securely.'
                 : isStudent
-                  ? 'Sign in with your registered email address and password (or OTP). Matriculation-number-only login is disabled.'
+                  ? 'Sign in with your matriculation number (e.g. ENG/COE/2023/001) or registered email and password.'
                   : 'Candidate nomination is separate from voter approval. Sign in with your registered student account.'}
           </p>
         </div>
@@ -342,7 +353,8 @@ export function StudentOrCandidateLoginPage({
                       setMatricNumber(e.target.value);
                       setLookupResult(null);
                     }}
-                    placeholder="e.g. ENG/2023/CVE/009"
+                    placeholder="e.g. ENG/COE/2023/001"
+                    pattern="^[Ee][Nn][Gg]/([Cc][Oo][Ee]|[Cc][Hh][Ee]|[Aa][Gg][Ee]|[Cc][Ii][Ee]|[Mm][Ee][Ee]|[Ee][Ee][Ee])/\d{4}/\d{2,6}$"
                     className="flex-1 px-3 py-2.5 text-sm font-mono uppercase border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
                   />
                   <button
@@ -355,6 +367,9 @@ export function StudentOrCandidateLoginPage({
                     {lookupLoading ? 'Checking…' : 'Check'}
                   </button>
                 </div>
+                <p className="text-[11px] text-[#5C5C58] mt-1.5 font-mono leading-relaxed">
+                  Patterns: ENG/COE/Year/No • ENG/CHE/Year/No • ENG/AGE/Year/No • ENG/CIE/Year/No • ENG/MEE/Year/No
+                </p>
               </div>
 
               {lookupResult?.found && lookupResult.official && (
@@ -376,24 +391,70 @@ export function StudentOrCandidateLoginPage({
             </>
           )}
 
-          <div>
-            <label className="block text-xs font-medium text-[#242424] mb-1.5">
-              Email Address
-            </label>
-            <input
-              required
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@gmail.com or you@nuesa.edu.ng"
-              className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
-            />
-            {authTab === 'signup' && (
-              <p className="text-[11px] text-[#5C5C58] mt-1">
-                Any valid email address is accepted (Gmail, Yahoo, Outlook, or university email).
+          {authTab === 'login' && loginMethod === 'password' && loginIdType === 'matric' ? (
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-medium text-[#242424]">
+                  Matriculation Number
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginIdType('email');
+                    resetMessages();
+                  }}
+                  className="text-[11px] text-[#5C5C58] hover:text-[#242424] underline cursor-pointer"
+                >
+                  Use email instead
+                </button>
+              </div>
+              <input
+                required
+                value={matricNumber}
+                onChange={(e) => setMatricNumber(e.target.value)}
+                placeholder="ENG/COE/2023/001"
+                pattern="^[Ee][Nn][Gg]/([Cc][Oo][Ee]|[Cc][Hh][Ee]|[Aa][Gg][Ee]|[Cc][Ii][Ee]|[Mm][Ee][Ee]|[Ee][Ee][Ee])/\d{4}/\d{2,6}$"
+                title="Use ENG/COE/YEAR/NUMBER, ENG/CHE/YEAR/NUMBER, ENG/AGE/YEAR/NUMBER, ENG/CIE/YEAR/NUMBER, or ENG/MEE/YEAR/NUMBER"
+                className="w-full px-3 py-2.5 text-sm font-mono uppercase border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
+              />
+              <p className="text-[11px] text-[#5C5C58] mt-1 font-mono leading-relaxed">
+                COE (Computer) • CHE (Chemical) • AGE (Agric) • CIE (Civil) • MEE (Mechanical)
               </p>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-medium text-[#242424]">
+                  Email Address
+                </label>
+                {authTab === 'login' && loginMethod === 'password' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginIdType('matric');
+                      resetMessages();
+                    }}
+                    className="text-[11px] text-[#5C5C58] hover:text-[#242424] underline cursor-pointer"
+                  >
+                    Use matric number instead
+                  </button>
+                )}
+              </div>
+              <input
+                required
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@gmail.com or you@nuesa.edu.ng"
+                className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
+              />
+              {authTab === 'signup' && (
+                <p className="text-[11px] text-[#5C5C58] mt-1">
+                  Any valid email address is accepted (Gmail, Yahoo, Outlook, or university email).
+                </p>
+              )}
+            </div>
+          )}
 
           {authTab === 'login' && (
             <div className="flex items-center justify-between text-xs">
@@ -796,7 +857,7 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
               >
                 <option value="chairperson@nuesa.edu.ng">Election Chairperson (chairperson@nuesa.edu.ng)</option>
                 <option value="superadmin@nuesa.edu.ng">Super Administrator (superadmin@nuesa.edu.ng)</option>
-                <option value="registration@nuesa.edu.ng">Registration Officer — CPE (registration@nuesa.edu.ng)</option>
+                <option value="registration@nuesa.edu.ng">Registration Officer — COE (registration@nuesa.edu.ng)</option>
                 <option value="candidates@nuesa.edu.ng">Candidate Officer (candidates@nuesa.edu.ng)</option>
                 <option value="technical@nuesa.edu.ng">Technical Officer (technical@nuesa.edu.ng)</option>
                 <option value="results@nuesa.edu.ng">Results Officer (results@nuesa.edu.ng)</option>

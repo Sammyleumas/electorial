@@ -447,45 +447,50 @@ export class ElectionEngine {
         name: 'Faculty of Engineering',
         tagline: 'Towards Indigenous Technological Advancement.',
         description:
-          'The Nigerian Universities Engineering Students Association (NUESA) Faculty Chapter coordinates academic representation, technical innovation projects, student welfare, and transparent democratic governance across five accredited engineering departments.',
+          'The Nigerian Universities Engineering Students Association (NUESA) Faculty Chapter coordinates academic representation, technical innovation projects, student welfare, and transparent democratic governance across six accredited engineering departments.',
         deanName: 'Prof. Adebayo O. Ogunleye, FNSE',
       },
     ];
 
     this.departments = [
-      { id: 'dept_cve', facultyId: facId, code: 'CVE', name: 'Civil Engineering', hodName: 'Dr. Chinedu Okeke', description: 'Structural design, geotechnical engineering, highway systems, water resources, and sustainable construction.' },
+      { id: 'dept_cve', facultyId: facId, code: 'CIE', name: 'Civil Engineering', hodName: 'Dr. Chinedu Okeke', description: 'Structural design, geotechnical engineering, highway systems, water resources, and sustainable construction.' },
       { id: 'dept_mee', facultyId: facId, code: 'MEE', name: 'Mechanical Engineering', hodName: 'Dr. Ibrahim Musa', description: 'Thermodynamics, manufacturing processes, robotics, materials science, and energy systems.' },
       { id: 'dept_eee', facultyId: facId, code: 'EEE', name: 'Electrical & Electronics Engineering', hodName: 'Prof. Funmilayo Adeyemi', description: 'Power systems, control engineering, telecommunications, and power electronics.' },
-      { id: 'dept_cpe', facultyId: facId, code: 'CPE', name: 'Computer Engineering', hodName: 'Dr. Tunde Bakare', description: 'Embedded systems, digital hardware design, computer networks, and software engineering.' },
+      { id: 'dept_cpe', facultyId: facId, code: 'COE', name: 'Computer Engineering', hodName: 'Dr. Tunde Bakare', description: 'Embedded systems, digital hardware design, computer networks, and software engineering.' },
       { id: 'dept_che', facultyId: facId, code: 'CHE', name: 'Chemical Engineering', hodName: 'Dr. Ngozi Nwosu', description: 'Process design, reaction kinetics, biochemical systems, and industrial environmental engineering.' },
+      { id: 'dept_age', facultyId: facId, code: 'AGE', name: 'Agricultural Engineering', hodName: 'Dr. Musibau Adeyemi', description: 'Farm power and machinery, soil and water conservation, irrigation systems, post-harvest processing, and biosystems engineering.' },
     ];
 
     const seedStudentsRaw: Array<[string, string, string, number, string, string]> = [
-      ['ENG/2021/CPE/001', 'Amina Yusuf', 'dept_cpe', 500, 'amina.yusuf@nuesa.edu.ng', '+2348031000001'],
-      ['ENG/2021/EEE/002', 'Chukwudi Okafor', 'dept_eee', 500, 'chukwudi.okafor@nuesa.edu.ng', '+2348031000002'],
-      ['ENG/2022/CVE/003', 'Temitope Adewale', 'dept_cve', 400, 'temitope.adewale@nuesa.edu.ng', '+2348031000003'],
-      ['ENG/2022/MEE/004', 'Sadiq Bello', 'dept_mee', 400, 'sadiq.bello@nuesa.edu.ng', '+2348031000004'],
-      ['ENG/2022/CHE/005', 'Nneka Eze', 'dept_che', 400, 'nneka.eze@nuesa.edu.ng', '+2348031000005'],
-      ['ENG/2022/CPE/006', 'Oluwaseun Balogun', 'dept_cpe', 400, 'seun.balogun@nuesa.edu.ng', '+2348031000006'],
-      ['ENG/2022/EEE/007', 'Fatima Abdullahi', 'dept_eee', 400, 'fatima.abdullahi@nuesa.edu.ng', '+2348031000007'],
-      ['ENG/2023/MEE/008', 'Daniel Udoh', 'dept_mee', 300, 'daniel.udoh@nuesa.edu.ng', '+2348031000008'],
-      ['ENG/2023/CVE/009', 'Zainab Lawal', 'dept_cve', 300, 'zainab.lawal@nuesa.edu.ng', '+2348031000009'],
-      ['ENG/2023/CHE/010', 'Emeka Nwankwo', 'dept_che', 300, 'emeka.nwankwo@nuesa.edu.ng', '+2348031000010'],
-      ['ENG/2023/CPE/011', 'Grace Oladipo', 'dept_cpe', 300, 'grace.oladipo@nuesa.edu.ng', '+2348031000011'],
-      ['ENG/2023/EEE/012', 'Yusuf Danjuma', 'dept_eee', 300, 'yusuf.danjuma@nuesa.edu.ng', '+2348031000012'],
-      ['ENG/2024/CVE/013', 'Ifeoma Obi', 'dept_cve', 200, 'ifeoma.obi@nuesa.edu.ng', '+2348031000013'],
-      ['ENG/2024/MEE/014', 'Tobi Fashola', 'dept_mee', 200, 'tobi.fashola@nuesa.edu.ng', '+2348031000014'],
-      ['ENG/2024/CHE/015', 'Halima Sani', 'dept_che', 200, 'halima.sani@nuesa.edu.ng', '+2348031000015'],
-      ['ENG/2024/CPE/016', 'Samuel Akpan', 'dept_cpe', 200, 'samuel.akpan@nuesa.edu.ng', '+2348031000016'],
-      ['ENG/2024/EEE/017', 'Blessing Ogbonna', 'dept_eee', 200, 'blessing.ogbonna@nuesa.edu.ng', '+2348031000017'],
-      ['ENG/2025/CVE/018', 'Kelechi Nnaji', 'dept_cve', 100, 'kelechi.nnaji@nuesa.edu.ng', '+2348031000018'],
-      ['ENG/2025/MEE/019', 'Mariam Aliyu', 'dept_mee', 100, 'mariam.aliyu@nuesa.edu.ng', '+2348031000019'],
-      ['ENG/2025/CPE/020', 'David Ogunbiyi', 'dept_cpe', 100, 'david.ogunbiyi@nuesa.edu.ng', '+2348031000020'],
-      ['ENG/2021/CVE/021', 'Babatunde Ajayi', 'dept_cve', 500, 'babatunde.ajayi@nuesa.edu.ng', '+2348031000021'],
-      ['ENG/2021/MEE/022', 'Chidinma Umeh', 'dept_mee', 500, 'chidinma.umeh@nuesa.edu.ng', '+2348031000022'],
-      ['ENG/2021/CHE/023', 'Kabiru Garba', 'dept_che', 500, 'kabiru.garba@nuesa.edu.ng', '+2348031000023'],
-      ['ENG/2022/CPE/024', 'Esther Adebisi', 'dept_cpe', 400, 'esther.adebisi@nuesa.edu.ng', '+2348031000024'],
-      ['ENG/2023/EEE/025', 'Peter Ibeh', 'dept_eee', 300, 'peter.ibeh@nuesa.edu.ng', '+2348031000025'],
+      ['ENG/COE/2021/001', 'Amina Yusuf', 'dept_cpe', 500, 'amina.yusuf@nuesa.edu.ng', '+2348031000001'],
+      ['ENG/EEE/2021/002', 'Chukwudi Okafor', 'dept_eee', 500, 'chukwudi.okafor@nuesa.edu.ng', '+2348031000002'],
+      ['ENG/CIE/2022/003', 'Temitope Adewale', 'dept_cve', 400, 'temitope.adewale@nuesa.edu.ng', '+2348031000003'],
+      ['ENG/MEE/2022/004', 'Sadiq Bello', 'dept_mee', 400, 'sadiq.bello@nuesa.edu.ng', '+2348031000004'],
+      ['ENG/CHE/2022/005', 'Nneka Eze', 'dept_che', 400, 'nneka.eze@nuesa.edu.ng', '+2348031000005'],
+      ['ENG/COE/2022/006', 'Oluwaseun Balogun', 'dept_cpe', 400, 'seun.balogun@nuesa.edu.ng', '+2348031000006'],
+      ['ENG/EEE/2022/007', 'Fatima Abdullahi', 'dept_eee', 400, 'fatima.abdullahi@nuesa.edu.ng', '+2348031000007'],
+      ['ENG/MEE/2023/008', 'Daniel Udoh', 'dept_mee', 300, 'daniel.udoh@nuesa.edu.ng', '+2348031000008'],
+      ['ENG/CIE/2023/009', 'Zainab Lawal', 'dept_cve', 300, 'zainab.lawal@nuesa.edu.ng', '+2348031000009'],
+      ['ENG/CHE/2023/010', 'Emeka Nwankwo', 'dept_che', 300, 'emeka.nwankwo@nuesa.edu.ng', '+2348031000010'],
+      ['ENG/COE/2023/011', 'Grace Oladipo', 'dept_cpe', 300, 'grace.oladipo@nuesa.edu.ng', '+2348031000011'],
+      ['ENG/EEE/2023/012', 'Yusuf Danjuma', 'dept_eee', 300, 'yusuf.danjuma@nuesa.edu.ng', '+2348031000012'],
+      ['ENG/CIE/2024/013', 'Ifeoma Obi', 'dept_cve', 200, 'ifeoma.obi@nuesa.edu.ng', '+2348031000013'],
+      ['ENG/MEE/2024/014', 'Tobi Fashola', 'dept_mee', 200, 'tobi.fashola@nuesa.edu.ng', '+2348031000014'],
+      ['ENG/CHE/2024/015', 'Halima Sani', 'dept_che', 200, 'halima.sani@nuesa.edu.ng', '+2348031000015'],
+      ['ENG/COE/2024/016', 'Samuel Akpan', 'dept_cpe', 200, 'samuel.akpan@nuesa.edu.ng', '+2348031000016'],
+      ['ENG/EEE/2024/017', 'Blessing Ogbonna', 'dept_eee', 200, 'blessing.ogbonna@nuesa.edu.ng', '+2348031000017'],
+      ['ENG/CIE/2025/018', 'Kelechi Nnaji', 'dept_cve', 100, 'kelechi.nnaji@nuesa.edu.ng', '+2348031000018'],
+      ['ENG/MEE/2025/019', 'Mariam Aliyu', 'dept_mee', 100, 'mariam.aliyu@nuesa.edu.ng', '+2348031000019'],
+      ['ENG/COE/2025/020', 'David Ogunbiyi', 'dept_cpe', 100, 'david.ogunbiyi@nuesa.edu.ng', '+2348031000020'],
+      ['ENG/CIE/2021/021', 'Babatunde Ajayi', 'dept_cve', 500, 'babatunde.ajayi@nuesa.edu.ng', '+2348031000021'],
+      ['ENG/MEE/2021/022', 'Chidinma Umeh', 'dept_mee', 500, 'chidinma.umeh@nuesa.edu.ng', '+2348031000022'],
+      ['ENG/CHE/2021/023', 'Kabiru Garba', 'dept_che', 500, 'kabiru.garba@nuesa.edu.ng', '+2348031000023'],
+      ['ENG/COE/2022/024', 'Esther Adebisi', 'dept_cpe', 400, 'esther.adebisi@nuesa.edu.ng', '+2348031000024'],
+      ['ENG/EEE/2023/025', 'Peter Ibeh', 'dept_eee', 300, 'peter.ibeh@nuesa.edu.ng', '+2348031000025'],
+      ['ENG/AGE/2021/026', 'Abdulrahman Salami', 'dept_age', 500, 'abdulrahman.salami@nuesa.edu.ng', '+2348031000026'],
+      ['ENG/AGE/2022/027', 'Chiamaka Okafor', 'dept_age', 400, 'chiamaka.okafor@nuesa.edu.ng', '+2348031000027'],
+      ['ENG/AGE/2023/028', 'Ridwan Akinola', 'dept_age', 300, 'ridwan.akinola@nuesa.edu.ng', '+2348031000028'],
+      ['ENG/AGE/2024/029', 'Deborah Ezekiel', 'dept_age', 200, 'deborah.ezekiel@nuesa.edu.ng', '+2348031000029'],
     ];
 
     this.students = seedStudentsRaw.map(([matric, name, deptId, level, email, phone], idx) => {
@@ -573,7 +578,7 @@ export class ElectionEngine {
       title: '2025/2026 NUESA Faculty General Election',
       academicSession: '2025/2026',
       description:
-        'Annual faculty-wide executive election for the Nigerian Universities Engineering Students Association (NUESA), open to all verified undergraduate students across the five participating engineering departments.',
+        'Annual faculty-wide executive election for the Nigerian Universities Engineering Students Association (NUESA), open to all verified undergraduate students across the six participating engineering departments.',
       guidelines: [
         '1. Only students listed on the official Faculty of Engineering register submitted by Heads of Departments are eligible to accredit and vote.',
         '2. Voter accreditation must be completed before the announced accreditation deadline. No voting access codes are issued after close.',
@@ -4517,13 +4522,19 @@ export class ElectionEngine {
    */
   loginStudentWithPassword(
     kind: 'student' | 'candidate',
-    input: { email: string; password: string; otpCode?: string }
+    input: { matricNumber?: string; email?: string; password: string; otpCode?: string }
   ): AuthSessionUser {
-    const GENERIC_ERR = 'Invalid email address or password. Check your details or use Account Recovery.';
-    const normEmail = input.email.trim().toLowerCase();
+    const GENERIC_ERR =
+      'Invalid matriculation number, email address, or password. Check your details or use Account Recovery.';
+    const normMatric = input.matricNumber?.trim().toUpperCase() || '';
+    const normEmail = input.email?.trim().toLowerCase() || '';
+    const bucketKey = normMatric || normEmail;
+    if (!bucketKey) {
+      throw new DomainError(GENERIC_ERR, 400);
+    }
     const nowMs = this.now().getTime();
 
-    const bucket = this.loginFailedBuckets.get(normEmail);
+    const bucket = this.loginFailedBuckets.get(bucketKey);
     if (bucket?.lockedUntilMs && bucket.lockedUntilMs > nowMs) {
       const waitSec = Math.ceil((bucket.lockedUntilMs - nowMs) / 1000);
       throw new DomainError(
@@ -4532,15 +4543,26 @@ export class ElectionEngine {
       );
     }
 
-    const account = this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail);
+    let account = normEmail
+      ? this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail)
+      : undefined;
+    if (!account && normMatric) {
+      const matchedStudent = this.students.find(
+        (s) => s.matricNumber.toUpperCase() === normMatric
+      );
+      if (matchedStudent) {
+        account = this.studentAccounts.find((a) => a.studentId === matchedStudent.id);
+      }
+    }
+
     if (!account || !account.passwordHash || !account.passwordSalt) {
-      this.recordFailedStudentLogin(normEmail, nowMs);
+      this.recordFailedStudentLogin(bucketKey, nowMs);
       throw new DomainError(GENERIC_ERR, 401);
     }
 
     const valid = verifyPasswordWithSalt(input.password, account.passwordHash, account.passwordSalt);
     if (!valid) {
-      this.recordFailedStudentLogin(normEmail, nowMs);
+      this.recordFailedStudentLogin(bucketKey, nowMs);
       throw new DomainError(GENERIC_ERR, 401);
     }
 
@@ -4558,7 +4580,7 @@ export class ElectionEngine {
       this.consumeOtpChallenge(account, 'login', input.otpCode);
     }
 
-    this.loginFailedBuckets.delete(normEmail);
+    this.loginFailedBuckets.delete(bucketKey);
 
     const official = this.students.find((s) => s.id === account.studentId);
     if (!official) {

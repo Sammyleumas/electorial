@@ -841,7 +841,7 @@ export function CandidatePortal({
                             <input
                               value={matricInput}
                               onChange={(e) => setMatricInput(e.target.value)}
-                              placeholder="e.g. ENG/2022/CPE/006"
+                              placeholder="e.g. ENG/COE/2022/006"
                               className="w-full px-3 py-2 text-sm font-mono border border-[#E5E5E2] rounded-md"
                             />
                           </div>

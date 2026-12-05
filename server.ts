@@ -261,8 +261,11 @@ export function createApp() {
   app.get('/api/auth/register/lookup', rateLimit(40, 5 * 60 * 1000), (req, res) => {
     try {
       const matric = typeof req.query.matricNumber === 'string' ? req.query.matricNumber.trim() : '';
-      if (matric.length < 4 || matric.length > 40) {
-        res.status(400).json({ error: 'Enter a valid matriculation number to check the official register.' });
+      if (matric.length < 12 || matric.length > 32) {
+        res.status(400).json({
+          error:
+            'Use format ENG/DEPT/YEAR/NUMBER (e.g. ENG/COE/2023/001, ENG/CHE/2023/010, ENG/AGE/2023/028, ENG/CIE/2023/009, ENG/MEE/2023/008).',
+        });
         return;
       }
       res.json(electionEngine.lookupRegisterForRegistration(matric));
