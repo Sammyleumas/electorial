@@ -3,7 +3,6 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
 import {
   isVotingCodePepperConfigured,
   MissingPepperConfigError,
@@ -1241,6 +1240,7 @@ async function startServer() {
   const distDir = path.resolve(__dirname, 'dist');
 
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1267,9 +1267,11 @@ async function startServer() {
   });
 }
 
-// Only start HTTP server when executed directly (allows importing createApp in tests)
+// Only start HTTP server when executed directly (not when imported by tests or Vercel serverless)
 const isMainModule =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+  !process.env.VERCEL &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
 if (isMainModule) {
   startServer().catch((err) => {
     console.error('Failed to start DEPT-VOTE server:', err);
