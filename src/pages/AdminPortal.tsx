@@ -23,12 +23,14 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AdminCandidatesModule } from '../components/AdminCandidatesModule.tsx';
+import { AdminCountdownControls } from '../components/AdminCountdownControls.tsx';
 import {
   AdminPasswordChangeCard,
   AdminRolesTable,
 } from '../components/AdminPasswordManager.tsx';
 import { AdminVerificationModule } from '../components/AdminVerificationModule.tsx';
 import { NuesaLogo, StatusText } from '../components/Brand.tsx';
+import { OfficialResultCertificate } from '../components/OfficialResultCertificate.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch, downloadAuthenticatedCsv, formatDateTime } from '../lib/api.ts';
 import {
@@ -158,6 +160,7 @@ export function AdminPortal({
   // Results & Audit
   const [resultsReport, setResultsReport] = useState<ResultPublicationReport | null>(null);
   const [resultsLockedMsg, setResultsLockedMsg] = useState<string | null>(null);
+  const [showDeclarationSheet, setShowDeclarationSheet] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [adminRoles, setAdminRoles] = useState<AdminUserAccount[]>([]);
   const [mustChangePassword, setMustChangePassword] = useState(
@@ -1057,6 +1060,17 @@ export function AdminPortal({
                     </div>
                   </div>
 
+                  <AdminCountdownControls
+                    election={dashboard.election}
+                    serverTimeIso={dashboard.integrations.serverTimeIso}
+                    canManage={can('manage_elections')}
+                    onSaved={async (msg) => {
+                      flash(msg);
+                      await loadDashboard();
+                      onDataChanged();
+                    }}
+                  />
+
                   <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-4">
                     <h2 className="text-base font-bold text-[#242424]">Election & Ballot Policy Settings</h2>
                     <div className="divide-y divide-[#E5E5E2] text-sm">
@@ -1209,7 +1223,7 @@ export function AdminPortal({
                     </div>
                   ) : resultsReport ? (
                     <div className="space-y-6">
-                      <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-4">
+                      <div className={`bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-4 ${showDeclarationSheet ? 'no-print' : ''}`}>
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div>
                             <h2 className="text-lg font-bold text-[#242424]">Results Reconciliation & Publication</h2>
@@ -1251,11 +1265,29 @@ export function AdminPortal({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => window.print()}
+                                  onClick={() => setShowDeclarationSheet((prev) => !prev)}
+                                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border rounded-md cursor-pointer ${
+                                    showDeclarationSheet
+                                      ? 'border-[#242424] bg-[#242424] text-white'
+                                      : 'border-[#E5E5E2] bg-white text-[#242424] hover:border-[#242424]'
+                                  }`}
+                                >
+                                  {showDeclarationSheet ? 'Standard Tally View' : 'Declaration Sheet'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!showDeclarationSheet) {
+                                      setShowDeclarationSheet(true);
+                                      window.setTimeout(() => window.print(), 80);
+                                    } else {
+                                      window.print();
+                                    }
+                                  }}
                                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
                                 >
                                   <Printer className="w-3.5 h-3.5" />
-                                  Print PDF
+                                  Print Declaration PDF
                                 </button>
                               </>
                             )}
@@ -1296,35 +1328,39 @@ export function AdminPortal({
                         </div>
                       </div>
 
-                      {resultsReport.positions.map((pos) => (
-                        <div key={pos.positionId} className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
-                          <div className="px-5 py-3 bg-[#F7F7F5] border-b border-[#E5E5E2] flex justify-between gap-2 text-xs">
-                            <span className="font-bold text-sm text-[#242424]">{pos.positionTitle}</span>
-                            <span className="font-mono text-[#5C5C58]">Abstentions: {pos.abstentionCount}</span>
+                      {showDeclarationSheet ? (
+                        <OfficialResultCertificate report={resultsReport} />
+                      ) : (
+                        resultsReport.positions.map((pos) => (
+                          <div key={pos.positionId} className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
+                            <div className="px-5 py-3 bg-[#F7F7F5] border-b border-[#E5E5E2] flex justify-between gap-2 text-xs">
+                              <span className="font-bold text-sm text-[#242424]">{pos.positionTitle}</span>
+                              <span className="font-mono text-[#5C5C58]">Abstentions: {pos.abstentionCount}</span>
+                            </div>
+                            <table className="w-full text-xs text-left">
+                              <tbody className="divide-y divide-[#E5E5E2]">
+                                {pos.entries.map((e, i) => (
+                                  <tr key={i}>
+                                    <td className="py-3 px-5 font-semibold text-[#242424]">
+                                      {e.displayName} <span className="font-mono text-[#5C5C58] font-normal">({e.departmentCode})</span>
+                                    </td>
+                                    <td className="py-3 px-4 font-mono tabular-nums text-right">
+                                      {pos.ballotMode === 'uncontested'
+                                        ? `YES ${e.yesCount} / NO ${e.noCount} (${e.percentage}%)`
+                                        : `${e.voteCount} votes (${e.percentage}%)`}
+                                    </td>
+                                    <td className="py-3 px-5 text-right">
+                                      {e.outcome === 'elected' && <StatusText tone="success" label="Elected" />}
+                                      {e.outcome === 'tied' && <StatusText tone="warning" label="Tied — Not Elected" />}
+                                      {e.outcome === 'not_elected' && <StatusText tone="neutral" label="Not Elected" />}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
                           </div>
-                          <table className="w-full text-xs text-left">
-                            <tbody className="divide-y divide-[#E5E5E2]">
-                              {pos.entries.map((e, i) => (
-                                <tr key={i}>
-                                  <td className="py-3 px-5 font-semibold text-[#242424]">
-                                    {e.displayName} <span className="font-mono text-[#5C5C58] font-normal">({e.departmentCode})</span>
-                                  </td>
-                                  <td className="py-3 px-4 font-mono tabular-nums text-right">
-                                    {pos.ballotMode === 'uncontested'
-                                      ? `YES ${e.yesCount} / NO ${e.noCount} (${e.percentage}%)`
-                                      : `${e.voteCount} votes (${e.percentage}%)`}
-                                  </td>
-                                  <td className="py-3 px-5 text-right">
-                                    {e.outcome === 'elected' && <StatusText tone="success" label="Elected" />}
-                                    {e.outcome === 'tied' && <StatusText tone="warning" label="Tied — Not Elected" />}
-                                    {e.outcome === 'not_elected' && <StatusText tone="neutral" label="Not Elected" />}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      ))}
+                        ))
+                      )}
                     </div>
                   ) : (
                     <p className="text-xs text-[#5C5C58]">Loading reconciliation report…</p>
@@ -1342,17 +1378,18 @@ export function AdminPortal({
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                       {[
-                        ['Supabase DB & Storage', dashboard.integrations.supabaseConfigured],
-                        ['Resend Email & OTP', dashboard.integrations.resendConfigured],
-                        ['Termii SMS & OTP', dashboard.integrations.termiiConfigured],
+                        ['Supabase DB & Storage', dashboard.integrations.supabaseConfigured, false],
+                        ['Resend Email & OTP', dashboard.integrations.resendConfigured, false],
+                        ['Termii SMS & OTP (Optional)', dashboard.integrations.termiiConfigured, true],
                         [
                           dashboard.integrations.otpRequired
                             ? 'Login OTP (Enforced)'
                             : 'Login OTP (Optional)',
                           dashboard.integrations.otpEmailAvailable ||
                             dashboard.integrations.otpSmsAvailable,
+                          !dashboard.integrations.otpRequired,
                         ],
-                      ].map(([label, ok]) => (
+                      ].map(([label, ok, isOptional]) => (
                         <div key={label as string} className="p-3 border border-[#E5E5E2] rounded bg-[#F7F7F5]">
                           <p className="font-medium text-[#242424]">{label as string}</p>
                           <p className="mt-1">
@@ -1360,6 +1397,8 @@ export function AdminPortal({
                               <span className="inline-flex items-center gap-1 text-[#1E822C] font-medium">
                                 <CheckCircle2 className="w-3 h-3" /> Configured
                               </span>
+                            ) : isOptional ? (
+                              <span className="text-[#5C5C58] font-medium">Not configured (optional)</span>
                             ) : (
                               <span className="text-[#92400E] font-medium">Needs credentials in .env</span>
                             )}

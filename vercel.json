@@ -2,6 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "env": {
+    "DEPT_VOTE_STATE_FILE": "disabled"
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",

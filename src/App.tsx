@@ -17,6 +17,8 @@ import {
   type PublicOverviewData,
 } from './pages/PublicHomeAndInfo.tsx';
 import { PublicResultsPage } from './pages/PublicResultsPage.tsx';
+import { PublicTurnoutPage } from './pages/PublicTurnoutPage.tsx';
+import { ReceiptVerifierPage } from './pages/ReceiptVerifierPage.tsx';
 import { StudentPortal } from './pages/StudentPortal.tsx';
 import type { AuthSessionUser, PublicCandidateProfile } from './shared/types.ts';
 
@@ -42,6 +44,13 @@ function parseAppRoute(): {
     const id = decodeURIComponent(raw.slice('candidates/'.length));
     if (id) return { route: { page: 'candidate-detail', candidateId: id } };
   }
+  if (raw === 'verify-receipt') {
+    return { route: { page: 'verify-receipt' } };
+  }
+  if (raw.startsWith('verify-receipt/')) {
+    const initialCode = decodeURIComponent(raw.slice('verify-receipt/'.length));
+    return { route: { page: 'verify-receipt', initialCode: initialCode || undefined } };
+  }
   const simplePages: AppRoute['page'][] = [
     'about',
     'election-info',
@@ -52,6 +61,8 @@ function parseAppRoute(): {
     'announcements',
     'contact',
     'results',
+    'turnout',
+    'verify-receipt',
     'login-student',
     'login-candidate',
     'login-admin',
@@ -74,6 +85,11 @@ function toHash(route: AppRoute): string {
   if (route.page === 'candidate-detail') {
     return `#/candidates/${encodeURIComponent(route.candidateId)}`;
   }
+  if (route.page === 'verify-receipt') {
+    return route.initialCode
+      ? `#/verify-receipt/${encodeURIComponent(route.initialCode)}`
+      : '#/verify-receipt';
+  }
   return `#/${route.page}`;
 }
 
@@ -84,6 +100,7 @@ export default function App() {
     'overview' | 'candidates' | 'verification'
   >(initialParsed.adminInitialSection ?? 'overview');
   const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
+  const [sessionChecked, setSessionChecked] = useState(false);
   const [overview, setOverview] = useState<PublicOverviewData | null>(null);
   const [featuredCandidates, setFeaturedCandidates] = useState<PublicCandidateProfile[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -126,6 +143,24 @@ export default function App() {
     loadPublicData();
   }, [loadPublicData]);
 
+  // Restore existing HttpOnly cookie session on page reload so users stay signed in
+  useEffect(() => {
+    let active = true;
+    apiFetch<{ user: AuthSessionUser }>('/api/auth/me')
+      .then((res) => {
+        if (active && res?.user) {
+          setSessionUser(res.user);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setSessionChecked(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleLogout = () => {
     void apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     setSessionToken(null);
@@ -151,7 +186,7 @@ export default function App() {
     );
   }
 
-  if (!overview) {
+  if (!overview || !sessionChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-white text-sm text-[#5C5C58]">
         Loading DEPT-VOTE…
@@ -281,6 +316,15 @@ export default function App() {
       {route.page === 'announcements' && <AnnouncementsPage overview={overview} />}
       {route.page === 'contact' && <ContactPage />}
       {route.page === 'results' && <PublicResultsPage elections={overview.elections} />}
+      {route.page === 'turnout' && (
+        <PublicTurnoutPage elections={overview.elections} onNavigate={navigate} />
+      )}
+      {route.page === 'verify-receipt' && (
+        <ReceiptVerifierPage
+          elections={overview.elections}
+          initialCode={route.initialCode}
+        />
+      )}
       {route.page === 'login-student' && (
         <StudentOrCandidateLoginPage
           mode="student"

@@ -110,8 +110,44 @@ export function checkResendRecipientPolicy(to: string): {
   return { allowed: true };
 }
 
+const PLACEHOLDER_MARKERS = [
+  'MY_TERMII',
+  'YOUR_TERMII',
+  'CHANGE_ME',
+  'REPLACE_ME',
+  'PLACEHOLDER',
+];
+
+function isPlaceholderCredential(value: string): boolean {
+  const upper = value.toUpperCase();
+  return PLACEHOLDER_MARKERS.some((marker) => upper.includes(marker));
+}
+
 export function isTermiiConfigured(): boolean {
-  return Boolean(process.env.TERMII_API_KEY?.trim() && process.env.TERMII_SENDER_ID?.trim());
+  const apiKey = process.env.TERMII_API_KEY?.trim();
+  const senderId = process.env.TERMII_SENDER_ID?.trim();
+  if (!apiKey || !senderId) return false;
+  if (isPlaceholderCredential(apiKey) || isPlaceholderCredential(senderId)) return false;
+  return true;
+}
+
+export function getSmsProviderStatus(): {
+  configured: boolean;
+  provider: 'termii';
+  message: string;
+} {
+  if (isTermiiConfigured()) {
+    return {
+      configured: true,
+      provider: 'termii',
+      message: 'Termii SMS delivery is active.',
+    };
+  }
+  return {
+    configured: false,
+    provider: 'termii',
+    message: 'SMS delivery is not configured. Please use Email delivery instead.',
+  };
 }
 
 function parseResendErrorBody(rawText: string, status: number): string {
@@ -138,6 +174,64 @@ function parseResendErrorBody(rawText: string, status: number): string {
     // Non-JSON response body from Resend
   }
   return scrubSensitiveText(`Resend error (HTTP ${status}): ${trimmed.slice(0, 300)}`);
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Generates a clean, institutional flat-editorial HTML email for automated
+ * student approval, candidate review, correction resolution, and receipt notices.
+ * All dynamic text is strictly HTML-escaped.
+ */
+export function buildDeptVoteEmailHtml(input: {
+  title: string;
+  body: string;
+  eventType?: string;
+}): string {
+  const safeTitle = escapeHtml(input.title);
+  const safeBody = escapeHtml(input.body).replace(/\n/g, '<br />');
+  const event = input.eventType ?? '';
+  const accent =
+    event.includes('approved') || event.includes('ballot')
+      ? '#25A937'
+      : event.includes('rejected') || event.includes('revoked') || event.includes('disqualified')
+        ? '#B91C1C'
+        : '#E7742B';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <body style="margin:0;padding:24px;background:#F7F7F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#242424;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E5E5E2;border-top:4px solid ${accent};">
+      <tr>
+        <td style="padding:24px 28px 16px 28px;border-bottom:1px solid #E5E5E2;">
+          <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${accent};">
+            DEPT-VOTE · NUESA Faculty of Engineering
+          </p>
+          <h1 style="margin:8px 0 0 0;font-size:19px;line-height:1.3;color:#242424;">
+            ${safeTitle}
+          </h1>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:22px 28px;font-size:14px;line-height:1.65;color:#242424;">
+          <p style="margin:0;">${safeBody}</p>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:16px 28px;background:#F7F7F5;border-top:1px solid #E5E5E2;font-size:11px;line-height:1.5;color:#5C5C58;">
+          Official automated message from the Independent Electoral Committee, Faculty of Engineering (Federal University Wukari). Please do not reply directly to this email.
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
 }
 
 export async function sendEmailNotification(input: {
@@ -247,7 +341,7 @@ export async function sendSmsNotification(input: {
     return {
       status: 'failed',
       providerMessageId: null,
-      detail: 'SMS delivery is not configured: TERMII_API_KEY or TERMII_SENDER_ID is missing.',
+      detail: 'SMS delivery is not configured (optional Termii credentials not set).',
       errorCode: 'not_configured',
     };
   }
@@ -275,7 +369,18 @@ export async function sendSmsNotification(input: {
         errorCode: 'provider_rejected',
       };
     }
-    const data = JSON.parse(rawBody) as { message_id?: unknown };
+    let data: { message_id?: unknown } = {};
+    try {
+      data = JSON.parse(rawBody) as { message_id?: unknown };
+    } catch {
+      return {
+        status: 'failed',
+        providerMessageId: null,
+        detail: 'Termii returned an invalid non-JSON response without a message ID.',
+        httpStatus: res.status,
+        errorCode: 'invalid_provider_response',
+      };
+    }
     if (typeof data.message_id !== 'string' || !data.message_id.trim()) {
       return {
         status: 'failed',

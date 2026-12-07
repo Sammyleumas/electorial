@@ -75,10 +75,8 @@ const MANIFESTO_FIELD_META: Array<{ key: keyof ManifestoSections; label: string;
   { key: 'mission', label: 'Mission', placeholder: 'How your office will serve students throughout the academic session.' },
   { key: 'mainObjectives', label: 'Main Objectives', placeholder: 'Core measurable targets you intend to accomplish.' },
   { key: 'proposedInitiatives', label: 'Proposed Initiatives', placeholder: 'Concrete programmes, workshops, or projects.' },
-  { key: 'welfare', label: 'Student Welfare', placeholder: 'Support for study spaces, safety, dues transparency, and student needs.' },
   { key: 'academics', label: 'Academic Development', placeholder: 'Tutorials, digital study archives, lab access, and SIWES channels.' },
-  { key: 'departmentalDevelopment', label: 'Departmental Development', placeholder: 'Collaboration across all five Engineering departments.' },
-  { key: 'accountability', label: 'Accountability', placeholder: 'Reporting cadence, financial disclosure, and town-hall briefings.' },
+  { key: 'departmentalDevelopment', label: 'Departmental Development', placeholder: 'Collaboration across all six Engineering departments.' },
   { key: 'implementationStrategy', label: 'Implementation Strategy', placeholder: 'Realistic timeline, resources, and committee coordination.' },
 ];
 
@@ -1338,18 +1336,6 @@ export function CandidatePortal({
                                 </p>
                               </div>
                             )}
-                            {plans.some((p) => p.trim()) && (
-                              <div className="bg-white border border-[#E5E5E2] rounded-md p-4">
-                                <h4 className="text-xs font-bold text-[#242424] uppercase tracking-wide mb-1.5">
-                                  Key Action Plans
-                                </h4>
-                                <ul className="list-disc pl-5 space-y-1 text-xs text-[#242424]">
-                                  {plans.filter((p) => p.trim()).map((p, i) => (
-                                    <li key={i}>{p}</li>
-                                  ))}
-                                </ul>
-                              </div>
-                            )}
                           </div>
                         ) : (
                           <div className="space-y-4">
@@ -1432,51 +1418,6 @@ export function CandidatePortal({
                                 className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
                               />
                             </div>
-
-                            <div className="space-y-2">
-                              <label className="block text-xs font-medium text-[#242424]">
-                                Proposed Action Plans <span className="text-[#B91C1C]">*</span> (min 1)
-                              </label>
-                              {plans.map((plan, idx) => (
-                                <div key={idx} className="flex items-center gap-2">
-                                  <input
-                                    maxLength={300}
-                                    value={plan}
-                                    onChange={(e) => {
-                                      const next = [...plans];
-                                      next[idx] = e.target.value;
-                                      setPlans(next);
-                                      markDirty();
-                                    }}
-                                    placeholder={`Action plan ${idx + 1}`}
-                                    className="flex-1 px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                                  />
-                                  {plans.length > 1 && (
-                                    <button
-                                      type="button"
-                                      aria-label="Remove plan"
-                                      onClick={() => {
-                                        setPlans(plans.filter((_, i) => i !== idx));
-                                        markDirty();
-                                      }}
-                                      className="p-2 text-[#5C5C58] hover:text-[#B91C1C] cursor-pointer"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                </div>
-                              ))}
-                              {plans.length < 12 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setPlans([...plans, ''])}
-                                  className="inline-flex items-center gap-1 text-xs font-medium text-[#E7742B] hover:underline cursor-pointer"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  Add action plan
-                                </button>
-                              )}
-                            </div>
                           </div>
                         )}
                       </div>
@@ -1535,12 +1476,6 @@ export function CandidatePortal({
                             <p>
                               <strong className="text-[#242424]">Manifesto Intro:</strong>{' '}
                               <span className="text-[#5C5C58]">{manifestoSummary || 'Missing'}</span>
-                            </p>
-                            <p>
-                              <strong className="text-[#242424]">Action Plans:</strong>{' '}
-                              <span className="text-[#5C5C58]">
-                                {plans.filter((p) => p.trim()).length} item(s) provided
-                              </span>
                             </p>
                           </div>
                         </div>

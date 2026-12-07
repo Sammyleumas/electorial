@@ -751,4 +751,590 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(overview.elections.length).toBe(1);
     expect(live.getPublicCandidates({ electionId: 'elec_2026' }).length).toBe(0);
   });
+
+  // 18. Admin can set registration & voting countdown timers with range validation and RBAC enforcement
+  it('updates registration and voting timers, rejects invalid ranges, and enforces manage_elections permission', () => {
+    const { engine, chair } = setupClaimedEngine();
+    const now = Date.now();
+    const regStart = new Date(now).toISOString();
+    const regEnd = new Date(now + 10 * 24 * 60 * 60 * 1000).toISOString();
+    const voteStart = new Date(now + 11 * 24 * 60 * 60 * 1000).toISOString();
+    const voteEnd = new Date(now + 12 * 24 * 60 * 60 * 1000).toISOString();
+
+    const updated = engine.updateElection(chair, 'elec_2026', {
+      accreditationOpensAt: regStart,
+      accreditationClosesAt: regEnd,
+      candidateRegOpensAt: regStart,
+      candidateRegClosesAt: regEnd,
+      votingOpensAt: voteStart,
+      votingClosesAt: voteEnd,
+    });
+    expect(updated.accreditationOpensAt).toBe(regStart);
+    expect(updated.accreditationClosesAt).toBe(regEnd);
+    expect(updated.votingOpensAt).toBe(voteStart);
+    expect(updated.votingClosesAt).toBe(voteEnd);
+
+    // Reject votingClosesAt <= votingOpensAt
+    expect(() =>
+      engine.updateElection(chair, 'elec_2026', {
+        votingOpensAt: voteEnd,
+        votingClosesAt: voteStart,
+      })
+    ).toThrow(/later than its opening time/i);
+
+    // Reject accreditationClosesAt <= accreditationOpensAt
+    expect(() =>
+      engine.updateElection(chair, 'elec_2026', {
+        accreditationOpensAt: regEnd,
+        accreditationClosesAt: regStart,
+      })
+    ).toThrow(/later than its opening time/i);
+
+    // Reject invalid ISO timestamp
+    expect(() =>
+      engine.updateElection(chair, 'elec_2026', {
+        votingClosesAt: 'not-a-valid-date',
+      })
+    ).toThrow(/invalid date/i);
+
+    // Results officer lacks manage_elections permission
+    const resultsOfficer = engine.authenticateAdmin(
+      'results@nuesa.edu.ng',
+      'CommitteePass#2026'
+    );
+    expect(() =>
+      engine.updateElection(resultsOfficer, 'elec_2026', {
+        votingClosesAt: new Date(now + 13 * 24 * 60 * 60 * 1000).toISOString(),
+      })
+    ).toThrow();
+  });
+
+  // 19. Durable atomic file snapshot persistence survives engine restart
+  it('persists students, timers, officer passwords, anonymous ballots, and receipts across restarts', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dept-vote-persist-'));
+    const stateFile = path.join(tmpDir, 'state.json');
+
+    try {
+      const engineA = new ElectionEngine({
+        seedDemoData: true,
+        persistenceFilePath: stateFile,
+      });
+      engineA.claimAdminPasscode('CommitteePass#2026');
+      const chair = engineA.authenticateAdmin('chairperson@nuesa.edu.ng', 'CommitteePass#2026');
+
+      // Set personal officer password, open voting, and customize voting timer
+      engineA.changeOwnAdminPassword(chair, {
+        currentPassword: 'CommitteePass#2026',
+        newPassword: 'PersistedChair#2026',
+      });
+      transitionToVotingOpen(engineA, chair);
+      const customVoteEnd = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+      engineA.updateElection(chair, 'elec_2026', {
+        votingClosesAt: customVoteEnd,
+      });
+      const auth = engineA.issueAnonymousBallotAuthorization('stu_001', 'elec_2026');
+      const selections = auth.ballot.map((item) => ({
+        positionId: item.positionId,
+        choiceType: item.mode === 'uncontested' ? ('yes' as const) : ('candidate' as const),
+        candidateId: item.candidates[0].id,
+      }));
+      const ballotRes = await engineA.submitAnonymousBallot({
+        authenticatedStudentId: 'stu_001',
+        electionId: 'elec_2026',
+        authorizationToken: auth.authorizationToken,
+        idempotencyKey: 'persist-ballot-key-001',
+        selections,
+      });
+      engineA.flushPersistenceSync();
+      expect(fs.existsSync(stateFile)).toBe(true);
+
+      // Fresh engine instance simulating full server restart
+      const engineB = new ElectionEngine({ persistenceFilePath: stateFile });
+      const reAuthedChair = engineB.authenticateAdmin(
+        'chairperson@nuesa.edu.ng',
+        'PersistedChair#2026'
+      );
+      expect(reAuthedChair.email).toBe('chairperson@nuesa.edu.ng');
+
+      const overviewB = engineB.getPublicOverview();
+      expect(overviewB.activeElection?.votingClosesAt).toBe(customVoteEnd);
+
+      // Duplicate vote still blocked after restart & receipt remains verifiable
+      expect(() =>
+        engineB.issueAnonymousBallotAuthorization('stu_001', 'elec_2026')
+      ).toThrow();
+      const verified = engineB.verifyBallotReceipt(ballotRes.receipt.receiptCode);
+      expect(verified.verified).toBe(true);
+      expect(verified.receiptCode).toBe(ballotRes.receipt.receiptCode);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // 20. Public anonymous ballot receipt verifier confirms inclusion with ZERO PII or ballot choices
+  it('verifies valid ballot receipts with zero PII or selections and rejects malformed codes', async () => {
+    const { engine, chair } = setupClaimedEngine();
+    transitionToVotingOpen(engine, chair);
+
+    const auth = engine.issueAnonymousBallotAuthorization('stu_001', 'elec_2026');
+    const selections = auth.ballot.map((item) => ({
+      positionId: item.positionId,
+      choiceType: item.mode === 'uncontested' ? ('yes' as const) : ('candidate' as const),
+      candidateId: item.candidates[0].id,
+    }));
+    const submitted = await engine.submitAnonymousBallot({
+      authenticatedStudentId: 'stu_001',
+      electionId: 'elec_2026',
+      authorizationToken: auth.authorizationToken,
+      idempotencyKey: 'verify-receipt-key-001',
+      selections,
+    });
+
+    // Lowercase + surrounding whitespace normalizes properly
+    const valid = engine.verifyBallotReceipt(`  ${submitted.receipt.receiptCode.toLowerCase()}  `);
+    expect(valid.verified).toBe(true);
+    expect(valid.electionId).toBe('elec_2026');
+    expect(valid.recordedAt).toBe(submitted.receipt.votedAt);
+
+    // Strictly ZERO PII or candidate selections in serialized payload
+    const serialized = JSON.stringify(valid);
+    expect(serialized).not.toContain('stu_001');
+    expect(serialized).not.toContain('ENG/');
+    expect(serialized).not.toContain(selections[0].candidateId);
+
+    // Unknown receipt returns verified: false without throwing
+    const missing = engine.verifyBallotReceipt('DV-RCPT-000000-FFFFFF');
+    expect(missing.verified).toBe(false);
+    expect(missing.recordedAt).toBeNull();
+
+    // Malformed receipt rejects with 400
+    expect(() => engine.verifyBallotReceipt('!bad!')).toThrow(/valid receipt code/i);
+  });
+
+  // 21. Public live turnout dashboard aggregates participation across 6 departments with zero vote tallies or PII
+  it('returns accurate department and level turnout counts with zero tallies or PII and preserves session signing key in snapshots', async () => {
+    const { engine, chair } = setupClaimedEngine();
+    transitionToVotingOpen(engine, chair);
+
+    const before = engine.getPublicTurnout('elec_2026');
+    expect(before.byDepartment.length).toBe(6);
+    expect(before.byLevel.length).toBe(5);
+    expect(before.totals.votedCount).toBe(0);
+
+    const auth = engine.issueAnonymousBallotAuthorization('stu_001', 'elec_2026');
+    const selections = auth.ballot.map((item) => ({
+      positionId: item.positionId,
+      choiceType: item.mode === 'uncontested' ? ('yes' as const) : ('candidate' as const),
+      candidateId: item.candidates[0].id,
+    }));
+    await engine.submitAnonymousBallot({
+      authenticatedStudentId: 'stu_001',
+      electionId: 'elec_2026',
+      authorizationToken: auth.authorizationToken,
+      idempotencyKey: 'turnout-test-key-001',
+      selections,
+    });
+
+    const after = engine.getPublicTurnout('elec_2026');
+    expect(after.totals.votedCount).toBe(1);
+    expect(after.totals.turnoutPct).toBeGreaterThan(0);
+    expect(after.byDepartment.reduce((sum, d) => sum + d.votedCount, 0)).toBe(1);
+    expect(after.byLevel.reduce((sum, l) => sum + l.votedCount, 0)).toBe(1);
+
+    // Strictly ZERO PII or candidate vote selections leaked
+    const serialized = JSON.stringify(after);
+    expect(serialized).not.toContain('stu_001');
+    expect(serialized).not.toContain('ENG/');
+    expect(serialized).not.toContain(selections[0].candidateId);
+
+    // Snapshot includes fallbackSessionSecretHex so signed session cookies stay valid across restarts
+    const snap = engine.exportSnapshot();
+    expect(typeof snap.state.fallbackSessionSecretHex).toBe('string');
+    expect((snap.state.fallbackSessionSecretHex as string).length).toBe(64);
+    const tok = signSessionToken(chair);
+    engine.importSnapshot(snap);
+    expect(verifySessionToken(tok)?.email).toBe(chair.email);
+  });
+
+  // 22. Automated status emails escape untrusted HTML safely and record delivery details without faking success
+  it('renders safe HTML status emails and tracks delivery outcomes on approval and correction resolution', async () => {
+    const { buildDeptVoteEmailHtml } = await import('../src/server/providers/notifications.ts');
+    const html = buildDeptVoteEmailHtml({
+      title: 'Account <script>alert(1)</script> Approved',
+      body: 'Reason: <b>Verified</b> & cleared.',
+      eventType: 'student_account_approved',
+    });
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('&lt;b&gt;Verified&lt;/b&gt; &amp; cleared.');
+    expect(html).toContain('#25A937');
+
+    const { engine, chair } = setupClaimedEngine();
+    const req = engine.submitStudentCorrectionRequest('stu_001', {
+      fieldName: 'phone',
+      requestedValue: '+2348099988877',
+      supportingNote: 'Updated phone line.',
+    });
+    engine.adminResolveCorrectionRequest(chair, req.id, {
+      decision: 'approved',
+      reviewNote: 'Confirmed at department office.',
+      applyToRegister: true,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const notes = engine.getNotifications(chair);
+    const corrInApp = notes.find((n) => n.eventType === 'student_correction_approved');
+    expect(corrInApp).toBeTruthy();
+  });
+
+  // 23. Optional Termii SMS: app works fully without Termii, never silently claims SMS was sent, and never weakens OTP
+  it('operates cleanly without Termii SMS credentials and never reports unconfigured SMS as sent', async () => {
+    const prevKey = process.env.TERMII_API_KEY;
+    const prevSender = process.env.TERMII_SENDER_ID;
+    delete process.env.TERMII_API_KEY;
+    delete process.env.TERMII_SENDER_ID;
+
+    try {
+      const { isTermiiConfigured, sendSmsNotification, getSmsProviderStatus } = await import(
+        '../src/server/providers/notifications.ts'
+      );
+      expect(isTermiiConfigured()).toBe(false);
+      expect(getSmsProviderStatus().configured).toBe(false);
+
+      const directSms = await sendSmsNotification({
+        to: '+2348012345678',
+        message: 'Test message',
+      });
+      expect(directSms.status).toBe('failed');
+      expect(directSms.errorCode).toBe('not_configured');
+      expect(directSms.providerMessageId).toBeNull();
+
+      const { engine, chair } = setupClaimedEngine();
+      // SMS OTP rejects cleanly with 503 instead of bypassing OTP or claiming sent
+      await expect(
+        engine.requestStudentOtp({
+          email: 'adaeze.okonkwo@student.nuesa.edu.ng',
+          channel: 'sms',
+          purpose: 'login',
+        })
+      ).rejects.toMatchObject({ statusCode: 503 });
+
+      // Core registration, approval, and login still succeed without Termii
+      const reg = await engine.registerStudentAccount('student', {
+        matricNumber: 'ENG/COE/2023/0077',
+        email: 'nosms.student@gmail.com',
+        password: 'StrongPassword#2026',
+        phone: '+2348055544433',
+        fullName: 'No SMS Student',
+        departmentId: 'dept_coe',
+        academicLevel: 300,
+      });
+      expect(reg.accountStatus).toBe('pending_admin_approval');
+
+      await engine.adminReviewStudentAccount(chair, reg.user.id, {
+        action: 'approve',
+        reason: 'Verified against official departmental list.',
+      });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const notes = engine.getNotifications(chair);
+      const anySentSms = notes.filter((n) => n.channel === 'sms' && n.deliveryStatus === 'sent');
+      expect(anySentSms.length).toBe(0);
+
+      const session = engine.loginStudentWithPassword('student', {
+        email: 'nosms.student@gmail.com',
+        password: 'StrongPassword#2026',
+      });
+      expect(session.accountStatus).toBe('approved');
+    } finally {
+      if (prevKey !== undefined) process.env.TERMII_API_KEY = prevKey;
+      if (prevSender !== undefined) process.env.TERMII_SENDER_ID = prevSender;
+    }
+  });
+
+  // 24. Vercel disables local file snapshots by default and supports rollback toggle
+  it('disables local state file on Vercel and honors DEPT_VOTE_NORMALIZED_DB rollback flag', async () => {
+    const fsMod = await import('node:fs');
+    const pathMod = await import('node:path');
+    const { resolveDefaultStateFilePath } = await import('../src/server/providers/stateStore.ts');
+    const { isNormalizedDbEnabled } = await import('../src/server/providers/votingStore.ts');
+
+    const vercelRaw = fsMod.readFileSync(pathMod.resolve(process.cwd(), 'vercel.json'), 'utf8');
+    const vercelCfg = JSON.parse(vercelRaw) as { env?: Record<string, string> };
+    expect(vercelCfg.env?.DEPT_VOTE_STATE_FILE).toBe('disabled');
+
+    const prevVercel = process.env.VERCEL;
+    const prevFile = process.env.DEPT_VOTE_STATE_FILE;
+    const prevNorm = process.env.DEPT_VOTE_NORMALIZED_DB;
+    try {
+      delete process.env.DEPT_VOTE_STATE_FILE;
+      process.env.VERCEL = '1';
+      expect(resolveDefaultStateFilePath()).toBeNull();
+
+      delete process.env.VERCEL;
+      process.env.DEPT_VOTE_STATE_FILE = 'disabled';
+      expect(resolveDefaultStateFilePath()).toBeNull();
+
+      delete process.env.DEPT_VOTE_NORMALIZED_DB;
+      expect(isNormalizedDbEnabled()).toBe(true);
+      process.env.DEPT_VOTE_NORMALIZED_DB = 'false';
+      expect(isNormalizedDbEnabled()).toBe(false);
+    } finally {
+      if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
+      else delete process.env.VERCEL;
+      if (prevFile !== undefined) process.env.DEPT_VOTE_STATE_FILE = prevFile;
+      else delete process.env.DEPT_VOTE_STATE_FILE;
+      if (prevNorm !== undefined) process.env.DEPT_VOTE_NORMALIZED_DB = prevNorm;
+      else delete process.env.DEPT_VOTE_NORMALIZED_DB;
+    }
+  });
+
+  // 25. Simultaneous concurrent submissions across two independent serverless instances -> exactly 1 ballot
+  it('prevents race conditions under simultaneous ballot submissions across two instances', async () => {
+    const { InMemoryTransactionalVotingStore } = await import('../src/server/providers/votingStore.ts');
+    const sharedDb = new InMemoryTransactionalVotingStore();
+    sharedDb.simulatedIoDelayMs = 25;
+
+    // Two separate ElectionEngine instances simulating 2 parallel Vercel lambdas
+    const lambdaA = setupClaimedEngine();
+    const election = lambdaA.engine.getPublicOverview().activeElection!;
+    transitionToVotingOpen(lambdaA.engine, lambdaA.chair);
+    const snapshot = lambdaA.engine.exportSnapshot();
+
+    const lambdaB = new ElectionEngine({ seedDemoData: false });
+    lambdaB.importSnapshot(snapshot);
+
+    lambdaA.engine.setNormalizedVotingBackend(sharedDb);
+    lambdaB.setNormalizedVotingBackend(sharedDb);
+    await lambdaA.engine.backfillNormalizedVotingStore();
+
+    const ballot = lambdaA.engine.buildDynamicBallot(election.id);
+    const selections = ballot.map((pos) =>
+      pos.mode === 'uncontested'
+        ? { positionId: pos.positionId, choiceType: 'yes' as const, candidateId: pos.candidates[0].id }
+        : { positionId: pos.positionId, choiceType: 'candidate' as const, candidateId: pos.candidates[0].id }
+    );
+
+    const auth = await lambdaA.engine.issueAnonymousBallotAuthorizationAsync('stu_001', election.id);
+
+    // Fire simultaneous submissions from lambdaA and lambdaB with DIFFERENT idempotency keys
+    const outcomes = await Promise.allSettled([
+      lambdaA.engine.submitAnonymousBallot({
+        authenticatedStudentId: 'stu_001',
+        electionId: election.id,
+        authorizationToken: auth.authorizationToken,
+        idempotencyKey: 'concurrent-key-alpha-1111',
+        selections,
+      }),
+      lambdaB.submitAnonymousBallot({
+        authenticatedStudentId: 'stu_001',
+        electionId: election.id,
+        authorizationToken: auth.authorizationToken,
+        idempotencyKey: 'concurrent-key-beta-2222',
+        selections,
+      }),
+    ]);
+
+    const fulfilled = outcomes.filter((o) => o.status === 'fulfilled');
+    const rejected = outcomes.filter((o) => o.status === 'rejected') as PromiseRejectedResult[];
+
+    expect(fulfilled.length).toBe(1);
+    expect(rejected.length).toBe(1);
+    expect((rejected[0].reason as { statusCode?: number }).statusCode).toBe(409);
+
+    // Database consistency: strictly 1 participation row and 1 anonymous ballot
+    expect(sharedDb.participations.filter((p) => p.student_id === 'stu_001').length).toBe(1);
+    expect(sharedDb.anonymousBallots.length).toBe(1);
+    expect(sharedDb.ballotSelections.length).toBe(selections.length);
+  });
+
+  // 26. Idempotent network retry across a DIFFERENT instance returns original receipt without duplicating ballot
+  it('handles cross-instance idempotent retry safely and blocks sequential duplicate with new key', async () => {
+    const { InMemoryTransactionalVotingStore } = await import('../src/server/providers/votingStore.ts');
+    const sharedDb = new InMemoryTransactionalVotingStore();
+
+    const lambdaA = setupClaimedEngine();
+    const election = lambdaA.engine.getPublicOverview().activeElection!;
+    transitionToVotingOpen(lambdaA.engine, lambdaA.chair);
+    const snapshot = lambdaA.engine.exportSnapshot();
+
+    const lambdaB = new ElectionEngine({ seedDemoData: false });
+    lambdaB.importSnapshot(snapshot);
+
+    lambdaA.engine.setNormalizedVotingBackend(sharedDb);
+    lambdaB.setNormalizedVotingBackend(sharedDb);
+    await lambdaA.engine.backfillNormalizedVotingStore();
+
+    const ballot = lambdaA.engine.buildDynamicBallot(election.id);
+    const selections = ballot.map((pos) =>
+      pos.mode === 'uncontested'
+        ? { positionId: pos.positionId, choiceType: 'yes' as const, candidateId: pos.candidates[0].id }
+        : { positionId: pos.positionId, choiceType: 'candidate' as const, candidateId: pos.candidates[0].id }
+    );
+
+    const auth = await lambdaA.engine.issueAnonymousBallotAuthorizationAsync('stu_001', election.id);
+    const first = await lambdaA.engine.submitAnonymousBallot({
+      authenticatedStudentId: 'stu_001',
+      electionId: election.id,
+      authorizationToken: auth.authorizationToken,
+      idempotencyKey: 'retry-stable-key-9999',
+      selections,
+    });
+    expect(first.wasDuplicateRetry).toBe(false);
+
+    // Retry same idempotencyKey against a completely separate serverless instance (lambdaB)
+    const retry = await lambdaB.submitAnonymousBallot({
+      authenticatedStudentId: 'stu_001',
+      electionId: election.id,
+      authorizationToken: auth.authorizationToken,
+      idempotencyKey: 'retry-stable-key-9999',
+      selections,
+    });
+    expect(retry.wasDuplicateRetry).toBe(true);
+    expect(retry.receipt.receiptCode).toBe(first.receipt.receiptCode);
+    expect(sharedDb.anonymousBallots.length).toBe(1);
+
+    // Second submission with a NEW idempotency key must be rejected with 409
+    await expect(
+      lambdaB.submitBallot({
+        studentId: 'stu_001',
+        electionId: election.id,
+        idempotencyKey: 'second-vote-attempt-8888',
+        selections,
+      })
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(sharedDb.anonymousBallots.length).toBe(1);
+    expect(sharedDb.participations.length).toBe(1);
+  });
+
+  // 27. Mid-transaction failure performs full atomic rollback with zero orphan rows
+  it('rolls back participation, anonymous ballot, selections, and auth token on transaction failure', async () => {
+    const { InMemoryTransactionalVotingStore } = await import('../src/server/providers/votingStore.ts');
+    const sharedDb = new InMemoryTransactionalVotingStore();
+
+    const { engine, chair } = setupClaimedEngine();
+    const election = engine.getPublicOverview().activeElection!;
+    transitionToVotingOpen(engine, chair);
+    engine.setNormalizedVotingBackend(sharedDb);
+    await engine.backfillNormalizedVotingStore();
+
+    const ballot = engine.buildDynamicBallot(election.id);
+    const selections = ballot.map((pos) =>
+      pos.mode === 'uncontested'
+        ? { positionId: pos.positionId, choiceType: 'yes' as const, candidateId: pos.candidates[0].id }
+        : { positionId: pos.positionId, choiceType: 'candidate' as const, candidateId: pos.candidates[0].id }
+    );
+
+    const auth = await engine.issueAnonymousBallotAuthorizationAsync('stu_001', election.id);
+
+    // Inject a failure right after dv_anonymous_ballots INSERT before selections commit
+    sharedDb.injectFailureAfterBallotInsert = () => new Error('Simulated DB crash mid-transaction');
+
+    await expect(
+      engine.submitAnonymousBallot({
+        authenticatedStudentId: 'stu_001',
+        electionId: election.id,
+        authorizationToken: auth.authorizationToken,
+        idempotencyKey: 'rollback-test-key-1234',
+        selections,
+      })
+    ).rejects.toThrow(/Simulated DB crash/);
+
+    // Verify ZERO partial rows remain in DB or engine memory
+    expect(sharedDb.participations.length).toBe(0);
+    expect(sharedDb.anonymousBallots.length).toBe(0);
+    expect(sharedDb.ballotSelections.length).toBe(0);
+    expect(await sharedDb.hasStudentVoted(election.id, 'stu_001')).toBe(false);
+
+    // Clear fault — the exact same auth token and student can now succeed cleanly
+    sharedDb.injectFailureAfterBallotInsert = null;
+    const recovered = await engine.submitAnonymousBallot({
+      authenticatedStudentId: 'stu_001',
+      electionId: election.id,
+      authorizationToken: auth.authorizationToken,
+      idempotencyKey: 'rollback-test-key-1234',
+      selections,
+    });
+    expect(recovered.wasDuplicateRetry).toBe(false);
+    expect(sharedDb.participations.length).toBe(1);
+    expect(sharedDb.anonymousBallots.length).toBe(1);
+    expect(sharedDb.ballotSelections.length).toBe(selections.length);
+  });
+
+  // 28. Ballot secrecy, immutability, zero-PII cross-instance verification, aggregate-only tally, and backfill idempotency
+  it('preserves strict ballot secrecy, immutability, cross-instance receipt/turnout reads, and idempotent backfill', async () => {
+    const { InMemoryTransactionalVotingStore } = await import('../src/server/providers/votingStore.ts');
+    const sharedDb = new InMemoryTransactionalVotingStore();
+
+    const lambdaA = setupClaimedEngine();
+    const election = lambdaA.engine.getPublicOverview().activeElection!;
+    transitionToVotingOpen(lambdaA.engine, lambdaA.chair);
+    const snapshot = lambdaA.engine.exportSnapshot();
+
+    const lambdaB = new ElectionEngine({ seedDemoData: false });
+    lambdaB.importSnapshot(snapshot);
+
+    lambdaA.engine.setNormalizedVotingBackend(sharedDb);
+    lambdaB.setNormalizedVotingBackend(sharedDb);
+    await lambdaA.engine.backfillNormalizedVotingStore();
+
+    const ballot = lambdaA.engine.buildDynamicBallot(election.id);
+    const selections = ballot.map((pos) =>
+      pos.mode === 'uncontested'
+        ? { positionId: pos.positionId, choiceType: 'yes' as const, candidateId: pos.candidates[0].id }
+        : { positionId: pos.positionId, choiceType: 'candidate' as const, candidateId: pos.candidates[0].id }
+    );
+
+    const auth = await lambdaA.engine.issueAnonymousBallotAuthorizationAsync('stu_001', election.id);
+    const cast = await lambdaA.engine.submitAnonymousBallot({
+      authenticatedStudentId: 'stu_001',
+      electionId: election.id,
+      authorizationToken: auth.authorizationToken,
+      idempotencyKey: 'secrecy-test-key-5555',
+      selections,
+    });
+
+    // 1. Ballot secrecy: NO student ID, receipt code, matric, email, or auth token in anonymous tables
+    const anonJson = JSON.stringify({
+      ballots: sharedDb.anonymousBallots,
+      selections: sharedDb.ballotSelections,
+    });
+    expect(anonJson).not.toContain('stu_001');
+    expect(anonJson).not.toContain(cast.receipt.receiptCode);
+    expect(anonJson).not.toContain(auth.authorizationToken);
+    expect(anonJson).not.toContain('okonkwo');
+
+    // Participation row contains NO ballot_id or candidate selections
+    const partRow = sharedDb.participations[0] as unknown as Record<string, unknown>;
+    expect(partRow.ballot_id).toBeUndefined();
+    expect(partRow.candidate_id).toBeUndefined();
+    expect(partRow.selections).toBeUndefined();
+
+    // 2. Immutability guards reject update/delete
+    expect(() => sharedDb.attemptMutateAcceptedBallot()).toThrow(/immutable/i);
+    expect(() => sharedDb.attemptDeleteParticipation()).toThrow(/immutable/i);
+
+    // 3. Cross-instance receipt verification & turnout (lambdaB never saw the local memory write!)
+    const verified = await lambdaB.verifyBallotReceiptAsync(cast.receipt.receiptCode, election.id);
+    expect(verified.verified).toBe(true);
+    expect(verified.receiptCode).toBe(cast.receipt.receiptCode);
+    expect(JSON.stringify(verified)).not.toContain('stu_001');
+
+    const turnout = await lambdaB.getPublicTurnoutAsync(election.id);
+    expect(turnout.totals.votedCount).toBe(1);
+
+    // 4. Aggregate-only tally RPC returns grouped counts without ballot_id or student_id
+    const tally = await lambdaB.getAuthoritativeAggregateTally(election.id);
+    expect(tally).toBeTruthy();
+    expect(tally!.length).toBe(selections.length);
+    expect(tally![0].totalBallots).toBe(1);
+    expect(JSON.stringify(tally)).not.toContain('stu_001');
+    expect(JSON.stringify(tally)).not.toContain(sharedDb.anonymousBallots[0].id);
+
+    // 5. Idempotent backfill does not duplicate existing participation rows
+    await lambdaA.engine.backfillNormalizedVotingStore();
+    expect(sharedDb.participations.length).toBe(1);
+  });
 });

@@ -456,6 +456,57 @@ export interface VotingReceipt {
   status: 'accepted_immutable';
 }
 
+export interface PublicReceiptVerificationResult {
+  verified: boolean;
+  receiptCode: string;
+  electionId: string | null;
+  electionTitle: string | null;
+  academicSession: string | null;
+  recordedAt: string | null;
+  electionStatus: ElectionStatus | null;
+  message: string;
+  secrecyNotice: string;
+}
+
+export interface PublicTurnoutDepartmentRow {
+  departmentId: string;
+  departmentCode: string;
+  departmentName: string;
+  eligibleCount: number;
+  approvedAccountsCount: number;
+  accreditedCount: number;
+  votedCount: number;
+  turnoutPct: number;
+}
+
+export interface PublicTurnoutLevelRow {
+  level: number;
+  eligibleCount: number;
+  accreditedCount: number;
+  votedCount: number;
+  turnoutPct: number;
+}
+
+export interface PublicTurnoutReport {
+  electionId: string;
+  electionTitle: string;
+  academicSession: string;
+  electionStatus: ElectionStatus;
+  serverTimeIso: string;
+  votingOpensAt: string;
+  votingClosesAt: string;
+  totals: {
+    eligibleCount: number;
+    approvedAccountsCount: number;
+    accreditedCount: number;
+    votedCount: number;
+    turnoutPct: number;
+  };
+  byDepartment: PublicTurnoutDepartmentRow[];
+  byLevel: PublicTurnoutLevelRow[];
+  talliesNote: string;
+}
+
 export interface PositionResultEntry {
   candidateId: string | null;
   displayName: string;
@@ -518,7 +569,9 @@ export interface NotificationItem {
   recipientLabel: string;
   title: string;
   body: string;
-  deliveryStatus: 'queued' | 'sent' | 'failed' | 'sandbox' | 'read';
+  deliveryStatus: 'queued' | 'sent' | 'failed' | 'not_configured' | 'sandbox' | 'read';
+  deliveryDetail?: string | null;
+  providerMessageId?: string | null;
   createdAt: string;
 }
 

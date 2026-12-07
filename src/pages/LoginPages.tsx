@@ -26,17 +26,43 @@ interface RegisterLookupResult {
   } | null;
 }
 
+const REMEMBERED_STUDENT_KEY = 'deptvote_remembered_student_id_v1';
+const REMEMBERED_ADMIN_KEY = 'deptvote_remembered_admin_email_v1';
+
+function readRememberedStudent(): {
+  idType: 'matric' | 'email';
+  matric: string;
+  email: string;
+} | null {
+  try {
+    const raw = window.localStorage.getItem(REMEMBERED_STUDENT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { idType?: string; matric?: string; email?: string };
+    return {
+      idType: parsed.idType === 'email' ? 'email' : 'matric',
+      matric: typeof parsed.matric === 'string' ? parsed.matric : '',
+      email: typeof parsed.email === 'string' ? parsed.email : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function StudentOrCandidateLoginPage({
   mode,
   onSuccess,
   onNavigate,
 }: LoginProps & { mode: 'student' | 'candidate' }) {
+  const [remembered] = useState(() => readRememberedStudent());
   const [authTab, setAuthTab] = useState<'login' | 'signup' | 'recovery'>('login');
   const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
-  const [loginIdType, setLoginIdType] = useState<'matric' | 'email'>('matric');
+  const [loginIdType, setLoginIdType] = useState<'matric' | 'email'>(
+    remembered?.idType ?? 'matric'
+  );
+  const [rememberId, setRememberId] = useState(true);
 
   // Shared / Login state
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(remembered?.email ?? '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [otpChannel, setOtpChannel] = useState<'email' | 'sms'>('email');
@@ -44,7 +70,7 @@ export function StudentOrCandidateLoginPage({
   const [otpRequested, setOtpRequested] = useState(false);
 
   // Registration state
-  const [matricNumber, setMatricNumber] = useState('');
+  const [matricNumber, setMatricNumber] = useState(remembered?.matric ?? '');
   const [phone, setPhone] = useState('');
   const [lookupResult, setLookupResult] = useState<RegisterLookupResult | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
@@ -52,8 +78,10 @@ export function StudentOrCandidateLoginPage({
   const [selfDepartmentId, setSelfDepartmentId] = useState('');
   const [selfAcademicLevel, setSelfAcademicLevel] = useState('');
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [regOpensAt, setRegOpensAt] = useState<string | null>(null);
   const [regClosesAt, setRegClosesAt] = useState<string | null>(null);
   const [serverTimeIso, setServerTimeIso] = useState<string | undefined>(undefined);
+  const [smsAvailable, setSmsAvailable] = useState<boolean>(true);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,18 +94,28 @@ export function StudentOrCandidateLoginPage({
       departments: Department[];
       activeElection?: Election | null;
       serverTimeIso?: string;
+      notificationChannels?: { emailAvailable: boolean; smsAvailable: boolean };
     }>('/api/public/overview')
       .then((res) => {
         if (res.departments?.length) {
           setDepartments(res.departments);
         }
+        const opens =
+          mode === 'candidate'
+            ? res.activeElection?.candidateRegOpensAt
+            : res.activeElection?.accreditationOpensAt ||
+              res.activeElection?.candidateRegOpensAt;
         const closes =
           mode === 'candidate'
             ? res.activeElection?.candidateRegClosesAt
             : res.activeElection?.accreditationClosesAt ||
               res.activeElection?.candidateRegClosesAt;
+        if (opens) setRegOpensAt(opens);
         if (closes) setRegClosesAt(closes);
         if (res.serverTimeIso) setServerTimeIso(res.serverTimeIso);
+        if (typeof res.notificationChannels?.smsAvailable === 'boolean') {
+          setSmsAvailable(res.notificationChannels.smsAvailable);
+        }
       })
       .catch(() => undefined);
   }, [mode]);
@@ -117,6 +155,10 @@ export function StudentOrCandidateLoginPage({
   };
 
   const handleRequestOtp = async (purpose: 'login' | 'password_recovery') => {
+    if (otpChannel === 'sms' && !smsAvailable) {
+      setError('SMS delivery is not configured on this server. Please select Email OTP instead.');
+      return;
+    }
     if (!email.trim()) {
       setError('Enter your registered email address first.');
       return;
@@ -172,6 +214,20 @@ export function StudentOrCandidateLoginPage({
             academicLevel: selfAcademicLevel ? Number(selfAcademicLevel) : undefined,
           },
         });
+        try {
+          if (rememberId) {
+            window.localStorage.setItem(
+              REMEMBERED_STUDENT_KEY,
+              JSON.stringify({
+                idType: 'matric',
+                matric: matricNumber.trim().toUpperCase(),
+                email: email.trim(),
+              })
+            );
+          }
+        } catch {
+          // ignore storage quota/privacy mode errors
+        }
         setSessionToken(res.token);
         onSuccess(res.user);
       } catch (err) {
@@ -240,6 +296,22 @@ export function StudentOrCandidateLoginPage({
         if (!res.token || !res.user) {
           throw new Error(res.message || 'Verification failed.');
         }
+        try {
+          if (rememberId) {
+            window.localStorage.setItem(
+              REMEMBERED_STUDENT_KEY,
+              JSON.stringify({
+                idType: 'email',
+                matric: matricNumber.trim().toUpperCase(),
+                email: email.trim(),
+              })
+            );
+          } else {
+            window.localStorage.removeItem(REMEMBERED_STUDENT_KEY);
+          }
+        } catch {
+          // ignore storage errors
+        }
         setSessionToken(res.token);
         onSuccess(res.user);
       } else {
@@ -260,6 +332,22 @@ export function StudentOrCandidateLoginPage({
           method: 'POST',
           body: loginPayload,
         });
+        try {
+          if (rememberId) {
+            window.localStorage.setItem(
+              REMEMBERED_STUDENT_KEY,
+              JSON.stringify({
+                idType: loginIdType,
+                matric: matricNumber.trim().toUpperCase(),
+                email: email.trim(),
+              })
+            );
+          } else {
+            window.localStorage.removeItem(REMEMBERED_STUDENT_KEY);
+          }
+        } catch {
+          // ignore storage errors
+        }
         setSessionToken(res.token);
         onSuccess(res.user);
       }
@@ -333,6 +421,8 @@ export function StudentOrCandidateLoginPage({
 
         {regClosesAt && (
           <RegistrationCountdown
+            kind="registration"
+            opensAtIso={regOpensAt ?? undefined}
             closesAtIso={regClosesAt}
             serverTimeIso={serverTimeIso}
             variant="compact"
@@ -461,6 +551,8 @@ export function StudentOrCandidateLoginPage({
               <input
                 required
                 type="email"
+                name="email"
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
@@ -524,11 +616,24 @@ export function StudentOrCandidateLoginPage({
                 required
                 minLength={authTab === 'signup' ? 8 : 1}
                 type="password"
+                name="password"
+                autoComplete={authTab === 'signup' ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={authTab === 'signup' ? 'Minimum 8 characters' : 'Enter your password'}
                 className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
               />
+              {authTab === 'login' && (
+                <label className="mt-2.5 inline-flex items-center gap-2 text-xs text-[#5C5C58] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rememberId}
+                    onChange={(e) => setRememberId(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#E7742B]"
+                  />
+                  Remember my matric / email on this device
+                </label>
+              )}
             </div>
           )}
 
@@ -551,7 +656,10 @@ export function StudentOrCandidateLoginPage({
 
               <div>
                 <label className="block text-xs font-medium text-[#242424] mb-1.5">
-                  Phone Number <span className="text-[#5C5C58] font-normal">(optional, for SMS OTP)</span>
+                  Phone Number{' '}
+                  <span className="text-[#5C5C58] font-normal">
+                    {smsAvailable ? '(optional, for SMS OTP)' : '(optional — SMS alerts not configured)'}
+                  </span>
                 </label>
                 <input
                   type="tel"
@@ -628,19 +736,26 @@ export function StudentOrCandidateLoginPage({
                   className="px-2.5 py-2 text-xs bg-white border border-[#E5E5E2] rounded-md"
                 >
                   <option value="email">Send OTP via Email</option>
-                  <option value="sms">Send OTP via SMS</option>
+                  <option value="sms">
+                    {smsAvailable ? 'Send OTP via SMS' : 'Send OTP via SMS (Not Configured)'}
+                  </option>
                 </select>
                 <button
                   type="button"
-                  disabled={loading}
+                  disabled={loading || (otpChannel === 'sms' && !smsAvailable)}
                   onClick={() =>
                     handleRequestOtp(authTab === 'recovery' ? 'password_recovery' : 'login')
                   }
-                  className="px-3 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer"
+                  className="px-3 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed rounded-md cursor-pointer"
                 >
                   {otpRequested ? 'Resend Code' : 'Send 6-Digit OTP'}
                 </button>
               </div>
+              {otpChannel === 'sms' && !smsAvailable && (
+                <p className="text-[11px] text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 rounded px-2.5 py-2">
+                  SMS delivery is not configured on this server. Switch to <strong>Send OTP via Email</strong> to receive your 6-digit verification code.
+                </p>
+              )}
               <div>
                 <label className="block text-xs font-medium text-[#242424] mb-1">
                   6-Digit Verification Code
@@ -743,7 +858,13 @@ export function StudentOrCandidateLoginPage({
 
 export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
   const [requiresClaim, setRequiresClaim] = useState<boolean | null>(null);
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(() => {
+    try {
+      return window.localStorage.getItem(REMEMBERED_ADMIN_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [loading, setLoading] = useState(false);
@@ -784,6 +905,11 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
         method: 'POST',
         body: { email, passcode },
       });
+      try {
+        window.localStorage.setItem(REMEMBERED_ADMIN_KEY, email.trim());
+      } catch {
+        // ignore storage errors
+      }
       setSessionToken(res.token);
       onSuccess(res.user);
     } catch (err) {

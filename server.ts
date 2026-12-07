@@ -16,6 +16,13 @@ import {
   fetchPublicOverview,
   fetchPublicPublishedResults,
 } from './src/server/providers/publicRepository.ts';
+import { isResendConfigured, isTermiiConfigured } from './src/server/providers/notifications.ts';
+import { resolveDefaultStateFilePath } from './src/server/providers/stateStore.ts';
+import { isSupabaseConfigured } from './src/server/providers/supabase.ts';
+import {
+  SupabaseNormalizedVotingStore,
+  isNormalizedDbEnabled,
+} from './src/server/providers/votingStore.ts';
 import type { AuthSessionUser, ElectionStatus } from './src/shared/types.ts';
 import {
   adminBatchApproveSchema,
@@ -222,6 +229,76 @@ export function createApp() {
     next();
   });
 
+  // Configure durable state persistence (atomic local disk + optional Supabase Postgres snapshot)
+  if (process.env.NODE_ENV !== 'test') {
+    electionEngine.configurePersistence({
+      filePath: resolveDefaultStateFilePath(),
+      enableRemote: isSupabaseConfigured(),
+    });
+  }
+
+  let hydratePromise: Promise<unknown> | null = null;
+  const initializeNormalizedVotingStore = async () => {
+    if (!isSupabaseConfigured() || !isNormalizedDbEnabled()) return;
+    if (electionEngine.getNormalizedVotingBackend()) return;
+    const store = new SupabaseNormalizedVotingStore();
+    const ready = await store.probeReady();
+    if (ready) {
+      electionEngine.setNormalizedVotingBackend(store);
+      await electionEngine.backfillNormalizedVotingStore().catch((err) => {
+        console.warn('[DEPT-VOTE Persistence] Normalized backfill warning:', err);
+      });
+    }
+  };
+
+  app.use('/api', (req, res, next) => {
+    const startHydrate = () => {
+      if (process.env.NODE_ENV === 'test') return Promise.resolve();
+      if (!hydratePromise) {
+        hydratePromise = electionEngine
+          .hydrateFromPersistence()
+          .then(() => initializeNormalizedVotingStore())
+          .catch((err) => {
+            console.error('[DEPT-VOTE Persistence] Startup hydration failed:', err);
+          });
+      }
+      return hydratePromise;
+    };
+
+    const isMutating =
+      req.method === 'POST' ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE';
+
+    if (isMutating && process.env.NODE_ENV !== 'test') {
+      if (process.env.VERCEL && isSupabaseConfigured()) {
+        const origJson = res.json.bind(res);
+        res.json = ((body: unknown) => {
+          if (res.statusCode < 400) {
+            electionEngine.flushPersistenceSync();
+            void electionEngine
+              .flushRemotePersistenceNow()
+              .catch(() => false)
+              .finally(() => {
+                origJson(body);
+              });
+            return res;
+          }
+          return origJson(body);
+        }) as typeof res.json;
+      } else {
+        res.on('finish', () => {
+          if (res.statusCode < 400) {
+            electionEngine.schedulePersist();
+          }
+        });
+      }
+    }
+
+    void startHydrate().then(() => next(), next);
+  });
+
   // ==========================================================================
   // PUBLIC READ-ONLY ROUTES (NO LOGIN REQUIRED — STRICTLY ZERO PII)
   // ==========================================================================
@@ -231,7 +308,14 @@ export function createApp() {
 
   app.get('/api/public/overview', async (_req, res) => {
     try {
-      res.json(await fetchPublicOverview());
+      const overview = await fetchPublicOverview();
+      res.json({
+        ...overview,
+        notificationChannels: {
+          emailAvailable: isResendConfigured(),
+          smsAvailable: isTermiiConfigured(),
+        },
+      });
     } catch (err) {
       handleError(res, err);
     }
@@ -277,6 +361,33 @@ export function createApp() {
     try {
       const electionId = typeof req.query.electionId === 'string' ? req.query.electionId : undefined;
       res.json(await fetchPublicPublishedResults(electionId));
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.get('/api/public/receipts/verify', rateLimit(25, 5 * 60 * 1000), async (req, res) => {
+    try {
+      const code = typeof req.query.code === 'string' ? req.query.code : '';
+      const electionId =
+        typeof req.query.electionId === 'string' && req.query.electionId.trim()
+          ? req.query.electionId.trim()
+          : undefined;
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await electionEngine.verifyBallotReceiptAsync(code, electionId));
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.get('/api/public/turnout', async (req, res) => {
+    try {
+      const electionId =
+        typeof req.query.electionId === 'string' && req.query.electionId.trim()
+          ? req.query.electionId.trim()
+          : undefined;
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await electionEngine.getPublicTurnoutAsync(electionId));
     } catch (err) {
       handleError(res, err);
     }
@@ -510,7 +621,7 @@ export function createApp() {
     '/api/student/ballot/authorize',
     requireAuth(['student']),
     rateLimit(20, 5 * 60 * 1000),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       try {
         const parsed = anonymousBallotAuthorizeSchema.safeParse(req.body);
         if (!parsed.success) {
@@ -518,7 +629,7 @@ export function createApp() {
           return;
         }
         res.setHeader('Cache-Control', 'no-store');
-        const auth = electionEngine.issueAnonymousBallotAuthorization(
+        const auth = await electionEngine.issueAnonymousBallotAuthorizationAsync(
           req.sessionUser!.id,
           parsed.data.electionId
         );
@@ -1304,9 +1415,19 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT || 3000);
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`DEPT-VOTE server listening on http://0.0.0.0:${port}`);
+  const source = await electionEngine.hydrateFromPersistence();
+  const server = app.listen(port, '0.0.0.0', () => {
+    console.log(`DEPT-VOTE server listening on http://0.0.0.0:${port} (state=${source})`);
   });
+
+  const gracefulFlush = async (signal: string) => {
+    console.log(`[DEPT-VOTE] Received ${signal}, flushing election state…`);
+    electionEngine.flushPersistenceSync();
+    await electionEngine.flushRemotePersistenceNow().catch(() => false);
+    server.close(() => process.exit(0));
+  };
+  process.once('SIGINT', () => void gracefulFlush('SIGINT'));
+  process.once('SIGTERM', () => void gracefulFlush('SIGTERM'));
 }
 
 // Only start HTTP server when executed directly (not when imported by tests or Vercel serverless)

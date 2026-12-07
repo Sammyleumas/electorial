@@ -1,7 +1,17 @@
 import crypto from 'node:crypto';
 import type { AuthSessionUser } from '../shared/types.ts';
 
-const fallbackSessionSecret = crypto.randomBytes(32);
+let fallbackSessionSecret = crypto.randomBytes(32);
+
+export function getFallbackSessionSecretHex(): string {
+  return fallbackSessionSecret.toString('hex');
+}
+
+export function restoreFallbackSessionSecretHex(hex: string): void {
+  if (typeof hex === 'string' && /^[0-9a-f]{64}$/i.test(hex)) {
+    fallbackSessionSecret = Buffer.from(hex, 'hex');
+  }
+}
 
 function getSessionSecret(): Buffer {
   const envSecret = process.env.SESSION_SECRET?.trim();

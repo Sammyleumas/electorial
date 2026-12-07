@@ -216,10 +216,6 @@ export const candidateApplicationSchema = z
         message: 'Provide at least 80 characters in your full manifesto or structured manifesto sections.',
       });
     }
-    const cleanedPlans = data.proposedPlans.map((p) => p.trim()).filter((p) => p.length >= 3);
-    if (cleanedPlans.length < 1) {
-      ctx.addIssue({ code: 'custom', path: ['proposedPlans'], message: 'Add at least one proposed initiative / action plan.' });
-    }
     if (!data.declarationAccepted) {
       ctx.addIssue({
         code: 'custom',

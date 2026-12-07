@@ -40,6 +40,7 @@ export async function apiFetch<T>(
 
   const res = await fetch(url, {
     method: options?.method ?? 'GET',
+    credentials: 'same-origin',
     headers,
     body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
   });

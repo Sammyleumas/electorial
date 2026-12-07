@@ -1,6 +1,7 @@
-import { ArrowLeft, ArrowRight, Search } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Scale, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { CandidatePortrait, StatusText } from '../components/Brand.tsx';
+import { CandidateCompareModal } from '../components/CandidateCompareModal.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch } from '../lib/api.ts';
 import type { Department, Position, PublicCandidateProfile } from '../shared/types.ts';
@@ -24,6 +25,29 @@ export function CandidatesDirectoryPage({
   const [search, setSearch] = useState('');
   const [selectedPosition, setSelectedPosition] = useState<string>('all');
   const [selectedDept, setSelectedDept] = useState<string>('all');
+  const [compareList, setCompareList] = useState<PublicCandidateProfile[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareHint, setCompareHint] = useState<string | null>(null);
+
+  const toggleCompare = (cand: PublicCandidateProfile) => {
+    setCompareHint(null);
+    setCompareList((prev) => {
+      if (prev.some((c) => c.id === cand.id)) {
+        return prev.filter((c) => c.id !== cand.id);
+      }
+      if (prev.length > 0 && prev[0].positionId !== cand.positionId) {
+        setCompareHint(
+          `Switched comparison to ${cand.positionTitle} (candidates can only be compared within the same position).`
+        );
+        return [cand];
+      }
+      if (prev.length >= 3) {
+        setCompareHint('You can compare up to 3 candidates at a time.');
+        return prev;
+      }
+      return [...prev, cand];
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -153,6 +177,20 @@ export function CandidatesDirectoryPage({
         ))}
       </div>
 
+      {compareHint && (
+        <div className="px-4 py-2.5 border border-[#E7742B]/40 bg-[#FFF7F2] text-xs text-[#242424] rounded-md flex items-center justify-between gap-3">
+          <span>{compareHint}</span>
+          <button
+            type="button"
+            onClick={() => setCompareHint(null)}
+            aria-label="Dismiss hint"
+            className="text-[#5C5C58] hover:text-[#242424] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Results */}
       {error && (
         <div className="p-4 border border-[#B91C1C]/30 bg-[#FEF2F2] text-sm text-[#B91C1C] rounded-md">
@@ -240,12 +278,39 @@ export function CandidatesDirectoryPage({
                         {cand.manifestoIntro}
                       </p>
 
-                      <div className="mt-5 pt-4 border-t border-[#E5E5E2] flex items-center justify-between">
+                      <div className="mt-5 pt-4 border-t border-[#E5E5E2] flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[#E7742B] group-hover:underline inline-flex items-center gap-1">
                           View Full Manifesto
                           <ArrowRight className="w-3.5 h-3.5" />
                         </span>
-                        <span className="text-xs text-[#1E822C] font-medium">Cleared</span>
+                        {group.items.length >= 2 ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleCompare(cand);
+                            }}
+                            className={`px-2.5 py-1 text-[11px] font-semibold rounded border inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                              compareList.some((c) => c.id === cand.id)
+                                ? 'border-[#242424] bg-[#242424] text-white'
+                                : 'border-[#E5E5E2] bg-[#F7F7F5] text-[#242424] hover:border-[#242424]'
+                            }`}
+                          >
+                            {compareList.some((c) => c.id === cand.id) ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                Selected
+                              </>
+                            ) : (
+                              <>
+                                <Scale className="w-3 h-3" />
+                                Compare
+                              </>
+                            )}
+                          </button>
+                        ) : (
+                          <span className="text-xs text-[#1E822C] font-medium">Cleared</span>
+                        )}
                       </div>
                     </div>
                   </article>
@@ -254,6 +319,63 @@ export function CandidatesDirectoryPage({
             </section>
           ))}
         </div>
+      )}
+
+      {/* Sticky Bottom Comparison Tray */}
+      {compareList.length > 0 && (
+        <div className="sticky bottom-4 z-30 border border-[#242424] bg-white rounded-lg p-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-[#242424] inline-flex items-center gap-1.5">
+              <Scale className="w-4 h-4 text-[#E7742B]" />
+              {compareList[0].positionTitle}:
+            </span>
+            <span className="font-mono text-[#5C5C58] tabular-nums">
+              {compareList.length}/3 selected
+            </span>
+            <span className="text-[#5C5C58] hidden md:inline">
+              ({compareList.map((c) => c.displayName).join(', ')})
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setCompareList([]);
+                setCompareHint(null);
+              }}
+              className="px-3 py-1.5 text-xs font-medium text-[#5C5C58] hover:text-[#242424] border border-[#E5E5E2] rounded-md cursor-pointer"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              disabled={compareList.length < 2}
+              onClick={() => setCompareOpen(true)}
+              className="px-4 py-1.5 text-xs font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md cursor-pointer disabled:opacity-50"
+            >
+              {compareList.length < 2
+                ? 'Select 1 more to compare'
+                : `Compare (${compareList.length})`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {compareOpen && compareList.length >= 2 && (
+        <CandidateCompareModal
+          candidates={compareList}
+          onClose={() => setCompareOpen(false)}
+          onRemove={(id) => {
+            setCompareList((prev) => {
+              const next = prev.filter((c) => c.id !== id);
+              if (next.length < 2) setCompareOpen(false);
+              return next;
+            });
+          }}
+          onViewProfile={(candidateId) =>
+            onNavigate({ page: 'candidate-detail', candidateId })
+          }
+        />
       )}
     </div>
   );

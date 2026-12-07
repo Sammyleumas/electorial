@@ -1,12 +1,18 @@
-import { Clock } from 'lucide-react';
+import { Clock, Vote } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+
+export type CountdownKind = 'registration' | 'voting';
 
 interface RegistrationCountdownProps {
   closesAtIso: string;
+  opensAtIso?: string;
   serverTimeIso?: string;
+  kind?: CountdownKind;
   label?: string;
-  variant?: 'banner' | 'compact';
+  variant?: 'banner' | 'card' | 'compact';
+  ctaLabel?: string;
   onRegisterClick?: () => void;
+  onActionClick?: () => void;
 }
 
 interface RemainingTime {
@@ -16,6 +22,8 @@ interface RemainingTime {
   minutes: number;
   seconds: number;
 }
+
+type WindowPhase = 'upcoming' | 'open' | 'closed';
 
 function computeRemaining(targetMs: number, currentMs: number): RemainingTime {
   const diff = Math.max(0, targetMs - currentMs);
@@ -43,36 +51,126 @@ function formatDeadline(iso: string): string {
   });
 }
 
+function computeWindowDurationLabel(opensMs: number | null, closesMs: number): string | null {
+  if (opensMs === null || Number.isNaN(opensMs) || closesMs <= opensMs) return null;
+  const totalMinutes = Math.round((closesMs - opensMs) / 60000);
+  if (totalMinutes < 60) return `${totalMinutes}-Min Window`;
+  const totalHours = Math.round(totalMinutes / 60);
+  if (totalHours < 48 && totalMinutes % 60 === 0) return `${totalHours}-Hour Window`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  if (days >= 1 && remHours === 0) return `${days}-Day Window`;
+  if (days >= 1) return `${days}d ${remHours}h Window`;
+  return `${totalHours}-Hour Window`;
+}
+
 export function RegistrationCountdown({
   closesAtIso,
+  opensAtIso,
   serverTimeIso,
-  label = 'Student & Candidate Registration Window',
+  kind = 'registration',
+  label,
   variant = 'banner',
+  ctaLabel,
   onRegisterClick,
+  onActionClick,
 }: RegistrationCountdownProps) {
-  const targetMs = useMemo(() => new Date(closesAtIso).getTime(), [closesAtIso]);
+  const opensMs = useMemo(() => {
+    if (!opensAtIso) return null;
+    const ms = new Date(opensAtIso).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }, [opensAtIso]);
+
+  const closesMs = useMemo(() => new Date(closesAtIso).getTime(), [closesAtIso]);
+
   const clockOffsetMs = useMemo(() => {
     if (!serverTimeIso) return 0;
     const srv = new Date(serverTimeIso).getTime();
     return Number.isNaN(srv) ? 0 : srv - Date.now();
   }, [serverTimeIso]);
 
-  const [remaining, setRemaining] = useState<RemainingTime>(() =>
-    computeRemaining(targetMs, Date.now() + clockOffsetMs)
-  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now() + clockOffsetMs);
 
   useEffect(() => {
-    const update = () => {
-      setRemaining(computeRemaining(targetMs, Date.now() + clockOffsetMs));
-    };
+    const update = () => setNowMs(Date.now() + clockOffsetMs);
     update();
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [targetMs, clockOffsetMs]);
+  }, [clockOffsetMs, opensMs, closesMs]);
 
-  if (Number.isNaN(targetMs)) return null;
+  if (Number.isNaN(closesMs)) return null;
 
-  const isClosed = remaining.totalMs <= 0;
+  const phase: WindowPhase =
+    opensMs !== null && nowMs < opensMs
+      ? 'upcoming'
+      : nowMs < closesMs
+        ? 'open'
+        : 'closed';
+
+  const activeTargetMs = phase === 'upcoming' && opensMs !== null ? opensMs : closesMs;
+  const remaining = computeRemaining(activeTargetMs, nowMs);
+  const isVoting = kind === 'voting';
+  const Icon = isVoting ? Vote : Clock;
+
+  const defaultLabel = isVoting
+    ? 'Electronic Voting Window'
+    : 'Student & Candidate Registration Window';
+  const heading = label ?? defaultLabel;
+
+  const actionHandler = onActionClick ?? onRegisterClick;
+  const resolvedCta = ctaLabel ?? (isVoting ? 'Go to Voting' : 'Register Now');
+
+  const durationLabel = computeWindowDurationLabel(opensMs, closesMs);
+
+  const eyebrow = isVoting
+    ? phase === 'upcoming'
+      ? 'Voting Opens In'
+      : phase === 'open'
+        ? 'Voting Live · Closes In'
+        : 'Voting Window Closed'
+    : phase === 'upcoming'
+      ? 'Registration Opens In'
+      : phase === 'open'
+        ? 'Registration Open · Closes In'
+        : 'Registration Window Closed';
+
+  const compactTitle = isVoting
+    ? phase === 'upcoming'
+      ? 'Voting Opens In'
+      : phase === 'open'
+        ? 'Voting Countdown'
+        : 'Voting Closed'
+    : phase === 'upcoming'
+      ? 'Registration Opens In'
+      : phase === 'open'
+        ? 'Registration Countdown'
+        : 'Registration Closed';
+
+  const accentTextClass =
+    phase === 'closed'
+      ? 'text-[#B91C1C]'
+      : isVoting
+        ? phase === 'open'
+          ? 'text-[#1E822C]'
+          : 'text-[#242424]'
+        : 'text-[#E7742B]';
+
+  const iconColorClass =
+    phase === 'closed'
+      ? 'text-[#B91C1C]'
+      : isVoting
+        ? 'text-[#25A937]'
+        : 'text-[#E7742B]';
+
+  const subtext =
+    phase === 'upcoming' && opensAtIso
+      ? `Opens ${formatDeadline(opensAtIso)} · Closes ${formatDeadline(closesAtIso)}`
+      : phase === 'open'
+        ? isVoting
+          ? `Closes ${formatDeadline(closesAtIso)} · Accredited students may cast one anonymous ballot.`
+          : `Closes ${formatDeadline(closesAtIso)} · Register and await committee approval before the deadline.`
+        : `${isVoting ? 'Voting' : 'Registration'} closed on ${formatDeadline(closesAtIso)} (server time).`;
+
   const units = [
     { value: pad2(remaining.days), unit: 'Days' },
     { value: pad2(remaining.hours), unit: 'Hours' },
@@ -85,14 +183,16 @@ export function RegistrationCountdown({
       <div className="border border-[#E5E5E2] rounded-md bg-[#F7F7F5] p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2 text-[11px]">
           <span className="font-semibold text-[#242424] inline-flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 text-[#E7742B]" />
-            {isClosed ? 'Registration Closed' : 'Registration Countdown'}
+            <Icon className={`w-3.5 h-3.5 ${iconColorClass}`} />
+            {compactTitle}
           </span>
-          <span className="text-[#5C5C58] font-mono">20-Day Window</span>
+          {durationLabel && (
+            <span className="text-[#5C5C58] font-mono">{durationLabel}</span>
+          )}
         </div>
-        {isClosed ? (
+        {phase === 'closed' ? (
           <p className="text-xs text-[#B91C1C] font-medium">
-            The registration deadline ({formatDeadline(closesAtIso)}) has passed.
+            The {isVoting ? 'voting' : 'registration'} deadline ({formatDeadline(closesAtIso)}) has passed.
           </p>
         ) : (
           <>
@@ -112,7 +212,15 @@ export function RegistrationCountdown({
               ))}
             </div>
             <p className="text-[11px] text-[#5C5C58] text-center">
-              Closes <span className="font-medium text-[#242424]">{formatDeadline(closesAtIso)}</span>
+              {phase === 'upcoming' && opensAtIso ? (
+                <>
+                  Opens <span className="font-medium text-[#242424]">{formatDeadline(opensAtIso)}</span>
+                </>
+              ) : (
+                <>
+                  Closes <span className="font-medium text-[#242424]">{formatDeadline(closesAtIso)}</span>
+                </>
+              )}
             </p>
           </>
         )}
@@ -120,19 +228,76 @@ export function RegistrationCountdown({
     );
   }
 
+  if (variant === 'card') {
+    return (
+      <div className="border border-[#E5E5E2] rounded-lg bg-[#F7F7F5] p-5 flex flex-col justify-between gap-4 h-full">
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <p className={`text-xs font-semibold uppercase tracking-wide inline-flex items-center gap-1.5 ${accentTextClass}`}>
+              <Icon className="w-3.5 h-3.5" />
+              {eyebrow}
+            </p>
+            {durationLabel && (
+              <span className="text-[11px] font-mono text-[#5C5C58]">{durationLabel}</span>
+            )}
+          </div>
+          <h2 className="text-base font-bold text-[#242424]">{heading}</h2>
+          <p className="text-xs text-[#5C5C58] leading-relaxed">{subtext}</p>
+        </div>
+
+        <div className="space-y-3">
+          <div className="grid grid-cols-4 gap-2">
+            {units.map((u) => (
+              <div
+                key={u.unit}
+                className="bg-white border border-[#E5E5E2] rounded-md px-2 py-2.5 text-center"
+              >
+                <p
+                  className={`font-mono text-lg sm:text-xl font-bold tabular-nums leading-none ${
+                    phase === 'closed' ? 'text-[#5C5C58]' : 'text-[#242424]'
+                  }`}
+                >
+                  {u.value}
+                </p>
+                <p className="text-[10px] text-[#5C5C58] uppercase mt-1.5 tracking-wide">
+                  {u.unit}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {actionHandler && phase !== 'closed' && (
+            <button
+              type="button"
+              onClick={actionHandler}
+              className={`w-full px-4 py-2.5 text-xs font-semibold text-white rounded-md transition-colors cursor-pointer ${
+                isVoting && phase === 'open'
+                  ? 'bg-[#25A937] hover:bg-[#1E822C]'
+                  : 'bg-[#242424] hover:bg-black'
+              }`}
+            >
+              {resolvedCta}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="border border-[#E5E5E2] rounded-lg bg-[#F7F7F5] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
       <div className="space-y-1">
-        <p className="text-xs font-semibold uppercase tracking-wide text-[#E7742B] inline-flex items-center gap-1.5">
-          <Clock className="w-3.5 h-3.5" />
-          {isClosed ? 'Registration Window Closed' : '20-Day Registration Countdown'}
-        </p>
-        <h2 className="text-base sm:text-lg font-bold text-[#242424]">{label}</h2>
-        <p className="text-xs text-[#5C5C58]">
-          {isClosed
-            ? `Registration closed on ${formatDeadline(closesAtIso)} (server time).`
-            : `Closes ${formatDeadline(closesAtIso)} · Register and await committee approval before the deadline.`}
-        </p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p className={`text-xs font-semibold uppercase tracking-wide inline-flex items-center gap-1.5 ${accentTextClass}`}>
+            <Icon className="w-3.5 h-3.5" />
+            {eyebrow}
+          </p>
+          {durationLabel && (
+            <span className="text-[11px] font-mono text-[#5C5C58]">{durationLabel}</span>
+          )}
+        </div>
+        <h2 className="text-base sm:text-lg font-bold text-[#242424]">{heading}</h2>
+        <p className="text-xs text-[#5C5C58]">{subtext}</p>
       </div>
 
       <div className="flex flex-col sm:flex-row sm:items-center gap-4">
@@ -144,7 +309,7 @@ export function RegistrationCountdown({
             >
               <p
                 className={`font-mono text-xl sm:text-2xl font-bold tabular-nums leading-none ${
-                  isClosed ? 'text-[#5C5C58]' : 'text-[#242424]'
+                  phase === 'closed' ? 'text-[#5C5C58]' : 'text-[#242424]'
                 }`}
               >
                 {u.value}
@@ -156,13 +321,17 @@ export function RegistrationCountdown({
           ))}
         </div>
 
-        {onRegisterClick && !isClosed && (
+        {actionHandler && phase !== 'closed' && (
           <button
             type="button"
-            onClick={onRegisterClick}
-            className="px-4 py-3 text-xs sm:text-sm font-semibold text-white bg-[#242424] hover:bg-black rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            onClick={actionHandler}
+            className={`px-4 py-3 text-xs sm:text-sm font-semibold text-white rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              isVoting && phase === 'open'
+                ? 'bg-[#25A937] hover:bg-[#1E822C]'
+                : 'bg-[#242424] hover:bg-black'
+            }`}
           >
-            Register Now
+            {resolvedCta}
           </button>
         )}
       </div>

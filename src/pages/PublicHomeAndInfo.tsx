@@ -41,7 +41,6 @@ export function HomePage({
   onNavigate: (next: AppRoute) => void;
 }) {
   const active = overview.activeElection;
-  const [heroFailed, setHeroFailed] = useState(false);
 
   return (
     <div>
@@ -104,15 +103,27 @@ export function HomePage({
             </div>
           </div>
 
-          {/* Live 20-day registration countdown */}
+          {/* Live registration & voting countdowns */}
           {active && (
-            <div className="mt-10">
+            <div className="mt-10 grid grid-cols-1 lg:grid-cols-2 gap-4">
               <RegistrationCountdown
+                kind="registration"
+                opensAtIso={active.accreditationOpensAt || active.candidateRegOpensAt}
                 closesAtIso={active.accreditationClosesAt || active.candidateRegClosesAt}
                 serverTimeIso={overview.serverTimeIso}
                 label="Student & Candidate Registration Window"
-                variant="banner"
-                onRegisterClick={() => onNavigate({ page: 'login-student' })}
+                variant="card"
+                onActionClick={() => onNavigate({ page: 'login-student' })}
+              />
+              <RegistrationCountdown
+                kind="voting"
+                opensAtIso={active.votingOpensAt}
+                closesAtIso={active.votingClosesAt}
+                serverTimeIso={overview.serverTimeIso}
+                label="Electronic Voting Window"
+                variant="card"
+                ctaLabel={active.status === 'voting_open' ? 'Vote Now' : 'Go to Voter Portal'}
+                onActionClick={() => onNavigate({ page: 'login-student' })}
               />
             </div>
           )}
@@ -459,16 +470,44 @@ export function ElectionInfoPage({
           >
             Participating Departments
           </button>
+          <button
+            type="button"
+            onClick={() => onNavigate({ page: 'turnout' })}
+            className="px-4 py-2 text-sm font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
+          >
+            Live Voter Turnout
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate({ page: 'verify-receipt' })}
+            className="px-4 py-2 text-sm font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
+          >
+            Verify Ballot Receipt
+          </button>
         </div>
       </div>
 
-      <RegistrationCountdown
-        closesAtIso={active.accreditationClosesAt || active.candidateRegClosesAt}
-        serverTimeIso={overview.serverTimeIso}
-        label="Student & Candidate Registration Deadline"
-        variant="banner"
-        onRegisterClick={() => onNavigate({ page: 'login-student' })}
-      />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <RegistrationCountdown
+          kind="registration"
+          opensAtIso={active.accreditationOpensAt || active.candidateRegOpensAt}
+          closesAtIso={active.accreditationClosesAt || active.candidateRegClosesAt}
+          serverTimeIso={overview.serverTimeIso}
+          label="Student & Candidate Registration Deadline"
+          variant="card"
+          onActionClick={() => onNavigate({ page: 'login-student' })}
+        />
+        <RegistrationCountdown
+          kind="voting"
+          opensAtIso={active.votingOpensAt}
+          closesAtIso={active.votingClosesAt}
+          serverTimeIso={overview.serverTimeIso}
+          label="Electronic Voting Window"
+          variant="card"
+          ctaLabel={active.status === 'voting_open' ? 'Vote Now' : 'Go to Voter Portal'}
+          onActionClick={() => onNavigate({ page: 'login-student' })}
+        />
+      </div>
 
       <section>
         <h2 className="text-xl font-bold text-[#242424] flex items-center gap-2">

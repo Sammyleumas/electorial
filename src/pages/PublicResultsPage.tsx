@@ -1,6 +1,7 @@
-import { CheckCircle2, Lock, Printer } from 'lucide-react';
+import { CheckCircle2, FileText, Lock, Printer } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { StatusText } from '../components/Brand.tsx';
+import { OfficialResultCertificate } from '../components/OfficialResultCertificate.tsx';
 import { apiFetch, formatDateTime } from '../lib/api.ts';
 import type { Election, ResultPublicationReport } from '../shared/types.ts';
 
@@ -12,6 +13,7 @@ export function PublicResultsPage({ elections }: { elections: Election[] }) {
   const [isLocked, setIsLocked] = useState(false);
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
+  const [viewMode, setViewMode] = useState<'summary' | 'certificate'>('summary');
 
   useEffect(() => {
     if (!selectedElectionId) return;
@@ -65,14 +67,37 @@ export function PublicResultsPage({ elections }: { elections: Election[] }) {
             ))}
           </select>
           {report && (
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-              Print / Save PDF
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  setViewMode(viewMode === 'certificate' ? 'summary' : 'certificate')
+                }
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium border rounded-md cursor-pointer ${
+                  viewMode === 'certificate'
+                    ? 'border-[#242424] bg-[#242424] text-white'
+                    : 'border-[#E5E5E2] bg-white text-[#242424] hover:border-[#242424]'
+                }`}
+              >
+                <FileText className="w-4 h-4" />
+                {viewMode === 'certificate' ? 'Standard View' : 'Declaration Sheet'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (viewMode !== 'certificate') {
+                    setViewMode('certificate');
+                    window.setTimeout(() => window.print(), 80);
+                  } else {
+                    window.print();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                Print Official PDF
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -85,6 +110,8 @@ export function PublicResultsPage({ elections }: { elections: Election[] }) {
           <h2 className="text-lg font-bold text-[#242424]">Results Not Yet Published</h2>
           <p className="text-sm text-[#5C5C58] max-w-lg mx-auto leading-relaxed">{message}</p>
         </div>
+      ) : viewMode === 'certificate' ? (
+        <OfficialResultCertificate report={report} />
       ) : (
         <div className="space-y-10">
           {/* Reconciliation & Authorization Header */}

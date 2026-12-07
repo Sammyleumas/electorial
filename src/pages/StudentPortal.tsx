@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { NuesaLogo } from '../components/Brand.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
+import { RegistrationCountdown } from '../components/RegistrationCountdown.tsx';
 import { apiFetch } from '../lib/api.ts';
 import type {
   AuthSessionUser,
@@ -109,6 +110,10 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
 
   const handleRequestContactOtp = async () => {
     if (!state) return;
+    if (otpChannel === 'sms' && !state.otpChannels.smsAvailable) {
+      setError('SMS delivery is not configured on this server. Please verify via Email instead.');
+      return;
+    }
     setError(null);
     setNotice(null);
     setOtpBusy(true);
@@ -374,6 +379,22 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
               </div>
             </div>
 
+            {/* Live Registration & Voting Countdowns */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <RegistrationCountdown
+                kind="registration"
+                opensAtIso={state.election.accreditationOpensAt}
+                closesAtIso={state.election.accreditationClosesAt}
+                variant="compact"
+              />
+              <RegistrationCountdown
+                kind="voting"
+                opensAtIso={state.election.votingOpensAt}
+                closesAtIso={state.election.votingClosesAt}
+                variant="compact"
+              />
+            </div>
+
             {/* Navigation Tabs */}
             <div className="flex flex-wrap gap-1 border-b border-[#E5E5E2]">
               {(
@@ -492,18 +513,26 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                       >
                         <option value="email">Verify Email ({state.account.email})</option>
                         {state.account.phone && (
-                          <option value="sms">Verify Phone ({state.account.phone})</option>
+                          <option value="sms">
+                            Verify Phone ({state.account.phone})
+                            {state.otpChannels.smsAvailable ? '' : ' — SMS Not Configured'}
+                          </option>
                         )}
                       </select>
                       <button
                         type="button"
-                        disabled={otpBusy}
+                        disabled={otpBusy || (otpChannel === 'sms' && !state.otpChannels.smsAvailable)}
                         onClick={() => void handleRequestContactOtp()}
-                        className="px-3.5 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer"
+                        className="px-3.5 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed rounded-md cursor-pointer"
                       >
                         {otpSent ? 'Resend 6-Digit Code' : 'Send 6-Digit Code'}
                       </button>
                     </div>
+                    {otpChannel === 'sms' && !state.otpChannels.smsAvailable && (
+                      <p className="text-[11px] text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 rounded px-3 py-2">
+                        SMS delivery is not configured on this server. Phone verification is optional and does not block your account or voting — use <strong>Email</strong> verification instead.
+                      </p>
+                    )}
 
                     {otpSent && (
                       <div className="flex gap-2">
@@ -565,14 +594,29 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                       <p>Recorded At: {fmtDate(submittedReceipt.votedAt)}</p>
                       <p>Status: Verified • Zero Vote Selections Stored on Receipt</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="px-4 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      Print Verification Receipt
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="px-4 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        Print Verification Receipt
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onNavigate({
+                            page: 'verify-receipt',
+                            initialCode: submittedReceipt.receiptCode,
+                          })
+                        }
+                        className="px-4 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        Verify Receipt Publicly
+                      </button>
+                    </div>
                   </div>
                 ) : !authToken ? (
                   <div className="max-w-xl space-y-4">

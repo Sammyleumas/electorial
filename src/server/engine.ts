@@ -5,16 +5,19 @@ import {
   generateNumericOtp,
   generateOpaqueSessionToken,
   generateReceiptCode,
+  getFallbackSessionSecretHex,
   hashOpaqueToken,
   hashPasswordWithSalt,
   maskEmail,
   maskPhone,
+  restoreFallbackSessionSecretHex,
   scrubSensitiveText,
   verifyPasswordWithSalt,
 } from './crypto.ts';
 import { evaluateOfficialRegisterMatch } from './approvalHelpers.ts';
 import { canTransitionStatus, hasPermission, ROLE_PERMISSIONS } from './rbac.ts';
 import {
+  buildDeptVoteEmailHtml,
   checkResendRecipientPolicy,
   isResendConfigured,
   isTermiiConfigured,
@@ -22,6 +25,20 @@ import {
   sendSmsNotification,
 } from './providers/notifications.ts';
 import { isSupabaseConfigured } from './providers/supabase.ts';
+import {
+  type PersistedEngineSnapshot,
+  STATE_SNAPSHOT_SCHEMA_VERSION,
+  readLocalSnapshot,
+  readRemoteSnapshot,
+  writeLocalSnapshotAtomic,
+  writeRemoteSnapshot,
+} from './providers/stateStore.ts';
+import {
+  type NormalizedVotingBackend,
+  NormalizedStoreError,
+  type TallyAggregateRow,
+  hashReceiptCode,
+} from './providers/votingStore.ts';
 import { isSafePhotoReference, sanitizePlainText, sanitizeStringArray, validatePhotoDataUri } from '../shared/sanitize.ts';
 import type {
   AccreditationStatus,
@@ -56,6 +73,8 @@ import type {
   Position,
   PositionResultSummary,
   PublicCandidateProfile,
+  PublicReceiptVerificationResult,
+  PublicTurnoutReport,
   RegisterMatchDiscrepancy,
   RegisterMatchStatus,
   ResultPublicationReport,
@@ -340,10 +359,379 @@ export class ElectionEngine {
   >();
 
   private nowProvider: () => Date;
+  private persistenceFilePath: string | null = null;
+  private remotePersistenceEnabled = false;
+  private remotePersistTimer: ReturnType<typeof setTimeout> | null = null;
+  private hydrated = false;
+  private normalizedVotingStore: NormalizedVotingBackend | null = null;
 
-  constructor(options?: { nowProvider?: () => Date; seedDemoData?: boolean }) {
+  constructor(options?: {
+    nowProvider?: () => Date;
+    seedDemoData?: boolean;
+    persistenceFilePath?: string | null;
+    enableRemotePersistence?: boolean;
+  }) {
     this.nowProvider = options?.nowProvider ?? (() => new Date());
+    this.persistenceFilePath = options?.persistenceFilePath ?? null;
+    this.remotePersistenceEnabled = Boolean(options?.enableRemotePersistence);
     this.seedInitialData(Boolean(options?.seedDemoData));
+    if (this.persistenceFilePath) {
+      const local = readLocalSnapshot(this.persistenceFilePath);
+      if (local) {
+        this.importSnapshot(local);
+      }
+    }
+  }
+
+  /**
+   * Configures durable state persistence (called by server.ts on live startup;
+   * isolated unit tests leave persistence disabled by default).
+   */
+  configurePersistence(options: {
+    filePath: string | null;
+    enableRemote?: boolean;
+  }): void {
+    this.persistenceFilePath = options.filePath;
+    this.remotePersistenceEnabled = Boolean(options.enableRemote);
+  }
+
+  /**
+   * Attaches the normalized PostgreSQL voting repository (Migration 012) or a
+   * deterministic transactional test backend for atomic ACID ballot operations.
+   */
+  setNormalizedVotingBackend(backend: NormalizedVotingBackend | null): void {
+    this.normalizedVotingStore = backend;
+  }
+
+  getNormalizedVotingBackend(): NormalizedVotingBackend | null {
+    return this.normalizedVotingStore;
+  }
+
+  /** Idempotently syncs students, accounts, and election eligibilities to normalized tables. */
+  async syncNormalizedIdentityAndEligibility(onlyStudentId?: string): Promise<void> {
+    if (!this.normalizedVotingStore) return;
+    const students = onlyStudentId
+      ? this.students.filter((s) => s.id === onlyStudentId)
+      : this.students;
+    if (students.length) {
+      await this.normalizedVotingStore.upsertStudents(
+        students.map((s) => ({
+          id: s.id,
+          matric_number: s.matricNumber,
+          full_name: s.fullName,
+          department_id: s.departmentId,
+          department_code: s.departmentCode,
+          department_name: s.departmentName,
+          academic_level: s.academicLevel,
+          verified_email: s.verifiedEmail ?? null,
+          verified_phone: s.verifiedPhone ?? null,
+          student_status: s.studentStatus ?? 'active',
+          is_eligible: s.isEligible,
+        }))
+      );
+    }
+
+    const accounts = onlyStudentId
+      ? this.studentAccounts.filter((a) => a.studentId === onlyStudentId)
+      : this.studentAccounts;
+    if (accounts.length) {
+      await this.normalizedVotingStore.upsertStudentAccounts(
+        accounts.map((a) => ({
+          id: a.id,
+          student_id: a.studentId,
+          email: a.email,
+          phone: a.phone ?? null,
+          password_hash: a.passwordHash,
+          password_salt: a.passwordSalt,
+          account_status: a.accountStatus,
+          email_verified: a.emailVerified,
+          phone_verified: a.phoneVerified,
+          approved_by_id: a.approvedById ?? null,
+          approved_at: a.approvedAt ?? null,
+        }))
+      );
+    }
+
+    const eligRows: Array<{
+      election_id: string;
+      student_id: string;
+      eligibility_status: 'eligible' | 'ineligible' | 'not_eligible' | 'pending_review' | 'excluded';
+      exclusion_reason: string | null;
+    }> = [];
+    for (const election of this.elections) {
+      for (const s of students) {
+        const rec = this.electionEligibilities.find(
+          (ev) => ev.electionId === election.id && ev.studentId === s.id
+        );
+        const computedStatus = rec
+          ? rec.eligibilityStatus
+          : s.isEligible && election.participatingDepartmentIds.includes(s.departmentId)
+            ? 'eligible'
+            : 'not_eligible';
+        eligRows.push({
+          election_id: election.id,
+          student_id: s.id,
+          eligibility_status: computedStatus,
+          exclusion_reason: rec?.exclusionReason ?? null,
+        });
+      }
+    }
+    if (eligRows.length) {
+      await this.normalizedVotingStore.upsertEligibilities(eligRows);
+    }
+  }
+
+  /**
+   * One-time idempotent backfill from hydrated snapshot into normalized tables.
+   * Uses ON CONFLICT DO NOTHING so existing immutable PostgreSQL ballots are never modified.
+   */
+  async backfillNormalizedVotingStore(): Promise<void> {
+    if (!this.normalizedVotingStore) return;
+    await this.syncNormalizedIdentityAndEligibility();
+    await this.normalizedVotingStore.backfillHistoricalVotingData({
+      participations: this.participations.map((p) => {
+        const dept = this.departments.find((d) => d.id === p.departmentId);
+        return {
+          id: p.id,
+          election_id: p.electionId,
+          student_id: p.studentId,
+          department_id: p.departmentId,
+          department_code: dept?.code ?? p.departmentId,
+          academic_level: p.academicLevel,
+          idempotency_key: p.idempotencyKey,
+          receipt_code: p.receiptCode,
+          receipt_code_hash: hashReceiptCode(p.receiptCode),
+          voted_at: p.votedAt,
+        };
+      }),
+      anonymousBallots: this.anonymousBallots.map((b) => ({
+        id: b.id,
+        election_id: b.electionId,
+        submitted_bucket_at: b.submittedBucketAt,
+      })),
+      ballotSelections: this.ballotSelections.map((sel) => ({
+        id: sel.id,
+        ballot_id: sel.ballotId,
+        election_id: sel.electionId,
+        position_id: sel.positionId,
+        candidate_id: sel.candidateId,
+        choice_type: sel.choiceType,
+      })),
+    });
+  }
+
+  /** Hydrates state from remote Supabase snapshot (if configured) or local atomic disk file. */
+  async hydrateFromPersistence(): Promise<'remote' | 'local' | 'fresh'> {
+    if (this.hydrated) return 'local';
+    this.hydrated = true;
+
+    const remote = this.remotePersistenceEnabled ? await readRemoteSnapshot() : null;
+    const local = this.persistenceFilePath ? readLocalSnapshot(this.persistenceFilePath) : null;
+
+    const remoteMs = remote ? new Date(remote.savedAt).getTime() : 0;
+    const localMs = local ? new Date(local.savedAt).getTime() : 0;
+
+    if (remote && (!local || remoteMs >= localMs)) {
+      this.importSnapshot(remote);
+      if (this.persistenceFilePath) {
+        try {
+          writeLocalSnapshotAtomic(this.persistenceFilePath, remote);
+        } catch (err) {
+          console.warn('[DEPT-VOTE Persistence] Could not mirror remote snapshot locally:', err);
+        }
+      }
+      return 'remote';
+    }
+    if (local) {
+      this.importSnapshot(local);
+      return 'local';
+    }
+    return 'fresh';
+  }
+
+  /** Exports a serializable snapshot of all engine domains (keeping ballots strictly detached). */
+  exportSnapshot(): PersistedEngineSnapshot {
+    return {
+      schemaVersion: STATE_SNAPSHOT_SCHEMA_VERSION,
+      savedAt: this.now().toISOString(),
+      state: {
+        faculties: this.faculties,
+        departments: this.departments,
+        students: this.students,
+        elections: this.elections,
+        positions: this.positions,
+        applications: this.applications,
+        applicationRevisions: this.applicationRevisions,
+        reviewRecords: this.reviewRecords,
+        candidateSnapshots: this.candidateSnapshots,
+        appRefSeq: this.appRefSeq,
+        candidates: this.candidates,
+        announcements: this.announcements,
+        adminUsers: this.adminUsers,
+        accreditations: this.accreditations,
+        entitlements: this.entitlements,
+        participations: this.participations,
+        anonymousBallots: this.anonymousBallots,
+        ballotSelections: this.ballotSelections,
+        studentAccounts: this.studentAccounts,
+        approvalHistory: this.approvalHistory,
+        approvalBatches: this.approvalBatches,
+        correctionRequests: this.correctionRequests,
+        electionEligibilities: this.electionEligibilities,
+        otpChallenges: this.otpChallenges,
+        anonymousBallotAuths: this.anonymousBallotAuths,
+        loginFailedBuckets: Array.from(this.loginFailedBuckets.entries()),
+        publications: Array.from(this.publications.entries()),
+        auditLogs: this.auditLogs,
+        notifications: this.notifications,
+        securityAlerts: this.securityAlerts,
+        claimedAdminPasscode: this.claimedAdminPasscode,
+        adminCredentials: Array.from(this.adminCredentials.entries()),
+        adminBootstrapAttempts: Array.from(this.adminBootstrapAttempts.entries()),
+        fallbackSessionSecretHex: getFallbackSessionSecretHex(),
+      },
+    };
+  }
+
+  /** Restores engine domains from a validated snapshot object. */
+  importSnapshot(snapshot: PersistedEngineSnapshot): void {
+    const s = snapshot.state;
+    if (Array.isArray(s.faculties)) this.faculties = s.faculties as Faculty[];
+    if (Array.isArray(s.departments)) this.departments = s.departments as Department[];
+    if (Array.isArray(s.students)) this.students = s.students as StudentRecord[];
+    if (Array.isArray(s.elections)) this.elections = s.elections as Election[];
+    if (Array.isArray(s.positions)) this.positions = s.positions as Position[];
+    if (Array.isArray(s.applications)) this.applications = s.applications as CandidateApplication[];
+    if (Array.isArray(s.applicationRevisions)) {
+      this.applicationRevisions = s.applicationRevisions as CandidateApplicationRevision[];
+    }
+    if (Array.isArray(s.reviewRecords)) this.reviewRecords = s.reviewRecords as CandidateReviewRecord[];
+    if (Array.isArray(s.candidateSnapshots)) {
+      this.candidateSnapshots = s.candidateSnapshots as CandidateListSnapshot[];
+    }
+    if (typeof s.appRefSeq === 'number') this.appRefSeq = s.appRefSeq;
+    if (Array.isArray(s.candidates)) this.candidates = s.candidates as ApprovedCandidateRecord[];
+    if (Array.isArray(s.announcements)) this.announcements = s.announcements as Announcement[];
+    if (Array.isArray(s.adminUsers)) this.adminUsers = s.adminUsers as AdminUserAccount[];
+    if (Array.isArray(s.accreditations)) this.accreditations = s.accreditations as AccreditationRecord[];
+    if (Array.isArray(s.entitlements)) this.entitlements = s.entitlements as VotingEntitlementRecord[];
+    if (Array.isArray(s.participations)) {
+      this.participations = s.participations as VoterParticipationRecord[];
+    }
+    if (Array.isArray(s.anonymousBallots)) {
+      this.anonymousBallots = s.anonymousBallots as AnonymousBallotRecord[];
+    }
+    if (Array.isArray(s.ballotSelections)) {
+      this.ballotSelections = s.ballotSelections as BallotSelectionRecord[];
+    }
+    if (Array.isArray(s.studentAccounts)) {
+      this.studentAccounts = s.studentAccounts as StudentAccountInternal[];
+    }
+    if (Array.isArray(s.approvalHistory)) {
+      this.approvalHistory = s.approvalHistory as StudentApprovalHistoryEntry[];
+    }
+    if (Array.isArray(s.approvalBatches)) {
+      this.approvalBatches = s.approvalBatches as StudentBatchApprovalRecord[];
+    }
+    if (Array.isArray(s.correctionRequests)) {
+      this.correctionRequests = s.correctionRequests as StudentCorrectionRequest[];
+    }
+    if (Array.isArray(s.electionEligibilities)) {
+      this.electionEligibilities = s.electionEligibilities as ElectionVoterEligibilityInternal[];
+    }
+    if (Array.isArray(s.otpChallenges)) {
+      this.otpChallenges = s.otpChallenges as StudentOtpChallengeInternal[];
+    }
+    if (Array.isArray(s.anonymousBallotAuths)) {
+      this.anonymousBallotAuths = s.anonymousBallotAuths as AnonymousBallotAuthInternal[];
+    }
+    if (Array.isArray(s.loginFailedBuckets)) {
+      this.loginFailedBuckets = new Map(
+        s.loginFailedBuckets as Array<[string, { attempts: number; lockedUntilMs: number | null }]>
+      );
+    }
+    if (Array.isArray(s.publications)) {
+      this.publications = new Map(s.publications as Array<[string, ResultPublicationReport]>);
+    }
+    if (Array.isArray(s.auditLogs)) this.auditLogs = s.auditLogs as AuditLogEntry[];
+    if (Array.isArray(s.notifications)) this.notifications = s.notifications as NotificationItem[];
+    if (Array.isArray(s.securityAlerts)) this.securityAlerts = s.securityAlerts as SecurityAlert[];
+    if (s.claimedAdminPasscode !== undefined) {
+      this.claimedAdminPasscode = s.claimedAdminPasscode as { hash: string; salt: string } | null;
+    }
+    if (Array.isArray(s.adminCredentials)) {
+      this.adminCredentials = new Map(
+        s.adminCredentials as Array<
+          [
+            string,
+            {
+              hash: string;
+              salt: string;
+              updatedAt: string;
+              updatedBy: string;
+              mustChangePassword: boolean;
+              credentialVersion: number;
+              failedAttempts: number;
+              lockedUntilMs: number | null;
+            },
+          ]
+        >
+      );
+    }
+    if (Array.isArray(s.adminBootstrapAttempts)) {
+      this.adminBootstrapAttempts = new Map(
+        s.adminBootstrapAttempts as Array<
+          [string, { failedAttempts: number; lockedUntilMs: number | null }]
+        >
+      );
+    }
+    if (typeof s.fallbackSessionSecretHex === 'string') {
+      restoreFallbackSessionSecretHex(s.fallbackSessionSecretHex);
+    }
+  }
+
+  /** Atomically flushes the current snapshot to local disk immediately. */
+  flushPersistenceSync(): void {
+    if (!this.persistenceFilePath) return;
+    try {
+      const snapshot = this.exportSnapshot();
+      writeLocalSnapshotAtomic(this.persistenceFilePath, snapshot);
+    } catch (err) {
+      console.error('[DEPT-VOTE Persistence] Failed to write local state snapshot:', err);
+    }
+  }
+
+  /** Persists locally right away (atomic) and debounces optional remote Postgres sync. */
+  schedulePersist(): void {
+    const snapshot =
+      this.persistenceFilePath || this.remotePersistenceEnabled ? this.exportSnapshot() : null;
+    if (!snapshot) return;
+
+    if (this.persistenceFilePath) {
+      try {
+        writeLocalSnapshotAtomic(this.persistenceFilePath, snapshot);
+      } catch (err) {
+        console.error('[DEPT-VOTE Persistence] Local snapshot write failed:', err);
+      }
+    }
+
+    if (this.remotePersistenceEnabled) {
+      if (this.remotePersistTimer) clearTimeout(this.remotePersistTimer);
+      this.remotePersistTimer = setTimeout(() => {
+        this.remotePersistTimer = null;
+        void writeRemoteSnapshot(this.exportSnapshot());
+      }, 250);
+    }
+  }
+
+  /** Forces an immediate remote Supabase snapshot write (useful before shutdown). */
+  async flushRemotePersistenceNow(): Promise<boolean> {
+    if (!this.remotePersistenceEnabled) return false;
+    if (this.remotePersistTimer) {
+      clearTimeout(this.remotePersistTimer);
+      this.remotePersistTimer = null;
+    }
+    return writeRemoteSnapshot(this.exportSnapshot());
   }
 
   /** Helper for tests to simulate trusted server clock changes. */
@@ -409,16 +797,27 @@ export class ElectionEngine {
 
     if (input.email) {
       let status: NotificationItem['deliveryStatus'] = 'failed';
+      let deliveryDetail: string | null = null;
+      let providerMessageId: string | null = null;
       try {
         const res = await sendEmailNotification({
           to: input.email,
           subject: `[DEPT-VOTE] ${input.title}`,
           text: input.body,
+          html: buildDeptVoteEmailHtml({
+            title: input.title,
+            body: input.body,
+            eventType: input.eventType,
+          }),
         });
         status = res.status;
+        deliveryDetail = res.detail ? scrubSensitiveText(res.detail) : null;
+        providerMessageId = res.providerMessageId ?? null;
       } catch (err) {
         console.error('[DEPT-VOTE Email Dispatch Error]', err);
         status = 'failed';
+        deliveryDetail =
+          err instanceof Error ? scrubSensitiveText(err.message) : 'Unexpected email dispatch error.';
       }
       this.notifications.unshift({
         id: `ntf_${crypto.randomUUID().slice(0, 8)}`,
@@ -428,22 +827,37 @@ export class ElectionEngine {
         title: input.title,
         body: input.body,
         deliveryStatus: status,
+        deliveryDetail,
+        providerMessageId,
         createdAt,
       });
     }
 
     if (input.phone) {
       let status: NotificationItem['deliveryStatus'] = 'failed';
-      try {
-        const res = await sendSmsNotification({
-          to: input.phone,
-          message: `${input.title}: ${input.body.slice(0, 140)}`,
-        });
-        status = res.status;
-      } catch (err) {
-        console.error('[DEPT-VOTE SMS Dispatch Error]', err);
-        status = 'failed';
+      let deliveryDetail: string | null = null;
+      let providerMessageId: string | null = null;
+
+      if (!isTermiiConfigured()) {
+        status = 'not_configured';
+        deliveryDetail = 'SMS delivery is not configured (optional Termii credentials not set).';
+      } else {
+        try {
+          const res = await sendSmsNotification({
+            to: input.phone,
+            message: `${input.title}: ${input.body.slice(0, 140)}`,
+          });
+          status = res.errorCode === 'not_configured' ? 'not_configured' : res.status;
+          deliveryDetail = res.detail ? scrubSensitiveText(res.detail) : null;
+          providerMessageId = res.providerMessageId ?? null;
+        } catch (err) {
+          console.error('[DEPT-VOTE SMS Dispatch Error]', err);
+          status = 'failed';
+          deliveryDetail =
+            err instanceof Error ? scrubSensitiveText(err.message) : 'Unexpected SMS dispatch error.';
+        }
       }
+
       this.notifications.unshift({
         id: `ntf_${crypto.randomUUID().slice(0, 8)}`,
         channel: 'sms',
@@ -452,6 +866,8 @@ export class ElectionEngine {
         title: input.title,
         body: input.body,
         deliveryStatus: status,
+        deliveryDetail,
+        providerMessageId,
         createdAt,
       });
     }
@@ -2165,6 +2581,7 @@ export class ElectionEngine {
     electionId: string;
     idempotencyKey: string;
     selections: BallotSelectionInput[];
+    authTokenHash?: string | null;
   }): Promise<{ receipt: VotingReceipt; wasDuplicateRetry: boolean }> {
     const lockKey = `${input.electionId}:${input.studentId}`;
     if (this.activeBallotLocks.has(lockKey)) {
@@ -2292,63 +2709,116 @@ export class ElectionEngine {
         }
       }
 
-      // ---- ATOMIC COMMIT: 1. Mark participation (no selections!) ----
+      // ---- AUTHORITATIVE ATOMIC DB COMMIT (when normalized PostgreSQL store is active) ----
       const now = this.now();
-      const nowIso = now.toISOString();
-      const receiptCode = generateReceiptCode();
+      let nowIso = now.toISOString();
+      let receiptCode = generateReceiptCode();
 
-      entitlement.consumedAt = nowIso;
-      this.participations.push({
-        id: `vp_${crypto.randomUUID().slice(0, 8)}`,
-        electionId: election.id,
-        studentId: student.id,
-        departmentId: student.departmentId,
-        academicLevel: student.academicLevel,
-        idempotencyKey: input.idempotencyKey,
-        receiptCode,
-        votedAt: nowIso,
-      });
+      if (this.normalizedVotingStore) {
+        await this.syncNormalizedIdentityAndEligibility(student.id);
+        let dbResult;
+        try {
+          dbResult = await this.normalizedVotingStore.submitBallotAtomic({
+            electionId: election.id,
+            studentId: student.id,
+            idempotencyKey: input.idempotencyKey,
+            selections: sanitizedSelections,
+            electionIsOpen: election.status === 'voting_open',
+            authTokenHash: input.authTokenHash ?? null,
+          });
+        } catch (err) {
+          if (err instanceof NormalizedStoreError) {
+            throw new DomainError(err.message, err.statusCode);
+          }
+          throw new DomainError(
+            err instanceof Error ? err.message : 'Atomic ballot transaction failed and was rolled back.',
+            500
+          );
+        }
 
-      const eligRec = this.electionEligibilities.find(
-        (ev) => ev.electionId === election.id && ev.studentId === student.id
-      );
-      if (eligRec) {
-        eligRec.participationStatus = 'vote_submitted';
-        eligRec.votedAt = nowIso;
-      } else {
-        this.electionEligibilities.push({
-          electionId: election.id,
-          studentId: student.id,
-          eligibilityStatus: 'eligible',
-          participationStatus: 'vote_submitted',
-          exclusionReason: null,
-          evaluatedByName: 'System Access Control',
-          evaluatedAt: nowIso,
-          votedAt: nowIso,
-        });
+        if (dbResult.wasDuplicateRetry) {
+          return {
+            wasDuplicateRetry: true,
+            receipt: {
+              receiptCode: dbResult.receiptCode,
+              electionTitle: election.title,
+              academicSession: election.academicSession,
+              votedAt: dbResult.votedAt,
+              departmentName: student.departmentName,
+              status: 'accepted_immutable',
+            },
+          };
+        }
+        receiptCode = dbResult.receiptCode;
+        nowIso = dbResult.votedAt;
       }
 
-      // ---- ATOMIC COMMIT: 2. Detached anonymous ballot (ZERO voter identity!) ----
-      const ballotId = crypto.randomUUID();
-      this.anonymousBallots.push(
-        Object.freeze({
-          id: ballotId,
-          electionId: election.id,
-          submittedBucketAt: coarsenTimestampToBucket(now),
-        })
-      );
+      // ---- LOCAL MIRROR WITH ATOMIC ROLLBACK SAVEPOINT ----
+      const prevConsumedAt = entitlement.consumedAt;
+      const partLen = this.participations.length;
+      const ballotLen = this.anonymousBallots.length;
+      const selLen = this.ballotSelections.length;
 
-      for (const sel of sanitizedSelections) {
-        this.ballotSelections.push(
-          Object.freeze({
-            id: crypto.randomUUID(),
-            ballotId,
+      try {
+        entitlement.consumedAt = nowIso;
+        this.participations.push({
+          id: `vp_${crypto.randomUUID().slice(0, 8)}`,
+          electionId: election.id,
+          studentId: student.id,
+          departmentId: student.departmentId,
+          academicLevel: student.academicLevel,
+          idempotencyKey: input.idempotencyKey,
+          receiptCode,
+          votedAt: nowIso,
+        });
+
+        const eligRec = this.electionEligibilities.find(
+          (ev) => ev.electionId === election.id && ev.studentId === student.id
+        );
+        if (eligRec) {
+          eligRec.participationStatus = 'vote_submitted';
+          eligRec.votedAt = nowIso;
+        } else {
+          this.electionEligibilities.push({
             electionId: election.id,
-            positionId: sel.positionId,
-            candidateId: sel.candidateId,
-            choiceType: sel.choiceType,
+            studentId: student.id,
+            eligibilityStatus: 'eligible',
+            participationStatus: 'vote_submitted',
+            exclusionReason: null,
+            evaluatedByName: 'System Access Control',
+            evaluatedAt: nowIso,
+            votedAt: nowIso,
+          });
+        }
+
+        // Detached anonymous ballot (ZERO voter identity, receipt code, or auth token!)
+        const ballotId = crypto.randomUUID();
+        this.anonymousBallots.push(
+          Object.freeze({
+            id: ballotId,
+            electionId: election.id,
+            submittedBucketAt: coarsenTimestampToBucket(new Date(nowIso)),
           })
         );
+
+        for (const sel of sanitizedSelections) {
+          this.ballotSelections.push(
+            Object.freeze({
+              id: crypto.randomUUID(),
+              ballotId,
+              electionId: election.id,
+              positionId: sel.positionId,
+              candidateId: sel.candidateId,
+              choiceType: sel.choiceType,
+            })
+          );
+        }
+      } catch (err) {
+        entitlement.consumedAt = prevConsumedAt;
+        this.participations.length = partLen;
+        this.anonymousBallots.length = ballotLen;
+        this.ballotSelections.length = selLen;
+        throw err;
       }
 
       await this.dispatchNotification({
@@ -2887,9 +3357,6 @@ export class ElectionEngine {
       }
       if (cleanManifestoFull.length < 80) {
         throw new DomainError('Manifesto content must be at least 80 characters before submission.', 400);
-      }
-      if (cleanPlans.length < 1) {
-        throw new DomainError('Add at least one proposed initiative / action plan before submission.', 400);
       }
       if (payload.declarationAccepted === false) {
         throw new DomainError('You must explicitly accept the candidate declaration before final submission.', 400);
@@ -3897,7 +4364,6 @@ export class ElectionEngine {
         if (!a.photoUrl) missing.push('Passport photograph');
         if (!a.leadershipExperience || a.leadershipExperience.trim().length < 5) missing.push('Leadership experience');
         if (!a.manifestoSummary || a.manifestoSummary.trim().length < 20) missing.push('Manifesto intro');
-        if (!a.proposedPlans || a.proposedPlans.length === 0) missing.push('Proposed initiatives');
         return {
           applicationId: a.id,
           applicationReference: a.applicationReference,
@@ -4076,23 +4542,94 @@ export class ElectionEngine {
     const election = this.elections.find((e) => e.id === electionId);
     if (!election) throw new DomainError('Election not found.', 404);
 
+    const parseIsoField = (value: string | undefined, fieldLabel: string): string | undefined => {
+      if (value === undefined) return undefined;
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) {
+        throw new DomainError(`Invalid date/time provided for ${fieldLabel}.`, 400);
+      }
+      return d.toISOString();
+    };
+
+    const nextCandidateRegOpensAt =
+      parseIsoField(patch.candidateRegOpensAt, 'candidate registration start') ??
+      election.candidateRegOpensAt;
+    const nextCandidateRegClosesAt =
+      parseIsoField(patch.candidateRegClosesAt, 'candidate registration end') ??
+      election.candidateRegClosesAt;
+    const nextCandidateApprovalDeadlineAt =
+      parseIsoField(patch.candidateApprovalDeadlineAt, 'candidate approval deadline') ??
+      election.candidateApprovalDeadlineAt;
+    const nextAccreditationOpensAt =
+      parseIsoField(patch.accreditationOpensAt, 'registration/accreditation start') ??
+      election.accreditationOpensAt;
+    const nextAccreditationClosesAt =
+      parseIsoField(patch.accreditationClosesAt, 'registration/accreditation end') ??
+      election.accreditationClosesAt;
+    const nextVotingOpensAt =
+      parseIsoField(patch.votingOpensAt, 'voting start') ?? election.votingOpensAt;
+    const nextVotingClosesAt =
+      parseIsoField(patch.votingClosesAt, 'voting end') ?? election.votingClosesAt;
+
+    if (
+      (patch.candidateRegOpensAt !== undefined || patch.candidateRegClosesAt !== undefined) &&
+      new Date(nextCandidateRegClosesAt).getTime() <= new Date(nextCandidateRegOpensAt).getTime()
+    ) {
+      throw new DomainError(
+        'Candidate registration closing time must be later than its opening time.',
+        400
+      );
+    }
+    if (
+      (patch.accreditationOpensAt !== undefined || patch.accreditationClosesAt !== undefined) &&
+      new Date(nextAccreditationClosesAt).getTime() <= new Date(nextAccreditationOpensAt).getTime()
+    ) {
+      throw new DomainError(
+        'Registration closing time must be later than its opening time.',
+        400
+      );
+    }
+    if (
+      (patch.votingOpensAt !== undefined || patch.votingClosesAt !== undefined) &&
+      new Date(nextVotingClosesAt).getTime() <= new Date(nextVotingOpensAt).getTime()
+    ) {
+      throw new DomainError('Voting closing time must be later than its opening time.', 400);
+    }
+
     if (patch.title !== undefined) election.title = patch.title;
     if (patch.academicSession !== undefined) election.academicSession = patch.academicSession;
     if (patch.description !== undefined) election.description = patch.description;
     if (patch.guidelines !== undefined) election.guidelines = patch.guidelines;
     if (patch.eligibilityRules !== undefined) election.eligibilityRules = patch.eligibilityRules;
-    if (patch.candidateRegOpensAt !== undefined) election.candidateRegOpensAt = patch.candidateRegOpensAt;
-    if (patch.candidateRegClosesAt !== undefined) election.candidateRegClosesAt = patch.candidateRegClosesAt;
-    if (patch.accreditationOpensAt !== undefined) election.accreditationOpensAt = patch.accreditationOpensAt;
-    if (patch.accreditationClosesAt !== undefined) election.accreditationClosesAt = patch.accreditationClosesAt;
-    if (patch.votingOpensAt !== undefined) election.votingOpensAt = patch.votingOpensAt;
-    if (patch.votingClosesAt !== undefined) election.votingClosesAt = patch.votingClosesAt;
+    election.candidateRegOpensAt = nextCandidateRegOpensAt;
+    election.candidateRegClosesAt = nextCandidateRegClosesAt;
+    election.candidateApprovalDeadlineAt = nextCandidateApprovalDeadlineAt;
+    election.accreditationOpensAt = nextAccreditationOpensAt;
+    election.accreditationClosesAt = nextAccreditationClosesAt;
+    election.votingOpensAt = nextVotingOpensAt;
+    election.votingClosesAt = nextVotingClosesAt;
     if (patch.participatingDepartmentIds !== undefined) {
       election.participatingDepartmentIds = patch.participatingDepartmentIds;
     }
     if (patch.settings) {
       election.settings = { ...election.settings, ...patch.settings };
     }
+
+    const updatedParts: string[] = [];
+    if (
+      patch.accreditationOpensAt !== undefined ||
+      patch.accreditationClosesAt !== undefined ||
+      patch.candidateRegOpensAt !== undefined ||
+      patch.candidateRegClosesAt !== undefined
+    ) {
+      updatedParts.push(
+        `registration=${election.accreditationOpensAt}..${election.accreditationClosesAt}`
+      );
+    }
+    if (patch.votingOpensAt !== undefined || patch.votingClosesAt !== undefined) {
+      updatedParts.push(`voting=${election.votingOpensAt}..${election.votingClosesAt}`);
+    }
+    updatedParts.push(`allowAbstention=${election.settings.allowAbstention}`);
 
     this.recordAudit({
       electionId,
@@ -4101,7 +4638,7 @@ export class ElectionEngine {
       action: 'election.updated',
       targetType: 'election',
       targetId: electionId,
-      details: `Updated election schedule/settings (allowAbstention=${election.settings.allowAbstention}).`,
+      details: `Updated election schedule/settings (${updatedParts.join(', ')}).`,
     });
     return election;
   }
@@ -4965,7 +5502,7 @@ export class ElectionEngine {
       }
     } else if (!isTermiiConfigured()) {
       throw new DomainError(
-        'SMS delivery is not configured: TERMII_API_KEY and TERMII_SENDER_ID are required in server environment variables.',
+        'SMS delivery is not configured on this server. Please select Email OTP instead.',
         503
       );
     }
@@ -5554,25 +6091,74 @@ export class ElectionEngine {
     const auth = this.anonymousBallotAuths.find(
       (a) => a.tokenHash === tokenHash && a.electionId === input.electionId
     );
-    if (!auth || auth.studentId !== input.authenticatedStudentId) {
-      throw new DomainError('Invalid or unauthorized voting authorization token.', 403);
-    }
-    if (auth.consumedAt) {
-      throw new DomainError('This single-use voting authorization token has already been used.', 409);
-    }
-    if (auth.expiresAtMs < this.now().getTime()) {
-      auth.consumedAt = this.now().toISOString();
-      throw new DomainError('Your voting authorization expired. Refresh the ballot screen to continue.', 401);
+    // When running across multiple stateless serverless instances with normalized DB,
+    // the token may have been issued on another instance — PostgreSQL validates it atomically.
+    if (!this.normalizedVotingStore) {
+      if (!auth || auth.studentId !== input.authenticatedStudentId) {
+        throw new DomainError('Invalid or unauthorized voting authorization token.', 403);
+      }
+      if (auth.consumedAt) {
+        throw new DomainError('This single-use voting authorization token has already been used.', 409);
+      }
+      if (auth.expiresAtMs < this.now().getTime()) {
+        auth.consumedAt = this.now().toISOString();
+        throw new DomainError('Your voting authorization expired. Refresh the ballot screen to continue.', 401);
+      }
+    } else if (auth) {
+      if (auth.studentId !== input.authenticatedStudentId) {
+        throw new DomainError('Invalid or unauthorized voting authorization token.', 403);
+      }
+      if (auth.consumedAt) {
+        throw new DomainError('This single-use voting authorization token has already been used.', 409);
+      }
+      if (auth.expiresAtMs < this.now().getTime()) {
+        auth.consumedAt = this.now().toISOString();
+        throw new DomainError('Your voting authorization expired. Refresh the ballot screen to continue.', 401);
+      }
     }
 
     const result = await this.submitBallot({
-      studentId: auth.studentId,
+      studentId: input.authenticatedStudentId,
       electionId: input.electionId,
       idempotencyKey: input.idempotencyKey,
       selections: input.selections,
+      authTokenHash: tokenHash,
     });
-    auth.consumedAt = this.now().toISOString();
+    if (auth) {
+      auth.consumedAt = this.now().toISOString();
+    }
     return result;
+  }
+
+  /**
+   * Async ballot authorization that checks authoritative DB participation and
+   * persists the single-use hashed token so any serverless instance can verify it.
+   */
+  async issueAnonymousBallotAuthorizationAsync(
+    studentId: string,
+    electionId: string
+  ): Promise<{
+    authorizationToken: string;
+    expiresAt: string;
+    ballot: BallotPositionItem[];
+  }> {
+    if (this.normalizedVotingStore) {
+      await this.syncNormalizedIdentityAndEligibility(studentId);
+      const alreadyVoted = await this.normalizedVotingStore.hasStudentVoted(electionId, studentId);
+      if (alreadyVoted) {
+        throw new DomainError('You have already submitted your ballot for this election.', 409);
+      }
+    }
+    const issued = this.issueAnonymousBallotAuthorization(studentId, electionId);
+    if (this.normalizedVotingStore) {
+      await this.normalizedVotingStore.saveBallotAuthorization({
+        tokenHash: hashOpaqueToken(issued.authorizationToken),
+        electionId,
+        studentId,
+        expiresAt: issued.expiresAt,
+      });
+    }
+    return issued;
   }
 
   // ---- ADMINISTRATOR STUDENT VERIFICATION & APPROVAL DASHBOARD (Sections 4, 5, 13) ----
@@ -6322,6 +6908,23 @@ export class ElectionEngine {
       details: `${input.decision} correction for ${item.studentMatric} (${item.fieldName}). Applied to register: ${Boolean(input.decision === 'approved' && input.applyToRegister)}. Note: ${item.reviewNote}`,
     });
 
+    const studentAcc = this.studentAccounts.find((a) => a.studentId === item.studentId);
+    const recipientEmail = studentAcc?.email ?? stu?.verifiedEmail ?? null;
+    const fieldLabel = item.fieldName.replace(/_/g, ' ');
+    void this.dispatchNotification({
+      eventType: `student_correction_${input.decision}`,
+      recipientLabel: item.studentMatric,
+      email: recipientEmail,
+      title:
+        input.decision === 'approved'
+          ? 'Profile Correction Request Approved'
+          : 'Profile Correction Request Declined',
+      body:
+        input.decision === 'approved'
+          ? `Your correction request for "${fieldLabel}" (${item.studentMatric}) has been approved by the Electoral Committee.${item.reviewNote ? ` Note: ${item.reviewNote}` : ''}`
+          : `Your correction request for "${fieldLabel}" (${item.studentMatric}) was declined by the Electoral Committee.${item.reviewNote ? ` Reason: ${item.reviewNote}` : ''}`,
+    });
+
     return item;
   }
 
@@ -6389,6 +6992,270 @@ export class ElectionEngine {
   /** Read-only snapshot of immutable approval history (for security/audit tests). */
   getApprovalHistoryForStudent(studentId: string): ReadonlyArray<StudentApprovalHistoryEntry> {
     return this.approvalHistory.filter((h) => h.studentId === studentId);
+  }
+
+  /**
+   * Public anonymous ballot receipt verification.
+   * Checks ONLY the detached participation registry and returns ZERO voter identity
+   * (no name, matric number, student ID, email, or department) and ZERO ballot selections.
+   */
+  verifyBallotReceipt(rawCode: string, electionId?: string): PublicReceiptVerificationResult {
+    const normalized = String(rawCode ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, '');
+
+    if (!normalized || !/^[A-Z0-9-]{6,40}$/.test(normalized)) {
+      throw new DomainError(
+        'Enter a valid receipt code (for example: DV-RCPT-A1B2C3-D4E5F6).',
+        400
+      );
+    }
+
+    const secrecyNotice =
+      'Ballot secrecy protected: receipts confirm that participation was recorded without revealing voter identity or any candidate selection.';
+
+    const targetDigest = crypto.createHash('sha256').update(normalized).digest();
+    let matched: VoterParticipationRecord | null = null;
+
+    for (const record of this.participations) {
+      if (electionId && record.electionId !== electionId) continue;
+      const candidateDigest = crypto
+        .createHash('sha256')
+        .update(record.receiptCode.trim().toUpperCase())
+        .digest();
+      if (crypto.timingSafeEqual(targetDigest, candidateDigest)) {
+        matched = record;
+      }
+    }
+
+    if (!matched) {
+      return {
+        verified: false,
+        receiptCode: normalized,
+        electionId: electionId ?? null,
+        electionTitle: null,
+        academicSession: null,
+        recordedAt: null,
+        electionStatus: null,
+        message:
+          'No recorded ballot receipt matched this code. Check the characters and hyphens, or ensure the correct election is selected.',
+        secrecyNotice,
+      };
+    }
+
+    const election = this.elections.find((e) => e.id === matched.electionId) ?? null;
+
+    return {
+      verified: true,
+      receiptCode: matched.receiptCode,
+      electionId: matched.electionId,
+      electionTitle: election?.title ?? 'Faculty Election',
+      academicSession: election?.academicSession ?? null,
+      recordedAt: matched.votedAt,
+      electionStatus: election?.status ?? null,
+      message: 'Verified: this receipt code is recorded in the official immutable participation ledger.',
+      secrecyNotice,
+    };
+  }
+
+  /**
+   * Public live turnout breakdown by participating Engineering department and academic level.
+   * Strictly aggregate participation counts ONLY — ZERO candidate vote tallies and ZERO PII.
+   */
+  getPublicTurnout(electionId?: string): PublicTurnoutReport {
+    const election =
+      (electionId ? this.elections.find((e) => e.id === electionId) : undefined) ??
+      this.elections[0];
+    if (!election) {
+      throw new DomainError('No election found.', 404);
+    }
+
+    const participatingDeptIds = new Set(election.participatingDepartmentIds);
+    const activeDepartments = this.departments.filter(
+      (d) => participatingDeptIds.size === 0 || participatingDeptIds.has(d.id)
+    );
+
+    const eligibleStudents = this.students.filter(
+      (s) => s.isEligible && (participatingDeptIds.size === 0 || participatingDeptIds.has(s.departmentId))
+    );
+    const approvedStudentIds = new Set(
+      this.studentAccounts.filter((a) => a.accountStatus === 'approved').map((a) => a.studentId)
+    );
+    const accreditedStudentIds = new Set(
+      this.accreditations
+        .filter((a) => a.electionId === election.id && a.status === 'accredited')
+        .map((a) => a.studentId)
+    );
+    const electionParticipations = this.participations.filter((p) => p.electionId === election.id);
+
+    const calcPct = (voted: number, denom: number): number =>
+      denom > 0 ? Number(((voted / denom) * 100).toFixed(1)) : 0;
+
+    const byDepartment = activeDepartments.map((dept) => {
+      const deptEligible = eligibleStudents.filter((s) => s.departmentId === dept.id);
+      const deptApproved = this.students.filter(
+        (s) => s.departmentId === dept.id && approvedStudentIds.has(s.id)
+      ).length;
+      const deptAccredited = this.students.filter(
+        (s) => s.departmentId === dept.id && accreditedStudentIds.has(s.id)
+      ).length;
+      const deptVoted = electionParticipations.filter((p) => p.departmentId === dept.id).length;
+      const denominator = Math.max(deptAccredited, deptApproved, deptEligible.length);
+      return {
+        departmentId: dept.id,
+        departmentCode: dept.code,
+        departmentName: dept.name,
+        eligibleCount: deptEligible.length,
+        approvedAccountsCount: deptApproved,
+        accreditedCount: deptAccredited,
+        votedCount: deptVoted,
+        turnoutPct: calcPct(deptVoted, denominator),
+      };
+    });
+
+    const levels = [100, 200, 300, 400, 500];
+    const byLevel = levels.map((level) => {
+      const lvlEligible = eligibleStudents.filter((s) => s.academicLevel === level).length;
+      const lvlApproved = this.students.filter(
+        (s) => s.academicLevel === level && approvedStudentIds.has(s.id)
+      ).length;
+      const lvlAccredited = this.students.filter(
+        (s) => s.academicLevel === level && accreditedStudentIds.has(s.id)
+      ).length;
+      const lvlVoted = electionParticipations.filter((p) => p.academicLevel === level).length;
+      const denominator = Math.max(lvlAccredited, lvlApproved, lvlEligible);
+      return {
+        level,
+        eligibleCount: lvlEligible,
+        accreditedCount: lvlAccredited,
+        votedCount: lvlVoted,
+        turnoutPct: calcPct(lvlVoted, denominator),
+      };
+    });
+
+    const totalEligible = eligibleStudents.length;
+    const totalApproved = byDepartment.reduce((sum, d) => sum + d.approvedAccountsCount, 0);
+    const totalAccredited = byDepartment.reduce((sum, d) => sum + d.accreditedCount, 0);
+    const totalVoted = electionParticipations.length;
+    const totalDenominator = Math.max(totalAccredited, totalApproved, totalEligible);
+
+    return {
+      electionId: election.id,
+      electionTitle: election.title,
+      academicSession: election.academicSession,
+      electionStatus: election.status,
+      serverTimeIso: this.now().toISOString(),
+      votingOpensAt: election.votingOpensAt,
+      votingClosesAt: election.votingClosesAt,
+      totals: {
+        eligibleCount: totalEligible,
+        approvedAccountsCount: totalApproved,
+        accreditedCount: totalAccredited,
+        votedCount: totalVoted,
+        turnoutPct: calcPct(totalVoted, totalDenominator),
+      },
+      byDepartment,
+      byLevel,
+      talliesNote:
+        election.status === 'published'
+          ? 'Official results have been published. View full position-by-position tallies on the Results page.'
+          : 'Live participation counts only. Individual candidate vote tallies remain sealed until voting closes and the Electoral Committee publishes official results.',
+    };
+  }
+
+  /**
+   * Authoritative zero-PII ballot receipt verification querying PostgreSQL RPC
+   * by SHA-256 hash when normalized persistence is enabled.
+   */
+  async verifyBallotReceiptAsync(
+    rawCode: string,
+    electionId?: string
+  ): Promise<PublicReceiptVerificationResult> {
+    if (!this.normalizedVotingStore) {
+      return this.verifyBallotReceipt(rawCode, electionId);
+    }
+    const normalized = rawCode.trim().toUpperCase();
+    if (!/^DV-[A-Z0-9-]{6,32}$/.test(normalized)) {
+      return this.verifyBallotReceipt(rawCode, electionId);
+    }
+    const row = await this.normalizedVotingStore.verifyReceiptByHash(
+      hashReceiptCode(normalized),
+      electionId
+    );
+    if (!row) {
+      return this.verifyBallotReceipt(rawCode, electionId);
+    }
+    const election = this.elections.find((e) => e.id === row.electionId);
+    return {
+      verified: true,
+      receiptCode: normalized,
+      electionId: row.electionId,
+      electionTitle: election?.title ?? 'NUESA General Election',
+      academicSession: election?.academicSession ?? '2025/2026',
+      recordedAt: row.votedAtBucket,
+      electionStatus: election?.status ?? 'voting_open',
+      message: 'Verified: this ballot receipt is recorded as accepted and immutable in the authoritative ledger.',
+      secrecyNotice:
+        'Verified via SHA-256 hash. Zero student identity or candidate selections are linked or disclosed.',
+    };
+  }
+
+  /**
+   * Authoritative live department & level turnout querying PostgreSQL aggregate RPC
+   * (`dv_get_election_turnout`) when normalized persistence is enabled. Zero PII, zero tallies.
+   */
+  async getPublicTurnoutAsync(electionId?: string): Promise<PublicTurnoutReport> {
+    const base = this.getPublicTurnout(electionId);
+    if (!this.normalizedVotingStore || !base.electionId) {
+      return base;
+    }
+    const rows = await this.normalizedVotingStore.getElectionTurnout(base.electionId);
+    const deptCounts = new Map<string, number>();
+    const levelCounts = new Map<number, number>();
+    let totalVoted = 0;
+    for (const r of rows) {
+      deptCounts.set(r.departmentId, (deptCounts.get(r.departmentId) ?? 0) + r.votedCount);
+      levelCounts.set(r.academicLevel, (levelCounts.get(r.academicLevel) ?? 0) + r.votedCount);
+      totalVoted += r.votedCount;
+    }
+    const calcPct = (num: number, denom: number) =>
+      denom > 0 ? Math.round((num / denom) * 1000) / 10 : 0;
+
+    const byDepartment = base.byDepartment.map((d) => {
+      const voted = deptCounts.get(d.departmentId) ?? 0;
+      const denom = Math.max(d.accreditedCount, d.approvedAccountsCount, d.eligibleCount);
+      return { ...d, votedCount: voted, turnoutPct: calcPct(voted, denom) };
+    });
+    const byLevel = base.byLevel.map((l) => {
+      const voted = levelCounts.get(l.level) ?? 0;
+      const denom = Math.max(l.accreditedCount, l.eligibleCount);
+      return { ...l, votedCount: voted, turnoutPct: calcPct(voted, denom) };
+    });
+    const totalDenom = Math.max(
+      base.totals.accreditedCount,
+      base.totals.approvedAccountsCount,
+      base.totals.eligibleCount
+    );
+    return {
+      ...base,
+      totals: {
+        ...base.totals,
+        votedCount: totalVoted,
+        turnoutPct: calcPct(totalVoted, totalDenom),
+      },
+      byDepartment,
+      byLevel,
+    };
+  }
+
+  /**
+   * Returns aggregate-only vote tallies from `dv_get_election_tally` RPC.
+   * Individual ballot rows or selections are NEVER exposed to admin callers.
+   */
+  async getAuthoritativeAggregateTally(electionId: string): Promise<TallyAggregateRow[] | null> {
+    if (!this.normalizedVotingStore) return null;
+    return this.normalizedVotingStore.getElectionTally(electionId);
   }
 }
 
