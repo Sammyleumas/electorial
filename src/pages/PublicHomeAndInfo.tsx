@@ -1,6 +1,7 @@
 import { ArrowRight, Calendar, CheckCircle2, Lock, Mail, MapPin, Phone, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
-import { CandidatePortrait, HERO_FACULTY_URL, NuesaLogo, StatusText } from '../components/Brand.tsx';
+import { CandidatePortrait, NuesaLogo, StatusText } from '../components/Brand.tsx';
+import { HeroCarousel } from '../components/HeroCarousel.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { RegistrationCountdown } from '../components/RegistrationCountdown.tsx';
 import { formatDateTime, formatShortDate } from '../lib/api.ts';
@@ -96,25 +97,10 @@ export function HomePage({
             </div>
 
             <div className="lg:col-span-6">
-              {!heroFailed ? (
-                <div className="overflow-hidden rounded-lg border border-[#E5E5E2] bg-[#F7F7F5] h-72 sm:h-96 lg:h-full min-h-[340px]">
-                  <img
-                    src={HERO_FACULTY_URL}
-                    alt="Faculty of Engineering building courtyard with students walking"
-                    referrerPolicy="no-referrer"
-                    onError={() => setHeroFailed(true)}
-                    className="h-full w-full object-cover"
-                  />
-                </div>
-              ) : (
-                <div className="h-full min-h-[320px] rounded-lg border border-[#E5E5E2] bg-[#F7F7F5] flex flex-col items-center justify-center p-8 text-center">
-                  <NuesaLogo size={72} />
-                  <p className="mt-4 font-display text-lg font-semibold text-[#242424]">
-                    {overview.faculty.name}
-                  </p>
-                  <p className="text-sm text-[#5C5C58] mt-1">{overview.faculty.tagline}</p>
-                </div>
-              )}
+              <HeroCarousel
+                facultyName={overview.faculty.name}
+                tagline={overview.faculty.tagline}
+              />
             </div>
           </div>
 
