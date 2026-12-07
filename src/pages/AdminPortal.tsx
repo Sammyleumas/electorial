@@ -23,6 +23,10 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AdminCandidatesModule } from '../components/AdminCandidatesModule.tsx';
+import {
+  AdminPasswordChangeCard,
+  AdminRolesTable,
+} from '../components/AdminPasswordManager.tsx';
 import { AdminVerificationModule } from '../components/AdminVerificationModule.tsx';
 import { NuesaLogo, StatusText } from '../components/Brand.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
@@ -159,6 +163,9 @@ export function AdminPortal({
   const [resultsLockedMsg, setResultsLockedMsg] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [adminRoles, setAdminRoles] = useState<AdminUserAccount[]>([]);
+  const [mustChangePassword, setMustChangePassword] = useState(
+    Boolean(user.mustChangePassword)
+  );
 
   const perms = new Set(user.permissions ?? []);
   const can = (p: string) => perms.has(p);
@@ -519,7 +526,20 @@ export function AdminPortal({
           })}
         </nav>
 
-        <div className="p-3 border-t border-[#E5E5E2]">
+        <div className="p-3 border-t border-[#E5E5E2] space-y-2">
+          <button
+            type="button"
+            onClick={() => {
+              setSection('audit');
+              setSidebarOpen(false);
+              setNotice(null);
+              setError(null);
+            }}
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[#242424] bg-[#F7F7F5] border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-[#E7742B]" />
+            Change Password
+          </button>
           <button
             type="button"
             onClick={onLogout}
@@ -568,6 +588,21 @@ export function AdminPortal({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
+          {mustChangePassword && section !== 'audit' && (
+            <div className="p-3.5 bg-[#FFF7ED] border border-[#E7742B]/40 rounded-md flex flex-wrap items-center justify-between gap-3 text-xs text-[#9A3412] no-print">
+              <span>
+                Your official password was reset by the Super Administrator. Please set a new
+                personal password now.
+              </span>
+              <button
+                type="button"
+                onClick={() => setSection('audit')}
+                className="px-3 py-1.5 font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded cursor-pointer"
+              >
+                Update Password
+              </button>
+            </div>
+          )}
           {error && (
             <div className="p-3.5 text-xs sm:text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-md no-print">
               {error}
@@ -1337,31 +1372,39 @@ export function AdminPortal({
                     </div>
                   </div>
 
-                  <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
-                    <div className="px-5 py-3 border-b border-[#E5E5E2]">
-                      <h2 className="text-sm font-bold text-[#242424]">Least-Privilege Admin Roles</h2>
-                    </div>
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
-                        <tr>
-                          <th className="py-2.5 px-4">Officer</th>
-                          <th className="py-2.5 px-4">Email</th>
-                          <th className="py-2.5 px-4">Role</th>
-                          <th className="py-2.5 px-4">Department Scope</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E5E5E2]">
-                        {adminRoles.map((r) => (
-                          <tr key={r.id}>
-                            <td className="py-2.5 px-4 font-medium">{r.fullName}</td>
-                            <td className="py-2.5 px-4 font-mono text-[#5C5C58]">{r.email}</td>
-                            <td className="py-2.5 px-4 text-[#C85A17] font-medium">{ADMIN_ROLE_LABELS[r.role]}</td>
-                            <td className="py-2.5 px-4">{r.departmentName}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <AdminPasswordChangeCard
+                    user={user}
+                    mustChangeNotice={mustChangePassword}
+                    onPasswordChanged={(_updatedUser, msg) => {
+                      setMustChangePassword(false);
+                      setNotice(msg);
+                      void apiFetch<{ roles: AdminUserAccount[] }>('/api/admin/roles')
+                        .then((r) => setAdminRoles(r.roles))
+                        .catch(() => undefined);
+                      if (can('view_audit_logs')) {
+                        void apiFetch<{ logs: AuditLogEntry[] }>('/api/admin/audit-logs')
+                          .then((r) => setAuditLogs(r.logs))
+                          .catch(() => undefined);
+                      }
+                    }}
+                  />
+
+                  <AdminRolesTable
+                    roles={adminRoles}
+                    currentUser={user}
+                    onRolesUpdated={(msg, selfUser) => {
+                      if (selfUser) setMustChangePassword(false);
+                      setNotice(msg);
+                      void apiFetch<{ roles: AdminUserAccount[] }>('/api/admin/roles')
+                        .then((r) => setAdminRoles(r.roles))
+                        .catch(() => undefined);
+                      if (can('view_audit_logs')) {
+                        void apiFetch<{ logs: AuditLogEntry[] }>('/api/admin/audit-logs')
+                          .then((r) => setAuditLogs(r.logs))
+                          .catch(() => undefined);
+                      }
+                    }}
+                  />
 
                   {can('view_audit_logs') && (
                     <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">

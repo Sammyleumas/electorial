@@ -317,6 +317,27 @@ export class ElectionEngine {
   // First-run admin passcode claim hash (used only when ADMIN_BOOTSTRAP_PASSCODE env var is unset)
   private claimedAdminPasscode: { hash: string; salt: string } | null = null;
 
+  // Per-officer individual credentials (scrypt-hashed; once set for an officer, replaces shared bootstrap passcode)
+  private adminCredentials = new Map<
+    string,
+    {
+      hash: string;
+      salt: string;
+      updatedAt: string;
+      updatedBy: string;
+      mustChangePassword: boolean;
+      credentialVersion: number;
+      failedAttempts: number;
+      lockedUntilMs: number | null;
+    }
+  >();
+
+  // Login failure tracking for officers still using the initial shared bootstrap passcode
+  private adminBootstrapAttempts = new Map<
+    string,
+    { failedAttempts: number; lockedUntilMs: number | null }
+  >();
+
   private nowProvider: () => Date;
 
   constructor(options?: { nowProvider?: () => Date }) {
@@ -592,13 +613,13 @@ export class ElectionEngine {
       eligibilityRules:
         'Bonafide full-time undergraduate students (100L–500L) appearing in the official 2025/2026 Faculty of Engineering student register who complete accreditation and identity verification within the scheduled window.',
       status: 'accreditation_open',
-      candidateRegOpensAt: new Date(nowMs - 14 * day).toISOString(),
-      candidateRegClosesAt: new Date(nowMs + 7 * day).toISOString(),
-      candidateApprovalDeadlineAt: new Date(nowMs + 8 * day).toISOString(),
-      accreditationOpensAt: new Date(nowMs - 3 * day).toISOString(),
-      accreditationClosesAt: new Date(nowMs + 5 * day).toISOString(),
+      candidateRegOpensAt: new Date(nowMs).toISOString(),
+      candidateRegClosesAt: new Date(nowMs + 20 * day).toISOString(),
+      candidateApprovalDeadlineAt: new Date(nowMs + 21 * day).toISOString(),
+      accreditationOpensAt: new Date(nowMs).toISOString(),
+      accreditationClosesAt: new Date(nowMs + 20 * day).toISOString(),
       votingOpensAt: new Date(nowMs - 1 * day).toISOString(),
-      votingClosesAt: new Date(nowMs + 10 * day).toISOString(),
+      votingClosesAt: new Date(nowMs + 25 * day).toISOString(),
       candidateListLocked: false,
       candidateListLockedAt: null,
       participatingDepartmentIds: this.departments.map((d) => d.id),
@@ -1484,6 +1505,40 @@ export class ElectionEngine {
     return { claimed: true };
   }
 
+  private verifyAdminPasswordForAccount(accountId: string, candidatePassword: string): boolean {
+    const personal = this.adminCredentials.get(accountId);
+    if (personal) {
+      // Strict precedence: once an officer has an individual password, the shared bootstrap passcode is rejected
+      return verifyPasswordWithSalt(candidatePassword, personal.hash, personal.salt);
+    }
+    const envPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
+    if (envPasscode) {
+      const a = Buffer.from(candidatePassword, 'utf8');
+      const b = Buffer.from(envPasscode, 'utf8');
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+    if (this.claimedAdminPasscode) {
+      return verifyPasswordWithSalt(
+        candidatePassword,
+        this.claimedAdminPasscode.hash,
+        this.claimedAdminPasscode.salt
+      );
+    }
+    throw new DomainError(
+      'No admin passcode is set yet. Complete the first-run setup form first.',
+      412
+    );
+  }
+
+  private getAdminCredentialVersion(accountId: string): number {
+    return this.adminCredentials.get(accountId)?.credentialVersion ?? 0;
+  }
+
+  isAdminCredentialVersionValid(accountId: string, tokenVersion?: number): boolean {
+    const current = this.getAdminCredentialVersion(accountId);
+    return (tokenVersion ?? 0) === current;
+  }
+
   authenticateAdmin(email: string, passcode: string): AuthSessionUser {
     const normalizedEmail = email.trim().toLowerCase();
     const account = this.adminUsers.find(
@@ -1493,21 +1548,52 @@ export class ElectionEngine {
       throw new DomainError('Invalid officer credentials.', 401);
     }
 
-    const envPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
-    if (envPasscode) {
-      const a = Buffer.from(passcode, 'utf8');
-      const b = Buffer.from(envPasscode, 'utf8');
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-        this.recordAlert('warning', 'admin_auth', `Failed login attempt for officer ${normalizedEmail}.`);
-        throw new DomainError('Invalid officer credentials.', 401);
+    const nowMs = this.now().getTime();
+    const personal = this.adminCredentials.get(account.id);
+    const attemptState = personal ?? this.adminBootstrapAttempts.get(account.id);
+    if (attemptState?.lockedUntilMs && attemptState.lockedUntilMs > nowMs) {
+      const minsLeft = Math.max(1, Math.ceil((attemptState.lockedUntilMs - nowMs) / 60_000));
+      throw new DomainError(
+        `Officer account temporarily locked after repeated failed attempts. Try again in ${minsLeft} minute(s) or contact the Super Admin.`,
+        429
+      );
+    }
+
+    const valid = this.verifyAdminPasswordForAccount(account.id, passcode);
+    if (!valid) {
+      const nextAttempts = (attemptState?.failedAttempts ?? 0) + 1;
+      const lockedUntilMs = nextAttempts >= 5 ? nowMs + 15 * 60 * 1000 : null;
+      if (personal) {
+        personal.failedAttempts = nextAttempts;
+        personal.lockedUntilMs = lockedUntilMs;
+      } else {
+        this.adminBootstrapAttempts.set(account.id, {
+          failedAttempts: nextAttempts,
+          lockedUntilMs,
+        });
       }
-    } else if (this.claimedAdminPasscode) {
-      if (!verifyPasswordWithSalt(passcode, this.claimedAdminPasscode.hash, this.claimedAdminPasscode.salt)) {
-        this.recordAlert('warning', 'admin_auth', `Failed login attempt for officer ${normalizedEmail}.`);
-        throw new DomainError('Invalid officer credentials.', 401);
+      this.recordAlert(
+        lockedUntilMs ? 'high' : 'warning',
+        'admin_auth',
+        lockedUntilMs
+          ? `Officer account ${normalizedEmail} locked for 15 minutes after 5 failed sign-in attempts.`
+          : `Failed login attempt for officer ${normalizedEmail}.`
+      );
+      if (lockedUntilMs) {
+        throw new DomainError(
+          'Too many failed sign-in attempts. Officer account locked for 15 minutes. Contact the Super Admin for a manual reset.',
+          429
+        );
       }
+      throw new DomainError('Invalid officer credentials.', 401);
+    }
+
+    // Reset failure counter on successful sign-in
+    if (personal) {
+      personal.failedAttempts = 0;
+      personal.lockedUntilMs = null;
     } else {
-      throw new DomainError('No admin passcode is set yet. Complete the first-run setup form first.', 412);
+      this.adminBootstrapAttempts.delete(account.id);
     }
 
     this.recordAudit({
@@ -1528,6 +1614,183 @@ export class ElectionEngine {
       departmentId: account.departmentId,
       departmentName: account.departmentName,
       permissions: ROLE_PERMISSIONS[account.role],
+      mustChangePassword: personal?.mustChangePassword ?? false,
+      credentialVersion: personal?.credentialVersion ?? 0,
+    };
+  }
+
+  /**
+   * Allows any authenticated Election Committee officer to set or update their own individual password.
+   * Requires verifying the officer's current password (or initial bootstrap passcode if not yet changed).
+   * Immediately rotates credentialVersion so older sessions are invalidated.
+   */
+  changeOwnAdminPassword(
+    actor: AuthSessionUser,
+    input: { currentPassword: string; newPassword: string }
+  ): { user: AuthSessionUser; updatedAt: string } {
+    if (actor.kind !== 'admin' || !actor.role) {
+      throw new DomainError('Forbidden: officer authentication required.', 403);
+    }
+    const account = this.adminUsers.find((a) => a.id === actor.id && a.isActive);
+    if (!account) {
+      throw new DomainError('Officer account not found or inactive.', 404);
+    }
+    if (!input.newPassword || input.newPassword.length < 8) {
+      throw new DomainError('New password must be at least 8 characters long.', 400);
+    }
+    if (!this.verifyAdminPasswordForAccount(account.id, input.currentPassword)) {
+      this.recordAlert(
+        'warning',
+        'admin_auth',
+        `Rejected self-service password change for ${account.email} due to invalid current password.`
+      );
+      throw new DomainError('Current password is incorrect.', 401);
+    }
+
+    const { hash, salt } = hashPasswordWithSalt(input.newPassword);
+    const nowIso = this.now().toISOString();
+    const nextVersion = this.getAdminCredentialVersion(account.id) + 1;
+    this.adminCredentials.set(account.id, {
+      hash,
+      salt,
+      updatedAt: nowIso,
+      updatedBy: account.fullName,
+      mustChangePassword: false,
+      credentialVersion: nextVersion,
+      failedAttempts: 0,
+      lockedUntilMs: null,
+    });
+    this.adminBootstrapAttempts.delete(account.id);
+
+    this.recordAudit({
+      actorName: account.fullName,
+      actorRole: account.role,
+      action: 'admin.password_changed',
+      targetType: 'user',
+      targetId: account.id,
+      details: `Officer ${account.email} updated their own individual password. Previous sessions invalidated.`,
+    });
+
+    const refreshedUser: AuthSessionUser = {
+      kind: 'admin',
+      id: account.id,
+      fullName: account.fullName,
+      email: account.email,
+      role: account.role,
+      departmentId: account.departmentId,
+      departmentName: account.departmentName,
+      permissions: ROLE_PERMISSIONS[account.role],
+      mustChangePassword: false,
+      credentialVersion: nextVersion,
+    };
+
+    return { user: refreshedUser, updatedAt: nowIso };
+  }
+
+  /**
+   * Super Admin exclusive manual password reset for any officer account.
+   * Requires Super Admin re-authentication and a documented audit reason.
+   * Invalidates all existing sessions for the target officer and clears any login lockout.
+   */
+  superAdminResetOfficerPassword(
+    actor: AuthSessionUser,
+    targetOfficerId: string,
+    input: {
+      adminPassword: string;
+      newPassword: string;
+      reason: string;
+      requireChangeOnNextLogin?: boolean;
+    }
+  ): { officer: AdminUserAccount; updatedAt: string; selfUser?: AuthSessionUser } {
+    if (actor.kind !== 'admin' || actor.role !== 'super_admin') {
+      throw new DomainError(
+        'Forbidden: only the Super Administrator may manually reset another officer’s password.',
+        403
+      );
+    }
+    const superAdminAccount = this.adminUsers.find((a) => a.id === actor.id && a.isActive);
+    if (!superAdminAccount) {
+      throw new DomainError('Super Administrator account not found or inactive.', 404);
+    }
+    if (!this.verifyAdminPasswordForAccount(superAdminAccount.id, input.adminPassword)) {
+      this.recordAlert(
+        'warning',
+        'admin_auth',
+        `Rejected Super Admin password reset attempt due to invalid re-authentication password.`
+      );
+      throw new DomainError('Super Admin password verification failed.', 401);
+    }
+
+    const target = this.adminUsers.find((a) => a.id === targetOfficerId && a.isActive);
+    if (!target) {
+      throw new DomainError('Target officer account not found.', 404);
+    }
+    if (!input.newPassword || input.newPassword.length < 8) {
+      throw new DomainError('New password must be at least 8 characters long.', 400);
+    }
+    const cleanReason = input.reason.trim();
+    if (cleanReason.length < 6) {
+      throw new DomainError('An audit reason of at least 6 characters is required.', 400);
+    }
+
+    const { hash, salt } = hashPasswordWithSalt(input.newPassword);
+    const nowIso = this.now().toISOString();
+    const nextVersion = this.getAdminCredentialVersion(target.id) + 1;
+    const isSelf = target.id === superAdminAccount.id;
+    const mustChange = isSelf ? false : input.requireChangeOnNextLogin !== false;
+
+    this.adminCredentials.set(target.id, {
+      hash,
+      salt,
+      updatedAt: nowIso,
+      updatedBy: `${superAdminAccount.fullName} (Super Admin)`,
+      mustChangePassword: mustChange,
+      credentialVersion: nextVersion,
+      failedAttempts: 0,
+      lockedUntilMs: null,
+    });
+    this.adminBootstrapAttempts.delete(target.id);
+
+    this.recordAudit({
+      actorName: superAdminAccount.fullName,
+      actorRole: superAdminAccount.role,
+      action: 'admin.password_reset',
+      targetType: 'user',
+      targetId: target.id,
+      details: `Manual password reset for ${target.email} (${target.role}). Reason: ${cleanReason}. Previous sessions invalidated.`,
+    });
+
+    const officerSummary = this.toAdminRoleSummary(target);
+    if (isSelf) {
+      return {
+        officer: officerSummary,
+        updatedAt: nowIso,
+        selfUser: {
+          kind: 'admin',
+          id: target.id,
+          fullName: target.fullName,
+          email: target.email,
+          role: target.role,
+          departmentId: target.departmentId,
+          departmentName: target.departmentName,
+          permissions: ROLE_PERMISSIONS[target.role],
+          mustChangePassword: false,
+          credentialVersion: nextVersion,
+        },
+      };
+    }
+
+    return { officer: officerSummary, updatedAt: nowIso };
+  }
+
+  private toAdminRoleSummary(account: AdminUserAccount): AdminUserAccount {
+    const cred = this.adminCredentials.get(account.id);
+    return {
+      ...account,
+      hasPersonalPassword: Boolean(cred),
+      passwordUpdatedAt: cred?.updatedAt ?? null,
+      passwordUpdatedBy: cred?.updatedBy ?? null,
+      mustChangePassword: cred?.mustChangePassword ?? false,
     };
   }
 
@@ -4217,7 +4480,7 @@ export class ElectionEngine {
 
   getAdminRoles(actor: AuthSessionUser): AdminUserAccount[] {
     this.assertAdminPerm(actor, 'view_dashboard');
-    return this.adminUsers;
+    return this.adminUsers.map((u) => this.toAdminRoleSummary(u));
   }
 
   getNotifications(actor: AuthSessionUser): NotificationItem[] {
@@ -4368,40 +4631,7 @@ export class ElectionEngine {
       throw new DomainError('Password must be at least 8 characters long.', 400);
     }
 
-    const official = this.students.find((s) => s.matricNumber.toUpperCase() === normMatric);
-    if (!official) {
-      throw new DomainError(
-        'Matriculation number was not found in the official Engineering Faculty student register. Contact the Election Committee if you believe this is an error.',
-        403
-      );
-    }
-
-    // Strict Faculty boundary check (single Engineering Faculty)
-    const engFaculty = this.faculties[0];
-    if (engFaculty && official.facultyId !== engFaculty.id) {
-      throw new DomainError(
-        'Only students belonging to the official Faculty of Engineering register may register on DEPT-VOTE.',
-        403
-      );
-    }
-
-    if ((official.studentStatus ?? 'active') !== 'active') {
-      throw new DomainError(
-        `Your official student register status is "${official.studentStatus}". Only active students may register an account.`,
-        403
-      );
-    }
-
-    // Prevent duplicate accounts for the same matriculation number
-    const existingByStudent = this.studentAccounts.find((a) => a.studentId === official.id);
-    if (existingByStudent) {
-      throw new DomainError(
-        'An account already exists for this matriculation number. Please sign in or use Account Recovery instead of creating a duplicate account.',
-        409
-      );
-    }
-
-    // Prevent duplicate accounts for the same email address
+    // Prevent duplicate accounts for the same email address before creating any record
     const existingByEmail = this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail);
     if (existingByEmail) {
       throw new DomainError(
@@ -4410,14 +4640,83 @@ export class ElectionEngine {
       );
     }
 
-    // Smart Register Matching against authoritative official record (browser values are NEVER trusted)
-    const match = evaluateOfficialRegisterMatch(official, {
-      fullName: input.fullName,
-      departmentId: input.departmentId,
-      academicLevel: input.academicLevel,
-      email: normEmail,
-      phone: cleanPhone,
-    });
+    const engFaculty = this.faculties[0];
+    let official = this.students.find((s) => s.matricNumber.toUpperCase() === normMatric);
+    let isSelfRegistered = false;
+
+    if (official) {
+      // Strict Faculty boundary check (single Engineering Faculty)
+      if (engFaculty && official.facultyId !== engFaculty.id) {
+        throw new DomainError(
+          'Only students belonging to the official Faculty of Engineering register may register on DEPT-VOTE.',
+          403
+        );
+      }
+
+      if ((official.studentStatus ?? 'active') !== 'active') {
+        throw new DomainError(
+          `Your official student register status is "${official.studentStatus}". Only active students may register an account.`,
+          403
+        );
+      }
+
+      // Prevent duplicate accounts for the same matriculation number
+      const existingByStudent = this.studentAccounts.find((a) => a.studentId === official!.id);
+      if (existingByStudent) {
+        throw new DomainError(
+          'An account already exists for this matriculation number. Please sign in or use Account Recovery instead of creating a duplicate account.',
+          409
+        );
+      }
+    } else {
+      // Student not yet pre-loaded in the official register: allow registration first
+      // and place account in pending_admin_approval / manual_review until an admin approves.
+      const matricDeptCode = normMatric.split('/')[1] ?? '';
+      const dept =
+        (input.departmentId ? this.departments.find((d) => d.id === input.departmentId) : undefined) ??
+        this.departments.find((d) => d.code.toUpperCase() === matricDeptCode) ??
+        this.departments[0];
+      if (!dept) {
+        throw new DomainError('Unable to resolve Engineering department for registration.', 400);
+      }
+      const submittedName = input.fullName?.trim();
+      const submittedLevel =
+        input.academicLevel && [100, 200, 300, 400, 500, 600].includes(input.academicLevel)
+          ? input.academicLevel
+          : 100;
+      official = {
+        id: `stu_${crypto.randomBytes(6).toString('hex')}`,
+        facultyId: dept.facultyId,
+        departmentId: dept.id,
+        departmentCode: dept.code,
+        departmentName: dept.name,
+        matricNumber: normMatric,
+        fullName: submittedName && submittedName.length >= 2 ? submittedName : normMatric,
+        academicLevel: submittedLevel,
+        academicSession: '2025/2026',
+        studentStatus: 'active',
+        verifiedEmail: normEmail,
+        verifiedPhone: cleanPhone,
+        isEligible: false,
+      };
+      this.students.push(official);
+      isSelfRegistered = true;
+    }
+
+    // Smart Register Matching against authoritative official record (browser values never overwrite pre-loaded records)
+    const match = isSelfRegistered
+      ? {
+          matchStatus: 'manual_review' as RegisterMatchStatus,
+          matchLabel: 'Self-Registered — Awaiting Admin Verification & Approval',
+          discrepancies: [] as RegisterMatchDiscrepancy[],
+        }
+      : evaluateOfficialRegisterMatch(official, {
+          fullName: input.fullName,
+          departmentId: input.departmentId,
+          academicLevel: input.academicLevel,
+          email: normEmail,
+          phone: cleanPhone,
+        });
 
     const { hash, salt } = hashPasswordWithSalt(input.password);
     const nowIso = this.now().toISOString();
@@ -4466,8 +4765,9 @@ export class ElectionEngine {
       action: 'registered',
       previousStatus: 'unregistered',
       newStatus: initialStatus,
-      reason:
-        match.matchStatus === 'exact_match'
+      reason: isSelfRegistered
+        ? 'Self-registered student account queued for official verification and admin approval.'
+        : match.matchStatus === 'exact_match'
           ? 'Student account registered with exact official register match (awaiting admin approval).'
           : `Student account registered with ${match.discrepancies.length} discrepancy flag(s) queued for manual review.`,
     });
@@ -5541,6 +5841,14 @@ export class ElectionEngine {
       case 'approve':
         if (prevStatus === 'revoked') {
           throw new DomainError('Revoked accounts cannot be approved directly.', 409);
+        }
+        if (
+          !student.isEligible &&
+          account.registerMatchStatus === 'manual_review' &&
+          account.matchLabel.startsWith('Self-Registered') &&
+          (student.studentStatus ?? 'active') === 'active'
+        ) {
+          student.isEligible = true;
         }
         account.accountStatus = 'approved';
         account.approvedById = actor.id;

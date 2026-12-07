@@ -67,9 +67,9 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(scrubSensitiveText('OTP code 123456 sent')).not.toContain('123456');
   });
 
-  // 2. Official register lookup, Agric Engineering (AGE), matric pattern validation & blocking unknown matrics
-  it('includes Agricultural Engineering (AGE), enforces ENG/DEPT/YEAR/NUMBER pattern, and blocks unknown matrics', async () => {
-    const { engine } = setupClaimedEngine();
+  // 2. Official register lookup, Agric Engineering (AGE), matric pattern validation & register-first pending approval
+  it('includes Agricultural Engineering (AGE), enforces ENG/DEPT/YEAR/NUMBER pattern, and lets new matrics register pending admin approval', async () => {
+    const { engine, chair } = setupClaimedEngine();
     const overview = engine.getPublicOverview();
     const codes = overview.departments.map((d) => d.code);
     expect(codes).toEqual(expect.arrayContaining(['COE', 'CHE', 'AGE', 'CIE', 'MEE']));
@@ -103,13 +103,32 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(found.alreadyRegistered).toBe(false);
     expect(found.official?.departmentCode).toBe('CIE');
 
-    await expect(
-      engine.registerStudentAccount('student', {
-        matricNumber: 'ENG/COE/2099/999',
-        email: 'fake@gmail.com',
-        password: 'StrongPassword#1',
-      })
-    ).rejects.toThrow(/not found|official/i);
+    // Students not yet pre-loaded can register first, queued as pending_admin_approval / manual_review
+    const selfReg = await engine.registerStudentAccount('student', {
+      matricNumber: 'ENG/COE/2099/999',
+      fullName: 'New Engineering Student',
+      academicLevel: 200,
+      email: 'newstudent@gmail.com',
+      password: 'StrongPassword#1',
+    });
+    expect(selfReg.accountStatus).toBe('pending_admin_approval');
+    expect(selfReg.registerMatchStatus).toBe('manual_review');
+    expect(selfReg.user.departmentCode).toBe('COE');
+
+    // Cannot vote until an admin explicitly approves the account
+    const beforeApproval = engine.evaluateElectionAccess(selfReg.user.id, 'elec_2026');
+    expect(beforeApproval.allowed).toBe(false);
+
+    // Explicit admin approval activates the self-registered account
+    await engine.adminReviewStudentAccount(chair, selfReg.user.id, {
+      action: 'approve',
+      reason: 'Verified student ID card and department enrollment.',
+    });
+    const afterApproval = engine.evaluateElectionAccess(selfReg.user.id, 'elec_2026');
+    expect(afterApproval.accountStatus).toBe('approved');
+    expect(afterApproval.eligibilityStatus).toBe('eligible');
+    transitionToVotingOpen(engine, chair);
+    expect(engine.evaluateElectionAccess(selfReg.user.id, 'elec_2026').allowed).toBe(true);
   });
 
   // 3. Any valid email domain allowed & NEVER auto-approved
@@ -552,5 +571,93 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     const row = dash.records.find((r) => r.studentId === 'stu_001');
     expect(row?.registeredEmailMasked).toContain('*');
     expect(row?.registeredEmailMasked).not.toBe('amina.yusuf@nuesa.edu.ng');
+  });
+
+  // 16. Individual officer role passwords, self-service change, Super Admin manual reset & lockout
+  it('supports individual officer passwords, blocks non-Super-Admin resets, invalidates old sessions, and enforces lockout', () => {
+    const { engine, superAdmin, chair, regOfficer } = setupClaimedEngine();
+
+    // Officer rejects wrong current password
+    expect(() =>
+      engine.changeOwnAdminPassword(chair, {
+        currentPassword: 'WrongPassword#1',
+        newPassword: 'ChairSecret#2026',
+      })
+    ).toThrow(/incorrect/i);
+
+    // Chairperson sets a personal password
+    const oldChairVersion = chair.credentialVersion ?? 0;
+    const changed = engine.changeOwnAdminPassword(chair, {
+      currentPassword: 'CommitteePass#2026',
+      newPassword: 'ChairSecret#2026',
+    });
+    expect(changed.user.credentialVersion).toBe(oldChairVersion + 1);
+    expect(engine.isAdminCredentialVersionValid(chair.id, oldChairVersion)).toBe(false);
+    expect(engine.isAdminCredentialVersionValid(chair.id, changed.user.credentialVersion)).toBe(true);
+
+    // Old shared bootstrap passcode is now rejected for Chairperson, while personal password works
+    expect(() => engine.authenticateAdmin('chairperson@nuesa.edu.ng', 'CommitteePass#2026')).toThrow(
+      /invalid/i
+    );
+    const chairReauthed = engine.authenticateAdmin('chairperson@nuesa.edu.ng', 'ChairSecret#2026');
+    expect(chairReauthed.role).toBe('election_chairperson');
+    expect(chairReauthed.mustChangePassword).toBe(false);
+
+    // Untouched officers can still authenticate with the initial bootstrap passcode
+    const regStillWorks = engine.authenticateAdmin('registration@nuesa.edu.ng', 'CommitteePass#2026');
+    expect(regStillWorks.id).toBe(regOfficer.id);
+
+    // Non-Super-Admin officers (including Chairperson) CANNOT reset another officer's password
+    expect(() =>
+      engine.superAdminResetOfficerPassword(chairReauthed, regOfficer.id, {
+        adminPassword: 'ChairSecret#2026',
+        newPassword: 'TempReset#2026',
+        reason: 'Attempted unauthorized reset',
+      })
+    ).toThrow(/only the super administrator/i);
+
+    // 5 failed logins lock out the Registration Officer account
+    for (let i = 0; i < 4; i++) {
+      expect(() =>
+        engine.authenticateAdmin('registration@nuesa.edu.ng', `BadGuess#${i}`)
+      ).toThrow(/invalid/i);
+    }
+    expect(() =>
+      engine.authenticateAdmin('registration@nuesa.edu.ng', 'BadGuess#5')
+    ).toThrow(/locked/i);
+
+    // Super Admin wrong re-authentication password rejected
+    expect(() =>
+      engine.superAdminResetOfficerPassword(superAdmin, regOfficer.id, {
+        adminPassword: 'NotSuperAdminPass',
+        newPassword: 'TempReset#2026',
+        reason: 'Officer forgot password and confirmed in person.',
+      })
+    ).toThrow(/verification failed/i);
+
+    // Super Admin manual reset unlocks account, rotates credentialVersion, sets mustChangePassword, and omits secrets from audit logs
+    const resetRes = engine.superAdminResetOfficerPassword(superAdmin, regOfficer.id, {
+      adminPassword: 'CommitteePass#2026',
+      newPassword: 'TempReset#2026',
+      reason: 'Officer forgot password and confirmed in person.',
+    });
+    expect(resetRes.officer.hasPersonalPassword).toBe(true);
+    expect(resetRes.officer.mustChangePassword).toBe(true);
+    expect(engine.isAdminCredentialVersionValid(regOfficer.id, regStillWorks.credentialVersion)).toBe(
+      false
+    );
+
+    const regAfterReset = engine.authenticateAdmin('registration@nuesa.edu.ng', 'TempReset#2026');
+    expect(regAfterReset.mustChangePassword).toBe(true);
+
+    // Ensure no password hashes/salts/plaintext ever leak in role summaries or audit logs
+    const roles = engine.getAdminRoles(superAdmin);
+    expect(JSON.stringify(roles)).not.toContain('TempReset#2026');
+    expect(JSON.stringify(roles)).not.toContain('ChairSecret#2026');
+    const logs = engine.getAdminAuditLogs(superAdmin);
+    expect(logs.some((l) => l.action === 'admin.password_reset')).toBe(true);
+    expect(logs.some((l) => l.action === 'admin.password_changed')).toBe(true);
+    expect(JSON.stringify(logs)).not.toContain('TempReset#2026');
+    expect(JSON.stringify(logs)).not.toContain('ChairSecret#2026');
   });
 });

@@ -19,8 +19,10 @@ import {
 import type { AuthSessionUser, ElectionStatus } from './src/shared/types.ts';
 import {
   adminBatchApproveSchema,
+  adminChangePasswordSchema,
   adminClaimSchema,
   adminLoginSchema,
+  adminResetPasswordSchema,
   adminResolveCorrectionSchema,
   adminSetElectionEligibilitySchema,
   adminStudentDecisionSchema,
@@ -157,6 +159,15 @@ function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
       res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
       return;
     }
+    if (
+      user.kind === 'admin' &&
+      !electionEngine.isAdminCredentialVersionValid(user.id, user.credentialVersion)
+    ) {
+      res.status(401).json({
+        error: 'Your password was updated. Please sign in again with your new password.',
+      });
+      return;
+    }
     if (allowedKinds && !allowedKinds.includes(user.kind)) {
       res.status(403).json({ error: 'Your account role does not have access to this portal.' });
       return;
@@ -164,6 +175,30 @@ function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
     req.sessionUser = user;
     next();
   };
+}
+
+function assertSameOriginIfCookieAuth(req: Request, res: Response): boolean {
+  const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+  if (hasBearer) return true;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const expectedHost = (req.headers['x-forwarded-host'] ?? req.headers.host ?? '')
+    .toString()
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (!expectedHost) return true;
+  try {
+    const parsedOrigin = new URL(origin);
+    if (parsedOrigin.host.toLowerCase() !== expectedHost) {
+      res.status(403).json({ error: 'Cross-origin request rejected.' });
+      return false;
+    }
+  } catch {
+    res.status(403).json({ error: 'Invalid request origin.' });
+    return false;
+  }
+  return true;
 }
 
 function handleError(res: Response, err: unknown) {
@@ -988,6 +1023,85 @@ export function createApp() {
     }
   });
 
+  app.post(
+    '/api/admin/password/change',
+    rateLimit(10, 10 * 60 * 1000),
+    requireAuth(['admin']),
+    (req: AuthedRequest, res) => {
+      if (!assertSameOriginIfCookieAuth(req, res)) return;
+      try {
+        const parsed = adminChangePasswordSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({
+            error: parsed.error.issues[0]?.message ?? 'Invalid password change request.',
+          });
+          return;
+        }
+        const prevToken = extractRequestToken(req);
+        const { user, updatedAt } = electionEngine.changeOwnAdminPassword(req.sessionUser!, {
+          currentPassword: parsed.data.currentPassword,
+          newPassword: parsed.data.newPassword,
+        });
+        if (prevToken) {
+          revokeSessionToken(prevToken);
+        }
+        const token = signSessionToken(user);
+        emitSessionCookie(req, res, token);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, token, user, updatedAt });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/roles/:officerId/reset-password',
+    rateLimit(15, 10 * 60 * 1000),
+    requireAuth(['admin']),
+    (req: AuthedRequest, res) => {
+      if (!assertSameOriginIfCookieAuth(req, res)) return;
+      try {
+        const parsed = adminResetPasswordSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({
+            error: parsed.error.issues[0]?.message ?? 'Invalid password reset request.',
+          });
+          return;
+        }
+        const officerId = Array.isArray(req.params.officerId)
+          ? req.params.officerId[0]
+          : req.params.officerId;
+        const result = electionEngine.superAdminResetOfficerPassword(
+          req.sessionUser!,
+          officerId,
+          {
+            adminPassword: parsed.data.adminPassword,
+            newPassword: parsed.data.newPassword,
+            reason: parsed.data.reason,
+            requireChangeOnNextLogin: parsed.data.requireChangeOnNextLogin,
+          }
+        );
+        let refreshedToken: string | undefined;
+        if (result.selfUser) {
+          const prevToken = extractRequestToken(req);
+          if (prevToken) revokeSessionToken(prevToken);
+          refreshedToken = signSessionToken(result.selfUser);
+          emitSessionCookie(req, res, refreshedToken);
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          ok: true,
+          officer: result.officer,
+          updatedAt: result.updatedAt,
+          ...(refreshedToken ? { token: refreshedToken, user: result.selfUser } : {}),
+        });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
   // ==========================================================================
   // ADMIN STUDENT VERIFICATION & APPROVAL ROUTES (/admin/student-verification)
   // Least-privilege RBAC: only registration_officer, election_chairperson, super_admin.
@@ -1162,6 +1276,11 @@ export function createApp() {
     }
   );
 
+  // Return JSON 404 for any unmatched /api/* route instead of falling through to Vite/SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   return app;
 }
 
@@ -1173,7 +1292,7 @@ async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);

@@ -530,6 +530,10 @@ export interface AdminUserAccount {
   departmentId: string | null;
   departmentName: string;
   isActive: boolean;
+  hasPersonalPassword?: boolean;
+  passwordUpdatedAt?: string | null;
+  passwordUpdatedBy?: string | null;
+  mustChangePassword?: boolean;
 }
 
 export interface IntegrationStatus {
@@ -558,6 +562,8 @@ export interface AuthSessionUser {
   accountStatus?: StudentAccountStatus;
   role?: AdminRoleType;
   permissions?: string[];
+  mustChangePassword?: boolean;
+  credentialVersion?: number;
 }
 
 // ============================================================================

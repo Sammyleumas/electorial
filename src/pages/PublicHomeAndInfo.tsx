@@ -2,6 +2,7 @@ import { ArrowRight, Calendar, CheckCircle2, Lock, Mail, MapPin, Phone, ShieldCh
 import { useState } from 'react';
 import { CandidatePortrait, HERO_FACULTY_URL, NuesaLogo, StatusText } from '../components/Brand.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
+import { RegistrationCountdown } from '../components/RegistrationCountdown.tsx';
 import { formatDateTime, formatShortDate } from '../lib/api.ts';
 import {
   ELECTION_STATUS_LABELS,
@@ -117,8 +118,21 @@ export function HomePage({
             </div>
           </div>
 
+          {/* Live 20-day registration countdown */}
+          {active && (
+            <div className="mt-10">
+              <RegistrationCountdown
+                closesAtIso={active.accreditationClosesAt || active.candidateRegClosesAt}
+                serverTimeIso={overview.serverTimeIso}
+                label="Student & Candidate Registration Window"
+                variant="banner"
+                onRegisterClick={() => onNavigate({ page: 'login-student' })}
+              />
+            </div>
+          )}
+
           {/* Full-width 4-column summary strip directly below hero */}
-          <div className="mt-12 pt-8 border-t border-[#E5E5E2] grid grid-cols-2 lg:grid-cols-4 gap-8">
+          <div className="mt-10 pt-8 border-t border-[#E5E5E2] grid grid-cols-2 lg:grid-cols-4 gap-8">
             <div>
               <p className="text-xs text-[#5C5C58]">Registered Eligible Voters</p>
               <p className="mt-1 font-mono text-2xl sm:text-3xl font-semibold text-[#242424] tabular-nums">
@@ -131,7 +145,9 @@ export function HomePage({
               <p className="mt-1 font-mono text-2xl sm:text-3xl font-semibold text-[#242424] tabular-nums">
                 {overview.summary.participatingDepartmentsCount}
               </p>
-              <p className="mt-0.5 text-xs text-[#5C5C58]">CVE · MEE · EEE · CPE · CHE</p>
+              <p className="mt-0.5 text-xs text-[#5C5C58]">
+                {overview.departments.map((d) => d.code).join(' · ')}
+              </p>
             </div>
             <div>
               <p className="text-xs text-[#5C5C58]">Approved Candidates</p>
@@ -459,6 +475,14 @@ export function ElectionInfoPage({
           </button>
         </div>
       </div>
+
+      <RegistrationCountdown
+        closesAtIso={active.accreditationClosesAt || active.candidateRegClosesAt}
+        serverTimeIso={overview.serverTimeIso}
+        label="Student & Candidate Registration Deadline"
+        variant="banner"
+        onRegisterClick={() => onNavigate({ page: 'login-student' })}
+      />
 
       <section>
         <h2 className="text-xl font-bold text-[#242424] flex items-center gap-2">

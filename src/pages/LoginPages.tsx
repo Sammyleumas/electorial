@@ -2,8 +2,9 @@ import { CheckCircle2, KeyRound, Lock, Mail, Search, ShieldCheck, UserPlus } fro
 import { useEffect, useState } from 'react';
 import { NuesaLogo } from '../components/Brand.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
+import { RegistrationCountdown } from '../components/RegistrationCountdown.tsx';
 import { apiFetch, setSessionToken } from '../lib/api.ts';
-import type { AuthSessionUser, Department } from '../shared/types.ts';
+import type { AuthSessionUser, Department, Election } from '../shared/types.ts';
 
 interface LoginProps {
   onSuccess: (user: AuthSessionUser) => void;
@@ -53,6 +54,8 @@ export function StudentOrCandidateLoginPage({
   const [selfDepartmentId, setSelfDepartmentId] = useState('');
   const [selfAcademicLevel, setSelfAcademicLevel] = useState('');
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [regClosesAt, setRegClosesAt] = useState<string | null>(null);
+  const [serverTimeIso, setServerTimeIso] = useState<string | undefined>(undefined);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,14 +64,25 @@ export function StudentOrCandidateLoginPage({
   const isStudent = mode === 'student';
 
   useEffect(() => {
-    apiFetch<{ departments: Department[] }>('/api/public/overview')
+    apiFetch<{
+      departments: Department[];
+      activeElection?: Election | null;
+      serverTimeIso?: string;
+    }>('/api/public/overview')
       .then((res) => {
         if (res.departments?.length) {
           setDepartments(res.departments);
         }
+        const closes =
+          mode === 'candidate'
+            ? res.activeElection?.candidateRegClosesAt
+            : res.activeElection?.accreditationClosesAt ||
+              res.activeElection?.candidateRegClosesAt;
+        if (closes) setRegClosesAt(closes);
+        if (res.serverTimeIso) setServerTimeIso(res.serverTimeIso);
       })
       .catch(() => undefined);
-  }, []);
+  }, [mode]);
 
   const resetMessages = () => {
     setError(null);
@@ -92,8 +106,8 @@ export function StudentOrCandidateLoginPage({
       );
       setLookupResult(res);
       if (!res.found) {
-        setError(
-          'Matriculation number not found in the official Engineering Faculty student register. Contact your HOD or the Electoral Committee.'
+        setNotice(
+          'Not yet pre-loaded on the register. Complete your registration below and the Election Committee will verify and approve your account.'
         );
       } else if (res.alreadyRegistered) {
         setNotice('An account already exists for this matriculation number. Switch to Sign In or Account Recovery.');
@@ -156,11 +170,9 @@ export function StudentOrCandidateLoginPage({
             email: email.trim(),
             password,
             phone: phone.trim() || undefined,
-            fullName: showCompareFields && selfFullName.trim() ? selfFullName.trim() : undefined,
-            departmentId:
-              showCompareFields && selfDepartmentId ? selfDepartmentId : undefined,
-            academicLevel:
-              showCompareFields && selfAcademicLevel ? Number(selfAcademicLevel) : undefined,
+            fullName: selfFullName.trim() || undefined,
+            departmentId: selfDepartmentId || undefined,
+            academicLevel: selfAcademicLevel ? Number(selfAcademicLevel) : undefined,
           },
         });
         setSessionToken(res.token);
@@ -322,6 +334,14 @@ export function StudentOrCandidateLoginPage({
           </button>
         </div>
 
+        {regClosesAt && (
+          <RegistrationCountdown
+            closesAtIso={regClosesAt}
+            serverTimeIso={serverTimeIso}
+            variant="compact"
+          />
+        )}
+
         {error && (
           <div className="p-3 text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-md">
             {error}
@@ -350,8 +370,14 @@ export function StudentOrCandidateLoginPage({
                     required
                     value={matricNumber}
                     onChange={(e) => {
-                      setMatricNumber(e.target.value);
+                      const val = e.target.value;
+                      setMatricNumber(val);
                       setLookupResult(null);
+                      const codeMatch = val.trim().toUpperCase().match(/^ENG\/([A-Z]{3})\//);
+                      if (codeMatch && !selfDepartmentId) {
+                        const matchedDept = departments.find((d) => d.code.toUpperCase() === codeMatch[1]);
+                        if (matchedDept) setSelfDepartmentId(matchedDept.id);
+                      }
                     }}
                     placeholder="e.g. ENG/COE/2023/001"
                     pattern="^[Ee][Nn][Gg]/([Cc][Oo][Ee]|[Cc][Hh][Ee]|[Aa][Gg][Ee]|[Cc][Ii][Ee]|[Mm][Ee][Ee]|[Ee][Ee][Ee])/\d{4}/\d{2,6}$"
@@ -544,59 +570,59 @@ export function StudentOrCandidateLoginPage({
                 />
               </div>
 
-              <div className="border-t border-[#E5E5E2] pt-3">
-                <button
-                  type="button"
-                  onClick={() => setShowCompareFields((v) => !v)}
-                  className="text-xs font-medium text-[#5C5C58] hover:text-[#242424] underline cursor-pointer"
-                >
-                  {showCompareFields
-                    ? 'Hide optional discrepancy check fields'
-                    : 'Notice a mismatch with your official details? Add for committee review'}
-                </button>
-                {showCompareFields && (
-                  <div className="mt-3 space-y-3 p-3 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md">
-                    <p className="text-[11px] text-[#5C5C58]">
-                      Optional self-reported fields are compared against the official register and never overwrite it directly.
-                    </p>
-                    <input
-                      value={selfFullName}
-                      onChange={(e) => setSelfFullName(e.target.value)}
-                      placeholder="Self-reported full name (optional)"
-                      className="w-full px-3 py-2 text-xs bg-white border border-[#E5E5E2] rounded-md"
-                    />
-                    <div className="grid grid-cols-2 gap-2">
-                      <select
-                        value={selfDepartmentId}
-                        onChange={(e) => setSelfDepartmentId(e.target.value)}
-                        className="px-2.5 py-2 text-xs bg-white border border-[#E5E5E2] rounded-md"
-                      >
-                        <option value="">Dept (match official)</option>
-                        {departments.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.code} — {d.name}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={selfAcademicLevel}
-                        onChange={(e) => setSelfAcademicLevel(e.target.value)}
-                        className="px-2.5 py-2 text-xs bg-white border border-[#E5E5E2] rounded-md"
-                      >
-                        <option value="">Level (match official)</option>
-                        {[100, 200, 300, 400, 500].map((lvl) => (
-                          <option key={lvl} value={lvl}>
-                            {lvl} Level
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+              <div className="space-y-3 pt-1">
+                <div>
+                  <label className="block text-xs font-medium text-[#242424] mb-1.5">
+                    Full Name
+                  </label>
+                  <input
+                    required={!lookupResult?.found}
+                    value={selfFullName}
+                    onChange={(e) => setSelfFullName(e.target.value)}
+                    placeholder={lookupResult?.official?.fullName || 'Enter your full name'}
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-medium text-[#242424] mb-1.5">
+                      Department
+                    </label>
+                    <select
+                      value={selfDepartmentId}
+                      onChange={(e) => setSelfDepartmentId(e.target.value)}
+                      className="w-full px-2.5 py-2.5 text-xs bg-white border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
+                    >
+                      <option value="">Auto / Select dept</option>
+                      {departments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                )}
+                  <div>
+                    <label className="block text-xs font-medium text-[#242424] mb-1.5">
+                      Academic Level
+                    </label>
+                    <select
+                      value={selfAcademicLevel}
+                      onChange={(e) => setSelfAcademicLevel(e.target.value)}
+                      className="w-full px-2.5 py-2.5 text-xs bg-white border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
+                    >
+                      <option value="">Select level</option>
+                      {[100, 200, 300, 400, 500].map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {lvl} Level
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
               </div>
 
               <div className="p-3 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[11px] text-[#5C5C58]">
-                Registration does not automatically grant voting access. An authorized Election Committee officer must review and approve your account before ballot access is enabled.
+                You can register right away. After submitting, your account status will be <strong>Pending Admin Approval</strong> until an Election Committee officer reviews and approves it for voting.
               </div>
             </>
           )}
@@ -865,16 +891,19 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
             </div>
             <div>
               <label className="block text-xs font-medium text-[#242424] mb-1.5">
-                Committee Passcode
+                Officer Password
               </label>
               <input
                 required
                 type="password"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Enter committee passcode"
+                placeholder="Enter your password or initial passcode"
                 className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
               />
+              <p className="text-[11px] text-[#5C5C58] mt-1.5">
+                Forgot your password? Contact the Super Administrator for a manual password reset.
+              </p>
             </div>
             <button
               type="submit"

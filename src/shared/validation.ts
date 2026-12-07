@@ -59,6 +59,44 @@ export const adminClaimSchema = z.object({
   path: ['confirmPasscode'],
 });
 
+export const adminChangePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Enter your current password').max(128),
+    newPassword: z
+      .string()
+      .min(8, 'New password must be at least 8 characters')
+      .max(128, 'Password is too long'),
+    confirmPassword: z.string(),
+  })
+  .refine((d) => d.newPassword === d.confirmPassword, {
+    message: 'New passwords do not match',
+    path: ['confirmPassword'],
+  })
+  .refine((d) => d.currentPassword !== d.newPassword, {
+    message: 'New password must be different from your current password',
+    path: ['newPassword'],
+  });
+
+export const adminResetPasswordSchema = z
+  .object({
+    adminPassword: z.string().min(1, 'Re-enter your Super Admin password to confirm').max(128),
+    newPassword: z
+      .string()
+      .min(8, 'New password must be at least 8 characters')
+      .max(128, 'Password is too long'),
+    confirmPassword: z.string(),
+    reason: z
+      .string()
+      .trim()
+      .min(6, 'Provide an audit reason (at least 6 characters)')
+      .max(400),
+    requireChangeOnNextLogin: z.boolean().optional().default(true),
+  })
+  .refine((d) => d.newPassword === d.confirmPassword, {
+    message: 'New passwords do not match',
+    path: ['confirmPassword'],
+  });
+
 export const accreditationStartSchema = z.object({
   electionId: z.string().min(1),
   matricNumber: matricNumberSchema,
