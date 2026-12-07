@@ -138,7 +138,7 @@ export function HomePage({
               <p className="mt-1 font-mono text-2xl sm:text-3xl font-semibold text-[#242424] tabular-nums">
                 {overview.summary.eligibleStudentsCount}
               </p>
-              <p className="mt-0.5 text-xs text-[#5C5C58]">Official seeded sample register</p>
+              <p className="mt-0.5 text-xs text-[#5C5C58]">Official faculty student register</p>
             </div>
             <div>
               <p className="text-xs text-[#5C5C58]">Participating Departments</p>

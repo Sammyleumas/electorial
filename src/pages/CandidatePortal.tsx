@@ -940,7 +940,7 @@ export function CandidatePortal({
                                 setEmail(e.target.value);
                                 markDirty();
                               }}
-                              placeholder="student@nuesa.edu.ng"
+                              placeholder="you@example.com"
                               className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
                             />
                             <p className="text-[11px] text-[#5C5C58] mt-1">Official screening updates will be dispatched here.</p>

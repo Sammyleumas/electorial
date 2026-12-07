@@ -21,7 +21,7 @@ function setupClaimedEngine() {
   delete process.env.BIOMETRIC_PROCESSING_REGION;
   delete process.env.BIOMETRIC_REF_ENCRYPTION_KEY;
 
-  const engine = new ElectionEngine();
+  const engine = new ElectionEngine({ seedDemoData: true });
   engine.claimAdminPasscode('CommitteePass#2026');
   const superAdmin = engine.authenticateAdmin('superadmin@nuesa.edu.ng', 'CommitteePass#2026');
   const chair = engine.authenticateAdmin('chairperson@nuesa.edu.ng', 'CommitteePass#2026');
@@ -377,52 +377,131 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     const { engine } = setupClaimedEngine();
     const reg = await engine.registerStudentAccount('student', {
       matricNumber: 'ENG/CHE/2023/010',
-      email: 'tunde.otp@gmail.com',
+      email: 'owner.test@gmail.com',
       password: 'InitialPassword#1',
     });
 
-    // Verify contact
-    const req1 = await engine.requestStudentOtp({
-      email: 'tunde.otp@gmail.com',
-      channel: 'email',
-      purpose: 'verify_contact',
-    });
-    expect(req1.devPreviewOtp).toMatch(/^\d{6}$/);
+    const prevKey = process.env.RESEND_API_KEY;
+    const prevFrom = process.env.RESEND_FROM_EMAIL;
+    const prevDev = process.env.RESEND_DEV_TEST_EMAIL;
+    const prevFetch = globalThis.fetch;
 
-    // Invalid OTP rejected
-    expect(() =>
-      engine.verifyStudentOtp('student', {
-        email: 'tunde.otp@gmail.com',
+    try {
+      // 1) Missing Resend key MUST fail securely (never claim email was sent)
+      delete process.env.RESEND_API_KEY;
+      process.env.RESEND_FROM_EMAIL = 'onboarding@resend.dev';
+      await expect(
+        engine.requestStudentOtp({
+          email: 'owner.test@gmail.com',
+          channel: 'email',
+          purpose: 'verify_contact',
+        })
+      ).rejects.toThrow(/RESEND_API_KEY/i);
+
+      // 2) Development recipient restriction blocks non-Resend-account emails
+      process.env.RESEND_API_KEY = 're_test_dummy_key';
+      process.env.RESEND_FROM_EMAIL = 'onboarding@resend.dev';
+      process.env.RESEND_DEV_TEST_EMAIL = 'owner.test@gmail.com';
+      await expect(
+        engine.requestStudentOtp({
+          email: 'other.student@gmail.com',
+          channel: 'email',
+          purpose: 'verify_contact',
+        })
+      ).rejects.toThrow(/restricted/i);
+
+      // 3) Actual Resend delivery error is surfaced and NOT reported as sent
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            name: 'validation_error',
+            message: 'You can only send testing emails to your own email address.',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+      await expect(
+        engine.requestStudentOtp({
+          email: 'owner.test@gmail.com',
+          channel: 'email',
+          purpose: 'verify_contact',
+        })
+      ).rejects.toThrow(/validation_error.*testing emails/i);
+
+      // 4) Verified Resend acceptance captures real payload & NEVER exposes OTP in API response
+      const dispatchedBodies: Array<{ from: string; to: string[]; text: string }> = [];
+      globalThis.fetch = (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          from: string;
+          to: string[];
+          text: string;
+        };
+        dispatchedBodies.push(body);
+        return new Response(JSON.stringify({ id: `re_msg_${dispatchedBodies.length}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const req1 = await engine.requestStudentOtp({
+        email: 'owner.test@gmail.com',
+        channel: 'email',
         purpose: 'verify_contact',
-        otpCode: req1.devPreviewOtp === '000000' ? '111111' : '000000',
-      })
-    ).toThrow(/invalid|expired/i);
+      });
+      expect(req1.sent).toBe(true);
+      expect((req1 as Record<string, unknown>).devPreviewOtp).toBeUndefined();
+      expect(dispatchedBodies[0]?.from).toBe('onboarding@resend.dev');
+      expect(dispatchedBodies[0]?.to).toEqual(['owner.test@gmail.com']);
 
-    const ver1 = engine.verifyStudentOtp('student', {
-      email: 'tunde.otp@gmail.com',
-      purpose: 'verify_contact',
-      otpCode: req1.devPreviewOtp!,
-    });
-    expect(ver1.verified).toBe(true);
-    expect(engine.getStudentPortalState(reg.user.id).account.emailVerified).toBe(true);
+      const otp1 = dispatchedBodies[0]?.text.match(/\b(\d{6})\b/)?.[1];
+      expect(otp1).toMatch(/^\d{6}$/);
+      expect(JSON.stringify(req1)).not.toContain(otp1);
 
-    // Password recovery via OTP
-    const recReq = await engine.requestStudentOtp({
-      email: 'tunde.otp@gmail.com',
-      channel: 'email',
-      purpose: 'password_recovery',
-    });
-    engine.verifyStudentOtp('student', {
-      email: 'tunde.otp@gmail.com',
-      purpose: 'password_recovery',
-      otpCode: recReq.devPreviewOtp!,
-      newPassword: 'ResetPassword#2026',
-    });
-    const relogin = engine.loginStudentWithPassword('student', {
-      email: 'tunde.otp@gmail.com',
-      password: 'ResetPassword#2026',
-    });
-    expect(relogin.id).toBe(reg.user.id);
+      // Invalid OTP rejected
+      expect(() =>
+        engine.verifyStudentOtp('student', {
+          email: 'owner.test@gmail.com',
+          purpose: 'verify_contact',
+          otpCode: otp1 === '000000' ? '111111' : '000000',
+        })
+      ).toThrow(/invalid|expired/i);
+
+      const ver1 = engine.verifyStudentOtp('student', {
+        email: 'owner.test@gmail.com',
+        purpose: 'verify_contact',
+        otpCode: otp1!,
+      });
+      expect(ver1.verified).toBe(true);
+      expect(engine.getStudentPortalState(reg.user.id).account.emailVerified).toBe(true);
+
+      // Password recovery via OTP
+      const recReq = await engine.requestStudentOtp({
+        email: 'owner.test@gmail.com',
+        channel: 'email',
+        purpose: 'password_recovery',
+      });
+      expect((recReq as Record<string, unknown>).devPreviewOtp).toBeUndefined();
+      const otp2 = dispatchedBodies[1]?.text.match(/\b(\d{6})\b/)?.[1];
+      expect(otp2).toMatch(/^\d{6}$/);
+      engine.verifyStudentOtp('student', {
+        email: 'owner.test@gmail.com',
+        purpose: 'password_recovery',
+        otpCode: otp2!,
+        newPassword: 'ResetPassword#2026',
+      });
+      const relogin = engine.loginStudentWithPassword('student', {
+        email: 'owner.test@gmail.com',
+        password: 'ResetPassword#2026',
+      });
+      expect(relogin.id).toBe(reg.user.id);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevKey;
+      if (prevFrom === undefined) delete process.env.RESEND_FROM_EMAIL;
+      else process.env.RESEND_FROM_EMAIL = prevFrom;
+      if (prevDev === undefined) delete process.env.RESEND_DEV_TEST_EMAIL;
+      else process.env.RESEND_DEV_TEST_EMAIL = prevDev;
+    }
   });
 
   // 12. Revocable session tokens (jti)
@@ -659,5 +738,17 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(logs.some((l) => l.action === 'admin.password_changed')).toBe(true);
     expect(JSON.stringify(logs)).not.toContain('TempReset#2026');
     expect(JSON.stringify(logs)).not.toContain('ChairSecret#2026');
+  });
+
+  // 17. Default live engine starts clean with zero demo accounts, demo candidates, or fake announcements
+  it('starts the default live engine clean with zero demo students, candidates, or announcements', () => {
+    const live = new ElectionEngine();
+    const overview = live.getPublicOverview();
+    expect(overview.departments.length).toBe(6);
+    expect(overview.summary.eligibleStudentsCount).toBe(0);
+    expect(overview.summary.approvedCandidatesCount).toBe(0);
+    expect(overview.announcements.length).toBe(0);
+    expect(overview.elections.length).toBe(1);
+    expect(live.getPublicCandidates({ electionId: 'elec_2026' }).length).toBe(0);
   });
 });

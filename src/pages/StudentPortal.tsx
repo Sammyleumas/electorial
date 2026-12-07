@@ -68,7 +68,6 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
   const [otpChannel, setOtpChannel] = useState<'email' | 'sms'>('email');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
-  const [devPreviewOtp, setDevPreviewOtp] = useState<string | null>(null);
   const [otpBusy, setOtpBusy] = useState(false);
 
   // Correction request state
@@ -112,10 +111,9 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
     if (!state) return;
     setError(null);
     setNotice(null);
-    setDevPreviewOtp(null);
     setOtpBusy(true);
     try {
-      const res = await apiFetch<{ message: string; devPreviewOtp?: string }>(
+      const res = await apiFetch<{ sent: boolean; message: string }>(
         '/api/auth/student/otp/request',
         {
           method: 'POST',
@@ -126,9 +124,12 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
           },
         }
       );
+      if (!res.sent) {
+        setError(res.message || 'Verification code delivery was not confirmed.');
+        return;
+      }
       setOtpSent(true);
       setNotice(res.message);
-      if (res.devPreviewOtp) setDevPreviewOtp(res.devPreviewOtp);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to request OTP.');
     } finally {
@@ -156,7 +157,6 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
       );
       setOtpCode('');
       setOtpSent(false);
-      setDevPreviewOtp(null);
       setNotice(res.message || 'Contact channel verified.');
       await loadState();
     } catch (err) {
@@ -297,13 +297,8 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
           </div>
         )}
         {notice && (
-          <div className="p-3.5 text-xs text-[#1E822C] bg-[#F0FDF4] border border-[#25A937]/40 rounded-md space-y-1">
+          <div className="p-3.5 text-xs text-[#1E822C] bg-[#F0FDF4] border border-[#25A937]/40 rounded-md">
             <p>{notice}</p>
-            {devPreviewOtp && (
-              <p className="font-mono text-[11px] text-[#242424]">
-                Sandbox OTP (dev only): <strong>{devPreviewOtp}</strong>
-              </p>
-            )}
           </div>
         )}
 

@@ -15,6 +15,7 @@ import {
 import { evaluateOfficialRegisterMatch } from './approvalHelpers.ts';
 import { canTransitionStatus, hasPermission, ROLE_PERMISSIONS } from './rbac.ts';
 import {
+  checkResendRecipientPolicy,
   isResendConfigured,
   isTermiiConfigured,
   sendEmailNotification,
@@ -340,9 +341,9 @@ export class ElectionEngine {
 
   private nowProvider: () => Date;
 
-  constructor(options?: { nowProvider?: () => Date }) {
+  constructor(options?: { nowProvider?: () => Date; seedDemoData?: boolean }) {
     this.nowProvider = options?.nowProvider ?? (() => new Date());
-    this.seedInitialData();
+    this.seedInitialData(Boolean(options?.seedDemoData));
   }
 
   /** Helper for tests to simulate trusted server clock changes. */
@@ -459,7 +460,7 @@ export class ElectionEngine {
   // ==========================================================================
   // SEED DATA — Realistic NUESA Faculty of Engineering
   // ==========================================================================
-  private seedInitialData(): void {
+  private seedInitialData(seedDemoData: boolean): void {
     const facId = 'fac_eng';
     this.faculties = [
       {
@@ -469,17 +470,19 @@ export class ElectionEngine {
         tagline: 'Towards Indigenous Technological Advancement.',
         description:
           'The Nigerian Universities Engineering Students Association (NUESA) Faculty Chapter coordinates academic representation, technical innovation projects, student welfare, and transparent democratic governance across six accredited engineering departments.',
-        deanName: 'Prof. Adebayo O. Ogunleye, FNSE',
+        deanName: seedDemoData
+          ? 'Prof. Adebayo O. Ogunleye, FNSE'
+          : 'Office of the Dean, Faculty of Engineering',
       },
     ];
 
     this.departments = [
-      { id: 'dept_cve', facultyId: facId, code: 'CIE', name: 'Civil Engineering', hodName: 'Dr. Chinedu Okeke', description: 'Structural design, geotechnical engineering, highway systems, water resources, and sustainable construction.' },
-      { id: 'dept_mee', facultyId: facId, code: 'MEE', name: 'Mechanical Engineering', hodName: 'Dr. Ibrahim Musa', description: 'Thermodynamics, manufacturing processes, robotics, materials science, and energy systems.' },
-      { id: 'dept_eee', facultyId: facId, code: 'EEE', name: 'Electrical & Electronics Engineering', hodName: 'Prof. Funmilayo Adeyemi', description: 'Power systems, control engineering, telecommunications, and power electronics.' },
-      { id: 'dept_cpe', facultyId: facId, code: 'COE', name: 'Computer Engineering', hodName: 'Dr. Tunde Bakare', description: 'Embedded systems, digital hardware design, computer networks, and software engineering.' },
-      { id: 'dept_che', facultyId: facId, code: 'CHE', name: 'Chemical Engineering', hodName: 'Dr. Ngozi Nwosu', description: 'Process design, reaction kinetics, biochemical systems, and industrial environmental engineering.' },
-      { id: 'dept_age', facultyId: facId, code: 'AGE', name: 'Agricultural Engineering', hodName: 'Dr. Musibau Adeyemi', description: 'Farm power and machinery, soil and water conservation, irrigation systems, post-harvest processing, and biosystems engineering.' },
+      { id: 'dept_cve', facultyId: facId, code: 'CIE', name: 'Civil Engineering', hodName: seedDemoData ? 'Dr. Chinedu Okeke' : 'Head of Department', description: 'Structural design, geotechnical engineering, highway systems, water resources, and sustainable construction.' },
+      { id: 'dept_mee', facultyId: facId, code: 'MEE', name: 'Mechanical Engineering', hodName: seedDemoData ? 'Dr. Ibrahim Musa' : 'Head of Department', description: 'Thermodynamics, manufacturing processes, robotics, materials science, and energy systems.' },
+      { id: 'dept_eee', facultyId: facId, code: 'EEE', name: 'Electrical & Electronics Engineering', hodName: seedDemoData ? 'Prof. Funmilayo Adeyemi' : 'Head of Department', description: 'Power systems, control engineering, telecommunications, and power electronics.' },
+      { id: 'dept_cpe', facultyId: facId, code: 'COE', name: 'Computer Engineering', hodName: seedDemoData ? 'Dr. Tunde Bakare' : 'Head of Department', description: 'Embedded systems, digital hardware design, computer networks, and software engineering.' },
+      { id: 'dept_che', facultyId: facId, code: 'CHE', name: 'Chemical Engineering', hodName: seedDemoData ? 'Dr. Ngozi Nwosu' : 'Head of Department', description: 'Process design, reaction kinetics, biochemical systems, and industrial environmental engineering.' },
+      { id: 'dept_age', facultyId: facId, code: 'AGE', name: 'Agricultural Engineering', hodName: seedDemoData ? 'Dr. Musibau Adeyemi' : 'Head of Department', description: 'Farm power and machinery, soil and water conservation, irrigation systems, post-harvest processing, and biosystems engineering.' },
     ];
 
     const seedStudentsRaw: Array<[string, string, string, number, string, string]> = [
@@ -514,27 +517,34 @@ export class ElectionEngine {
       ['ENG/AGE/2024/029', 'Deborah Ezekiel', 'dept_age', 200, 'deborah.ezekiel@nuesa.edu.ng', '+2348031000029'],
     ];
 
-    this.students = seedStudentsRaw.map(([matric, name, deptId, level, email, phone], idx) => {
-      const dept = this.departments.find((d) => d.id === deptId)!;
-      return {
-        id: `stu_${String(idx + 1).padStart(3, '0')}`,
-        facultyId: facId,
-        departmentId: deptId,
-        departmentCode: dept.code,
-        departmentName: dept.name,
-        matricNumber: matric,
-        fullName: name,
-        academicLevel: level,
-        verifiedEmail: email,
-        verifiedPhone: phone,
-        isEligible: true,
-      };
-    });
+    this.students = seedDemoData
+      ? seedStudentsRaw.map(([matric, name, deptId, level, email, phone], idx) => {
+          const dept = this.departments.find((d) => d.id === deptId)!;
+          return {
+            id: `stu_${String(idx + 1).padStart(3, '0')}`,
+            facultyId: facId,
+            departmentId: deptId,
+            departmentCode: dept.code,
+            departmentName: dept.name,
+            matricNumber: matric,
+            fullName: name,
+            academicLevel: level,
+            verifiedEmail: email,
+            verifiedPhone: phone,
+            isEligible: true,
+          };
+        })
+      : [];
+
+    const configuredSuperEmail =
+      !seedDemoData && process.env.ADMIN_SUPER_EMAIL?.trim()
+        ? process.env.ADMIN_SUPER_EMAIL.trim().toLowerCase()
+        : 'superadmin@nuesa.edu.ng';
 
     this.adminUsers = [
       {
         id: 'adm_chair',
-        fullName: 'Engr. Dr. Folake Olawale',
+        fullName: seedDemoData ? 'Engr. Dr. Folake Olawale' : 'Election Chairperson',
         email: 'chairperson@nuesa.edu.ng',
         role: 'election_chairperson',
         departmentId: null,
@@ -543,8 +553,8 @@ export class ElectionEngine {
       },
       {
         id: 'adm_super',
-        fullName: 'Mustapha Suleiman',
-        email: 'superadmin@nuesa.edu.ng',
+        fullName: seedDemoData ? 'Mustapha Suleiman' : 'Super Administrator',
+        email: configuredSuperEmail,
         role: 'super_admin',
         departmentId: null,
         departmentName: 'All Departments',
@@ -552,16 +562,16 @@ export class ElectionEngine {
       },
       {
         id: 'adm_reg',
-        fullName: 'Chioma Nwachukwu',
+        fullName: seedDemoData ? 'Chioma Nwachukwu' : 'Registration Officer',
         email: 'registration@nuesa.edu.ng',
         role: 'registration_officer',
-        departmentId: 'dept_cpe',
-        departmentName: 'Computer Engineering',
+        departmentId: seedDemoData ? 'dept_cpe' : null,
+        departmentName: seedDemoData ? 'Computer Engineering' : 'All Departments',
         isActive: true,
       },
       {
         id: 'adm_cand',
-        fullName: 'Adekunle Ojo',
+        fullName: seedDemoData ? 'Adekunle Ojo' : 'Candidate Officer',
         email: 'candidates@nuesa.edu.ng',
         role: 'candidate_officer',
         departmentId: null,
@@ -570,7 +580,7 @@ export class ElectionEngine {
       },
       {
         id: 'adm_tech',
-        fullName: 'Haruna Yakubu',
+        fullName: seedDemoData ? 'Haruna Yakubu' : 'Technical Officer',
         email: 'technical@nuesa.edu.ng',
         role: 'technical_officer',
         departmentId: null,
@@ -579,7 +589,7 @@ export class ElectionEngine {
       },
       {
         id: 'adm_res',
-        fullName: 'Nkechi Onwuama',
+        fullName: seedDemoData ? 'Nkechi Onwuama' : 'Results Officer',
         email: 'results@nuesa.edu.ng',
         role: 'results_officer',
         departmentId: null,
@@ -645,8 +655,13 @@ export class ElectionEngine {
       { id: 'pos_finsec', electionId: activeElectionId, title: 'Financial Secretary', description: 'Maintains dues ledger, vouchers, and transparent quarterly financial reporting.', displayOrder: 4, minLevel: 300 },
       { id: 'pos_treas', electionId: activeElectionId, title: 'Treasurer', description: 'Safeguards faculty funds and co-signs approved expenditures with audit documentation.', displayOrder: 5, minLevel: 300 },
       { id: 'pos_pro', electionId: activeElectionId, title: 'Public Relations Officer', description: 'Leads official communications, press releases, and industry liaison visibility.', displayOrder: 6, minLevel: 200 },
-      { id: 'pos_welfare', electionId: activeElectionId, title: 'Director of Technical Innovation', description: 'Unfilled position (0 approved candidates) — automatically omitted from ballot.', displayOrder: 7, minLevel: 200 },
+      { id: 'pos_welfare', electionId: activeElectionId, title: 'Director of Technical Innovation', description: 'Coordinates student innovation labs, technical workshops, and engineering competitions.', displayOrder: 7, minLevel: 200 },
     ];
+
+    // Live runtime starts clean without demo students, demo candidates, fake announcements, or fake archive ballots.
+    if (!seedDemoData) {
+      return;
+    }
 
     // Seed approved candidates + 1 pending review application
     const seedApproved = (opts: {
@@ -4928,23 +4943,42 @@ export class ElectionEngine {
   }): Promise<{
     sent: boolean;
     channel: 'email' | 'sms';
-    deliveryMode: 'live' | 'sandbox';
+    deliveryMode: 'live';
     expiresInSeconds: number;
     message: string;
-    /** Exposed ONLY in non-production when no live Resend/Termii key is configured, for testing. */
-    devPreviewOtp?: string;
   }> {
     const normEmail = input.email.trim().toLowerCase();
-    const account = this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail);
     const ttlSeconds = 600;
+
+    // Validate provider configuration & development recipient restriction BEFORE looking up
+    // the account so we neither leak account existence nor falsely claim an email was sent.
+    if (input.channel === 'email') {
+      const policy = checkResendRecipientPolicy(normEmail);
+      if (!policy.allowed) {
+        const statusCode =
+          policy.errorCode === 'not_configured'
+            ? 503
+            : policy.errorCode === 'dev_recipient_restricted'
+              ? 403
+              : 400;
+        throw new DomainError(policy.detail ?? 'Email delivery is currently unavailable.', statusCode);
+      }
+    } else if (!isTermiiConfigured()) {
+      throw new DomainError(
+        'SMS delivery is not configured: TERMII_API_KEY and TERMII_SENDER_ID are required in server environment variables.',
+        503
+      );
+    }
+
+    const account = this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail);
     const genericMsg =
-      'If an account matches that email address, a 6-digit verification code has been dispatched. It expires in 10 minutes.';
+      'If an account matches that email address, a 6-digit verification code has been accepted for delivery. It expires in 10 minutes.';
 
     if (!account) {
       return {
         sent: true,
         channel: input.channel,
-        deliveryMode: isResendConfigured() || isTermiiConfigured() ? 'live' : 'sandbox',
+        deliveryMode: 'live',
         expiresInSeconds: ttlSeconds,
         message: genericMsg,
       };
@@ -4960,7 +4994,7 @@ export class ElectionEngine {
 
     const plainOtp = generateNumericOtp(6);
     const { hash, salt } = hashPasswordWithSalt(plainOtp);
-    this.otpChallenges.push({
+    const challenge: StudentOtpChallengeInternal = {
       id: `otp_${crypto.randomBytes(6).toString('hex')}`,
       studentAccountId: account.id,
       email: account.email,
@@ -4973,23 +5007,48 @@ export class ElectionEngine {
       expiresAtMs: now.getTime() + ttlSeconds * 1000,
       consumedAt: null,
       createdAt: now.toISOString(),
-    });
+    };
 
-    let deliveryMode: 'live' | 'sandbox' = 'sandbox';
-    if (input.channel === 'sms' && account.phone) {
-      const res = await sendSmsNotification({
+    let dispatchResult;
+    if (input.channel === 'sms') {
+      if (!account.phone) {
+        throw new DomainError(
+          'No phone number is registered on this account for SMS delivery. Use Email OTP instead.',
+          400
+        );
+      }
+      dispatchResult = await sendSmsNotification({
         to: account.phone,
         message: `DEPT-VOTE verification code: ${plainOtp}. Expires in 10 minutes. Do not share.`,
       });
-      if (res.status === 'sent') deliveryMode = 'live';
     } else {
-      const res = await sendEmailNotification({
+      dispatchResult = await sendEmailNotification({
         to: account.email,
         subject: 'Your DEPT-VOTE Verification Code',
         text: `Your DEPT-VOTE 6-digit verification code is ${plainOtp}. It expires in 10 minutes. If you did not request this code, ignore this message.`,
       });
-      if (res.status === 'sent') deliveryMode = 'live';
     }
+
+    // Never store or report an OTP as sent unless the provider explicitly confirmed acceptance
+    if (dispatchResult.status !== 'sent' || !dispatchResult.providerMessageId) {
+      this.recordAudit({
+        actorName: maskEmail(account.email),
+        actorRole: 'student',
+        action: `otp.delivery_failed.${input.purpose}`,
+        targetType: 'student_account',
+        targetId: account.id,
+        details: `Failed to deliver ${input.channel} OTP for ${input.purpose}: ${scrubSensitiveText(dispatchResult.detail)}`,
+      });
+      const statusCode =
+        dispatchResult.errorCode === 'not_configured'
+          ? 503
+          : dispatchResult.errorCode === 'dev_recipient_restricted'
+            ? 403
+            : 502;
+      throw new DomainError(dispatchResult.detail, statusCode);
+    }
+
+    this.otpChallenges.push(challenge);
 
     this.recordAudit({
       actorName: maskEmail(account.email),
@@ -4997,17 +5056,15 @@ export class ElectionEngine {
       action: `otp.requested.${input.purpose}`,
       targetType: 'student_account',
       targetId: account.id,
-      details: `Dispatched ${input.channel} OTP (${deliveryMode}) for ${input.purpose}.`,
+      details: `Dispatched ${input.channel} OTP for ${input.purpose} (provider ref: ${dispatchResult.providerMessageId}).`,
     });
 
-    const isProd = process.env.NODE_ENV === 'production';
     return {
       sent: true,
       channel: input.channel,
-      deliveryMode,
+      deliveryMode: 'live',
       expiresInSeconds: ttlSeconds,
       message: genericMsg,
-      ...(!isProd && deliveryMode === 'sandbox' ? { devPreviewOtp: plainOtp } : {}),
     };
   }
 

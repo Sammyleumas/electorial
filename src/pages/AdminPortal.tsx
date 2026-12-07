@@ -105,10 +105,7 @@ interface CsvPreview {
   invalidCount: number;
 }
 
-const SAMPLE_CSV = `full_name,matric_number,department_code,academic_level,email,phone
-Chibuzo Ezeaku,ENG/COE/2025/101,COE,100,chibuzo.ezeaku@nuesa.edu.ng,+2348039990001
-Suleiman Musa,ENG/AGE/2024/102,AGE,200,suleiman.musa@nuesa.edu.ng,+2348039990002
-Duplicate Test,ENG/COE/2021/001,COE,500,dup@nuesa.edu.ng,+2348039990003`;
+const SAMPLE_CSV = `full_name,matric_number,department_code,academic_level,email,phone\n`;
 
 export function AdminPortal({
   user,

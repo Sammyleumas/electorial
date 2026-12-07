@@ -42,14 +42,12 @@ export function StudentOrCandidateLoginPage({
   const [otpChannel, setOtpChannel] = useState<'email' | 'sms'>('email');
   const [otpCode, setOtpCode] = useState('');
   const [otpRequested, setOtpRequested] = useState(false);
-  const [devPreviewOtp, setDevPreviewOtp] = useState<string | null>(null);
 
   // Registration state
   const [matricNumber, setMatricNumber] = useState('');
   const [phone, setPhone] = useState('');
   const [lookupResult, setLookupResult] = useState<RegisterLookupResult | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
-  const [showCompareFields, setShowCompareFields] = useState(false);
   const [selfFullName, setSelfFullName] = useState('');
   const [selfDepartmentId, setSelfDepartmentId] = useState('');
   const [selfAcademicLevel, setSelfAcademicLevel] = useState('');
@@ -87,7 +85,6 @@ export function StudentOrCandidateLoginPage({
   const resetMessages = () => {
     setError(null);
     setNotice(null);
-    setDevPreviewOtp(null);
   };
 
   const handleLookupRegister = async () => {
@@ -130,16 +127,16 @@ export function StudentOrCandidateLoginPage({
       const res = await apiFetch<{
         sent: boolean;
         message: string;
-        devPreviewOtp?: string;
       }>('/api/auth/student/otp/request', {
         method: 'POST',
         body: { email: email.trim(), channel: otpChannel, purpose },
       });
+      if (!res.sent) {
+        setError(res.message || 'Email delivery was not confirmed by the email provider.');
+        return;
+      }
       setOtpRequested(true);
       setNotice(res.message);
-      if (res.devPreviewOtp) {
-        setDevPreviewOtp(res.devPreviewOtp);
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to send verification code.');
     } finally {
@@ -348,13 +345,8 @@ export function StudentOrCandidateLoginPage({
           </div>
         )}
         {notice && (
-          <div className="p-3 text-xs text-[#1E822C] bg-[#F0FDF4] border border-[#25A937]/40 rounded-md space-y-1">
+          <div className="p-3 text-xs text-[#1E822C] bg-[#F0FDF4] border border-[#25A937]/40 rounded-md">
             <p>{notice}</p>
-            {devPreviewOtp && (
-              <p className="font-mono text-[11px] text-[#242424] pt-1">
-                Sandbox OTP (dev only): <strong>{devPreviewOtp}</strong>
-              </p>
-            )}
           </div>
         )}
 
@@ -471,7 +463,7 @@ export function StudentOrCandidateLoginPage({
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@gmail.com or you@nuesa.edu.ng"
+                placeholder="you@example.com"
                 className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
               />
               {authTab === 'signup' && (
@@ -751,7 +743,7 @@ export function StudentOrCandidateLoginPage({
 
 export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
   const [requiresClaim, setRequiresClaim] = useState<boolean | null>(null);
-  const [email, setEmail] = useState('chairperson@nuesa.edu.ng');
+  const [email, setEmail] = useState('');
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [loading, setLoading] = useState(false);
@@ -874,20 +866,17 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-medium text-[#242424] mb-1.5">
-                Officer Role / Email
+                Officer Email Address
               </label>
-              <select
+              <input
+                required
+                type="email"
+                autoComplete="username"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                placeholder="Enter your official officer email"
                 className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md bg-white focus:border-[#E7742B]"
-              >
-                <option value="chairperson@nuesa.edu.ng">Election Chairperson (chairperson@nuesa.edu.ng)</option>
-                <option value="superadmin@nuesa.edu.ng">Super Administrator (superadmin@nuesa.edu.ng)</option>
-                <option value="registration@nuesa.edu.ng">Registration Officer — COE (registration@nuesa.edu.ng)</option>
-                <option value="candidates@nuesa.edu.ng">Candidate Officer (candidates@nuesa.edu.ng)</option>
-                <option value="technical@nuesa.edu.ng">Technical Officer (technical@nuesa.edu.ng)</option>
-                <option value="results@nuesa.edu.ng">Results Officer (results@nuesa.edu.ng)</option>
-              </select>
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-[#242424] mb-1.5">
