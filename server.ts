@@ -418,6 +418,7 @@ export function createApp() {
       supabaseConfigured: status.supabaseConfigured,
       adminPasscodeConfigured: status.adminPasscodeConfigured,
       superAdminEmailConfigured: electionEngine.isSuperAdminEmailConfigured(),
+      emailConfigured: isResendConfigured(),
     });
   });
 

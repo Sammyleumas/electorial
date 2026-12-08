@@ -32,18 +32,37 @@ function extractEmailAddress(value: string): string {
   return (angleMatch ? angleMatch[1] : value).trim().toLowerCase();
 }
 
+function readNormalizedEnv(name: string): string | null {
+  const raw = process.env[name];
+  if (!raw) return null;
+  let value = raw.trim();
+  if (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  return value.length > 0 ? value : null;
+}
+
+export function getResendApiKey(): string | null {
+  const key = readNormalizedEnv('RESEND_API_KEY');
+  if (!key || isPlaceholderCredential(key)) return null;
+  return key;
+}
+
 export function getResendFromEmail(): string | null {
-  const configured = process.env.RESEND_FROM_EMAIL?.trim();
-  return configured && configured.length > 0 ? configured : null;
+  return readNormalizedEnv('RESEND_FROM_EMAIL');
 }
 
 export function getResendDevTestEmail(): string | null {
-  const configured = process.env.RESEND_DEV_TEST_EMAIL?.trim().toLowerCase();
-  return configured && configured.length > 0 ? configured : null;
+  const configured = readNormalizedEnv('RESEND_DEV_TEST_EMAIL');
+  return configured ? configured.toLowerCase() : null;
 }
 
 export function isResendConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY?.trim() && getResendFromEmail());
+  return Boolean(getResendApiKey() && getResendFromEmail());
 }
 
 export function isResendSandboxSender(fromAddress?: string | null): boolean {
@@ -66,7 +85,7 @@ export function checkResendRecipientPolicy(to: string): {
   errorCode?: EmailErrorCode;
   detail?: string;
 } {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const apiKey = getResendApiKey();
   const fromEmail = getResendFromEmail();
 
   if (!apiKey) {
@@ -124,8 +143,8 @@ function isPlaceholderCredential(value: string): boolean {
 }
 
 export function isTermiiConfigured(): boolean {
-  const apiKey = process.env.TERMII_API_KEY?.trim();
-  const senderId = process.env.TERMII_SENDER_ID?.trim();
+  const apiKey = readNormalizedEnv('TERMII_API_KEY');
+  const senderId = readNormalizedEnv('TERMII_SENDER_ID');
   if (!apiKey || !senderId) return false;
   if (isPlaceholderCredential(apiKey) || isPlaceholderCredential(senderId)) return false;
   return true;
@@ -250,7 +269,7 @@ export async function sendEmailNotification(input: {
     };
   }
 
-  const apiKey = process.env.RESEND_API_KEY!.trim();
+  const apiKey = getResendApiKey()!;
   const fromEmail = getResendFromEmail()!;
 
   try {
@@ -351,9 +370,9 @@ export async function sendSmsNotification(input: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        api_key: process.env.TERMII_API_KEY!.trim(),
+        api_key: readNormalizedEnv('TERMII_API_KEY')!,
         to: input.to,
-        from: process.env.TERMII_SENDER_ID!.trim(),
+        from: readNormalizedEnv('TERMII_SENDER_ID')!,
         sms: input.message,
         type: 'plain',
         channel: 'generic',

@@ -88,6 +88,7 @@ export function StudentOrCandidateLoginPage({
   const [regOpensAt, setRegOpensAt] = useState<string | null>(null);
   const [regClosesAt, setRegClosesAt] = useState<string | null>(null);
   const [serverTimeIso, setServerTimeIso] = useState<string | undefined>(undefined);
+  const [emailAvailable, setEmailAvailable] = useState<boolean>(true);
   const [smsAvailable, setSmsAvailable] = useState<boolean>(true);
 
   const [loading, setLoading] = useState(false);
@@ -120,6 +121,9 @@ export function StudentOrCandidateLoginPage({
         if (opens) setRegOpensAt(opens);
         if (closes) setRegClosesAt(closes);
         if (res.serverTimeIso) setServerTimeIso(res.serverTimeIso);
+        if (typeof res.notificationChannels?.emailAvailable === 'boolean') {
+          setEmailAvailable(res.notificationChannels.emailAvailable);
+        }
         if (typeof res.notificationChannels?.smsAvailable === 'boolean') {
           setSmsAvailable(res.notificationChannels.smsAvailable);
         }
@@ -162,6 +166,12 @@ export function StudentOrCandidateLoginPage({
   };
 
   const handleRequestOtp = async (purpose: 'login' | 'password_recovery') => {
+    if (otpChannel === 'email' && !emailAvailable) {
+      setError(
+        'Email OTP delivery is not configured on this server yet. Please sign in with your password or contact the Election Committee for assistance.'
+      );
+      return;
+    }
     if (otpChannel === 'sms' && !smsAvailable) {
       setError('SMS delivery is not configured on this server. Please select Email OTP instead.');
       return;
@@ -842,14 +852,20 @@ export function StudentOrCandidateLoginPage({
                       onChange={(e) => setOtpChannel(e.target.value as 'email' | 'sms')}
                       className="px-3 min-h-[42px] text-xs bg-white border border-nuesa-border rounded-[var(--radius-control)]"
                     >
-                      <option value="email">Send OTP via Email</option>
+                      <option value="email">
+                        {emailAvailable ? 'Send OTP via Email' : 'Send OTP via Email (Not Configured)'}
+                      </option>
                       <option value="sms">
                         {smsAvailable ? 'Send OTP via SMS' : 'Send OTP via SMS (Not Configured)'}
                       </option>
                     </select>
                     <button
                       type="button"
-                      disabled={loading || (otpChannel === 'sms' && !smsAvailable)}
+                      disabled={
+                        loading ||
+                        (otpChannel === 'email' && !emailAvailable) ||
+                        (otpChannel === 'sms' && !smsAvailable)
+                      }
                       onClick={() =>
                         handleRequestOtp(authTab === 'recovery' ? 'password_recovery' : 'login')
                       }
@@ -858,6 +874,13 @@ export function StudentOrCandidateLoginPage({
                       {otpRequested ? 'Resend Code' : 'Send 6-Digit OTP'}
                     </button>
                   </div>
+                  {otpChannel === 'email' && !emailAvailable && (
+                    <p className="text-[11px] text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 rounded-lg px-3 py-2">
+                      Email OTP delivery is not configured on this server yet. Please sign in with
+                      your <strong>Email &amp; Password</strong>, or contact the Election Committee
+                      for account recovery.
+                    </p>
+                  )}
                   {otpChannel === 'sms' && !smsAvailable && (
                     <p className="text-[11px] text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 rounded-lg px-3 py-2">
                       SMS delivery is not configured on this server. Switch to{' '}
