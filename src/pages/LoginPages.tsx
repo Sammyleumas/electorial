@@ -1123,6 +1123,7 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
               <input
                 required
                 type="password"
+                autoComplete="current-password"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
                 placeholder="Enter your password or initial passcode"

@@ -14,8 +14,16 @@ export function restoreFallbackSessionSecretHex(hex: string): void {
 }
 
 function getSessionSecret(): Buffer {
-  const envSecret = process.env.SESSION_SECRET?.trim();
-  return envSecret && envSecret.length >= 16
+  const raw = process.env.SESSION_SECRET;
+  let envSecret = raw ? raw.trim() : '';
+  if (
+    envSecret.length >= 2 &&
+    ((envSecret.startsWith('"') && envSecret.endsWith('"')) ||
+      (envSecret.startsWith("'") && envSecret.endsWith("'")))
+  ) {
+    envSecret = envSecret.slice(1, -1).trim();
+  }
+  return envSecret.length >= 16
     ? crypto.createHash('sha256').update(envSecret, 'utf8').digest()
     : fallbackSessionSecret;
 }

@@ -364,7 +364,14 @@ export class ElectionEngine {
   private remotePersistTimer: ReturnType<typeof setTimeout> | null = null;
   private hydrated = false;
   private isDemoSeeded = false;
+  private lastImportedSnapshotAtMs = 0;
+  private lastImportedSnapshotVersion: number | null = null;
   private normalizedVotingStore: NormalizedVotingBackend | null = null;
+
+  /** Returns true when ADMIN_SUPER_EMAIL is set to a non-empty value (never exposes the address). */
+  isSuperAdminEmailConfigured(): boolean {
+    return Boolean(this.readNormalizedEnv('ADMIN_SUPER_EMAIL'));
+  }
 
   private readNormalizedEnv(
     name: 'ADMIN_SUPER_EMAIL' | 'ADMIN_BOOTSTRAP_PASSCODE'
@@ -605,6 +612,45 @@ export class ElectionEngine {
     return 'fresh';
   }
 
+  /**
+   * Checks the remote Supabase snapshot and imports it when another serverless
+   * instance has written a newer version or timestamp. Always re-syncs
+   * ADMIN_SUPER_EMAIL from environment variables.
+   */
+  async refreshRemoteSnapshotIfStale(): Promise<boolean> {
+    if (!this.remotePersistenceEnabled) {
+      this.syncSuperAdminEmailFromEnv();
+      return false;
+    }
+    const remote = await readRemoteSnapshot();
+    if (!remote) {
+      this.syncSuperAdminEmailFromEnv();
+      return false;
+    }
+    const remoteMs = Number.isFinite(new Date(remote.savedAt).getTime())
+      ? new Date(remote.savedAt).getTime()
+      : 0;
+    const hasNewerVersion =
+      typeof remote.version === 'number' &&
+      (this.lastImportedSnapshotVersion === null || remote.version > this.lastImportedSnapshotVersion);
+    const hasNewerTimestamp = remoteMs > this.lastImportedSnapshotAtMs;
+
+    if (hasNewerVersion || hasNewerTimestamp) {
+      this.importSnapshot(remote);
+      if (this.persistenceFilePath) {
+        try {
+          writeLocalSnapshotAtomic(this.persistenceFilePath, remote);
+        } catch {
+          // Best-effort local mirror on serverless instances
+        }
+      }
+      return true;
+    }
+
+    this.syncSuperAdminEmailFromEnv();
+    return false;
+  }
+
   /** Exports a serializable snapshot of all engine domains (keeping ballots strictly detached). */
   exportSnapshot(): PersistedEngineSnapshot {
     return {
@@ -743,6 +789,16 @@ export class ElectionEngine {
     }
     if (typeof s.fallbackSessionSecretHex === 'string') {
       restoreFallbackSessionSecretHex(s.fallbackSessionSecretHex);
+    }
+    const importedMs = new Date(snapshot.savedAt).getTime();
+    if (Number.isFinite(importedMs) && importedMs > this.lastImportedSnapshotAtMs) {
+      this.lastImportedSnapshotAtMs = importedMs;
+    }
+    if (
+      typeof snapshot.version === 'number' &&
+      (this.lastImportedSnapshotVersion === null || snapshot.version > this.lastImportedSnapshotVersion)
+    ) {
+      this.lastImportedSnapshotVersion = snapshot.version;
     }
     // Always re-apply ADMIN_SUPER_EMAIL from server environment so older snapshots never shadow it
     this.syncSuperAdminEmailFromEnv();

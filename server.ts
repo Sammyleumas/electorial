@@ -155,13 +155,17 @@ function extractRequestToken(req: Request): string | null {
 }
 
 function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
-  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+  return async (req: AuthedRequest, res: Response, next: NextFunction) => {
     const token = extractRequestToken(req);
     if (!token) {
       res.status(401).json({ error: 'Authentication required. Please sign in.' });
       return;
     }
-    const user = verifySessionToken(token);
+    let user = verifySessionToken(token);
+    if (!user && process.env.VERCEL && isSupabaseConfigured()) {
+      await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
+      user = verifySessionToken(token);
+    }
     if (!user) {
       res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
       return;
@@ -170,10 +174,15 @@ function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
       user.kind === 'admin' &&
       !electionEngine.isAdminCredentialVersionValid(user.id, user.credentialVersion)
     ) {
-      res.status(401).json({
-        error: 'Your password was updated. Please sign in again with your new password.',
-      });
-      return;
+      if (process.env.VERCEL && isSupabaseConfigured()) {
+        await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
+      }
+      if (!electionEngine.isAdminCredentialVersionValid(user.id, user.credentialVersion)) {
+        res.status(401).json({
+          error: 'Your password was updated. Please sign in again with your new password.',
+        });
+        return;
+      }
     }
     if (allowedKinds && !allowedKinds.includes(user.kind)) {
       res.status(403).json({ error: 'Your account role does not have access to this portal.' });
@@ -277,12 +286,17 @@ export function createApp() {
         res.json = ((body: unknown) => {
           if (res.statusCode < 400) {
             electionEngine.flushPersistenceSync();
-            void electionEngine
-              .flushRemotePersistenceNow()
-              .catch(() => false)
-              .finally(() => {
-                origJson(body);
-              });
+            let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+            const timeoutPromise = new Promise<boolean>((resolve) => {
+              timeoutHandle = setTimeout(() => resolve(false), 4000);
+            });
+            void Promise.race([
+              electionEngine.flushRemotePersistenceNow().catch(() => false),
+              timeoutPromise,
+            ]).finally(() => {
+              if (timeoutHandle) clearTimeout(timeoutHandle);
+              origJson(body);
+            });
             return res;
           }
           return origJson(body);
@@ -393,12 +407,17 @@ export function createApp() {
     }
   });
 
-  app.get('/api/auth/admin/status', (_req, res) => {
+  app.get('/api/auth/admin/status', async (_req, res) => {
+    if (process.env.VERCEL && isSupabaseConfigured()) {
+      await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
+    }
     const status = electionEngine.getIntegrationStatus();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       requiresInitialClaim: !status.adminPasscodeConfigured && !status.adminClaimed,
       supabaseConfigured: status.supabaseConfigured,
+      adminPasscodeConfigured: status.adminPasscodeConfigured,
+      superAdminEmailConfigured: electionEngine.isSuperAdminEmailConfigured(),
     });
   });
 
@@ -527,12 +546,15 @@ export function createApp() {
     }
   );
 
-  app.post('/api/auth/admin/claim', rateLimit(10, 10 * 60 * 1000), (req, res) => {
+  app.post('/api/auth/admin/claim', rateLimit(10, 10 * 60 * 1000), async (req, res) => {
     try {
       const parsed = adminClaimSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid passcode.' });
         return;
+      }
+      if (process.env.VERCEL && isSupabaseConfigured()) {
+        await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
       }
       res.json(electionEngine.claimAdminPasscode(parsed.data.passcode));
     } catch (err) {
@@ -540,12 +562,15 @@ export function createApp() {
     }
   });
 
-  app.post('/api/auth/admin/login', rateLimit(20, 5 * 60 * 1000), (req, res) => {
+  app.post('/api/auth/admin/login', rateLimit(20, 5 * 60 * 1000), async (req, res) => {
     try {
       const parsed = adminLoginSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid credentials.' });
         return;
+      }
+      if (process.env.VERCEL && isSupabaseConfigured()) {
+        await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
       }
       const user = electionEngine.authenticateAdmin(parsed.data.email, parsed.data.passcode);
       const token = signSessionToken(user);

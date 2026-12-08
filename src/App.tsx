@@ -34,6 +34,9 @@ function parseAppRoute(): {
   if (raw === 'student-portal') return { route: { page: 'portal-student' } };
   if (raw === 'student-portal/verification') return { route: { page: 'student-verification' } };
   if (raw === 'vote/authenticate') return { route: { page: 'vote-authenticate' } };
+  if (raw === 'admin') {
+    return { route: { page: 'portal-admin' } };
+  }
   if (raw === 'admin/candidates') {
     return { route: { page: 'portal-admin' }, adminInitialSection: 'candidates' };
   }
