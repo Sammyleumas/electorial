@@ -1337,4 +1337,77 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     await lambdaA.engine.backfillNormalizedVotingStore();
     expect(sharedDb.participations.length).toBe(1);
   });
+
+  // 29. ADMIN_SUPER_EMAIL and ADMIN_BOOTSTRAP_PASSCODE survive snapshot hydration & quoted values
+  it('honors ADMIN_SUPER_EMAIL and ADMIN_BOOTSTRAP_PASSCODE after snapshot hydration while preserving non-super-admin password precedence', () => {
+    const prevEmail = process.env.ADMIN_SUPER_EMAIL;
+    const prevPass = process.env.ADMIN_BOOTSTRAP_PASSCODE;
+    try {
+      delete process.env.ADMIN_SUPER_EMAIL;
+      delete process.env.ADMIN_BOOTSTRAP_PASSCODE;
+
+      // Simulate an older snapshot created before env vars were set
+      const oldEngine = new ElectionEngine();
+      oldEngine.claimAdminPasscode('OldClaimedPass#1');
+      const oldChair = oldEngine.authenticateAdmin('chairperson@nuesa.edu.ng', 'OldClaimedPass#1');
+      oldEngine.changeOwnAdminPassword(oldChair, {
+        currentPassword: 'OldClaimedPass#1',
+        newPassword: 'ChairPersonal#99',
+      });
+      const oldSuper = oldEngine.authenticateAdmin('superadmin@nuesa.edu.ng', 'OldClaimedPass#1');
+      oldEngine.changeOwnAdminPassword(oldSuper, {
+        currentPassword: 'OldClaimedPass#1',
+        newPassword: 'OldSuperPersonal#99',
+      });
+      const legacySnapshot = oldEngine.exportSnapshot();
+
+      // Now configure env vars (including accidental surrounding quotes & spaces) and restore snapshot
+      process.env.ADMIN_SUPER_EMAIL = ' "Chief.Admin@fuwukari.edu.ng" ';
+      process.env.ADMIN_BOOTSTRAP_PASSCODE = ' "VercelBootstrap#2026" ';
+
+      const restored = new ElectionEngine();
+      restored.importSnapshot(legacySnapshot);
+
+      expect(restored.getIntegrationStatus().adminPasscodeConfigured).toBe(true);
+      expect(() => restored.claimAdminPasscode('AnotherPass#123')).toThrow(/already configured/i);
+
+      // Configured ADMIN_SUPER_EMAIL + ADMIN_BOOTSTRAP_PASSCODE work even over a legacy snapshot
+      const authedSuper = restored.authenticateAdmin(
+        'chief.admin@fuwukari.edu.ng',
+        'VercelBootstrap#2026'
+      );
+      expect(authedSuper.role).toBe('super_admin');
+      expect(authedSuper.email).toBe('chief.admin@fuwukari.edu.ng');
+
+      // Stale superadmin@nuesa.edu.ng from the old snapshot is replaced
+      expect(() =>
+        restored.authenticateAdmin('superadmin@nuesa.edu.ng', 'VercelBootstrap#2026')
+      ).toThrow(/invalid/i);
+
+      // Even if super_admin sets a personal password later, server-configured ADMIN_BOOTSTRAP_PASSCODE stays valid for recovery
+      restored.changeOwnAdminPassword(authedSuper, {
+        currentPassword: 'VercelBootstrap#2026',
+        newPassword: 'NewSuperPersonal#2026',
+      });
+      expect(
+        restored.authenticateAdmin('chief.admin@fuwukari.edu.ng', 'NewSuperPersonal#2026').role
+      ).toBe('super_admin');
+      expect(
+        restored.authenticateAdmin('chief.admin@fuwukari.edu.ng', 'VercelBootstrap#2026').role
+      ).toBe('super_admin');
+
+      // Non-super-admin officer with a personal password MUST still reject the shared bootstrap passcode
+      expect(() =>
+        restored.authenticateAdmin('chairperson@nuesa.edu.ng', 'VercelBootstrap#2026')
+      ).toThrow(/invalid/i);
+      expect(
+        restored.authenticateAdmin('chairperson@nuesa.edu.ng', 'ChairPersonal#99').role
+      ).toBe('election_chairperson');
+    } finally {
+      if (prevEmail === undefined) delete process.env.ADMIN_SUPER_EMAIL;
+      else process.env.ADMIN_SUPER_EMAIL = prevEmail;
+      if (prevPass === undefined) delete process.env.ADMIN_BOOTSTRAP_PASSCODE;
+      else process.env.ADMIN_BOOTSTRAP_PASSCODE = prevPass;
+    }
+  });
 });

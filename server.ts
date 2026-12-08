@@ -395,6 +395,7 @@ export function createApp() {
 
   app.get('/api/auth/admin/status', (_req, res) => {
     const status = electionEngine.getIntegrationStatus();
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       requiresInitialClaim: !status.adminPasscodeConfigured && !status.adminClaimed,
       supabaseConfigured: status.supabaseConfigured,

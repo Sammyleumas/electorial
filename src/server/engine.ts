@@ -363,7 +363,62 @@ export class ElectionEngine {
   private remotePersistenceEnabled = false;
   private remotePersistTimer: ReturnType<typeof setTimeout> | null = null;
   private hydrated = false;
+  private isDemoSeeded = false;
   private normalizedVotingStore: NormalizedVotingBackend | null = null;
+
+  private readNormalizedEnv(
+    name: 'ADMIN_SUPER_EMAIL' | 'ADMIN_BOOTSTRAP_PASSCODE'
+  ): string | null {
+    const raw = process.env[name];
+    if (!raw) return null;
+    let trimmed = raw.trim();
+    if (
+      trimmed.length >= 2 &&
+      ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+        (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ) {
+      trimmed = trimmed.slice(1, -1).trim();
+    }
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  private syncSuperAdminEmailFromEnv(): void {
+    if (this.isDemoSeeded) return;
+    const rawEmail = this.readNormalizedEnv('ADMIN_SUPER_EMAIL');
+    if (!rawEmail) return;
+    const configuredEmail = rawEmail.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configuredEmail)) return;
+
+    const superAdmin = this.adminUsers.find(
+      (a) => a.id === 'adm_super' || a.role === 'super_admin'
+    );
+    const conflict = this.adminUsers.find(
+      (a) => a.id !== superAdmin?.id && a.email.toLowerCase() === configuredEmail
+    );
+    if (conflict) return;
+
+    if (superAdmin) {
+      const previousEmail = superAdmin.email.toLowerCase();
+      if (previousEmail !== configuredEmail) {
+        superAdmin.email = configuredEmail;
+        superAdmin.isActive = true;
+        this.adminBootstrapAttempts.delete(superAdmin.id);
+        if (this.readNormalizedEnv('ADMIN_BOOTSTRAP_PASSCODE')) {
+          this.adminCredentials.delete(superAdmin.id);
+        }
+      }
+    } else {
+      this.adminUsers.push({
+        id: 'adm_super',
+        fullName: 'Super Administrator',
+        email: configuredEmail,
+        role: 'super_admin',
+        departmentId: null,
+        departmentName: 'All Departments',
+        isActive: true,
+      });
+    }
+  }
 
   constructor(options?: {
     nowProvider?: () => Date;
@@ -374,7 +429,8 @@ export class ElectionEngine {
     this.nowProvider = options?.nowProvider ?? (() => new Date());
     this.persistenceFilePath = options?.persistenceFilePath ?? null;
     this.remotePersistenceEnabled = Boolean(options?.enableRemotePersistence);
-    this.seedInitialData(Boolean(options?.seedDemoData));
+    this.isDemoSeeded = Boolean(options?.seedDemoData);
+    this.seedInitialData(this.isDemoSeeded);
     if (this.persistenceFilePath) {
       const local = readLocalSnapshot(this.persistenceFilePath);
       if (local) {
@@ -688,6 +744,8 @@ export class ElectionEngine {
     if (typeof s.fallbackSessionSecretHex === 'string') {
       restoreFallbackSessionSecretHex(s.fallbackSessionSecretHex);
     }
+    // Always re-apply ADMIN_SUPER_EMAIL from server environment so older snapshots never shadow it
+    this.syncSuperAdminEmailFromEnv();
   }
 
   /** Atomically flushes the current snapshot to local disk immediately. */
@@ -952,9 +1010,10 @@ export class ElectionEngine {
         })
       : [];
 
+    const envSuperEmail = !seedDemoData ? this.readNormalizedEnv('ADMIN_SUPER_EMAIL') : null;
     const configuredSuperEmail =
-      !seedDemoData && process.env.ADMIN_SUPER_EMAIL?.trim()
-        ? process.env.ADMIN_SUPER_EMAIL.trim().toLowerCase()
+      envSuperEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(envSuperEmail)
+        ? envSuperEmail.toLowerCase()
         : 'superadmin@nuesa.edu.ng';
 
     this.adminUsers = [
@@ -1909,7 +1968,7 @@ export class ElectionEngine {
       otpEmailAvailable: resendConfigured,
       otpSmsAvailable: termiiConfigured,
       otpRequired: process.env.STUDENT_AUTH_REQUIRE_OTP?.trim().toLowerCase() === 'true',
-      adminPasscodeConfigured: Boolean(process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim()),
+      adminPasscodeConfigured: Boolean(this.readNormalizedEnv('ADMIN_BOOTSTRAP_PASSCODE')),
       adminClaimed: Boolean(this.claimedAdminPasscode),
       serverTimeIso: this.now().toISOString(),
     };
@@ -1919,7 +1978,7 @@ export class ElectionEngine {
   // AUTHENTICATION (Admin Bootstrap Claim, Admin Login, Student/Candidate Login)
   // ==========================================================================
   claimAdminPasscode(passcode: string): { claimed: boolean } {
-    if (process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim()) {
+    if (this.readNormalizedEnv('ADMIN_BOOTSTRAP_PASSCODE')) {
       throw new DomainError('Admin passcode is already configured via server environment.', 409);
     }
     if (this.claimedAdminPasscode) {
@@ -1936,17 +1995,30 @@ export class ElectionEngine {
     return { claimed: true };
   }
 
+  private matchesEnvBootstrapPasscode(candidatePassword: string): boolean {
+    const envPasscode = this.readNormalizedEnv('ADMIN_BOOTSTRAP_PASSCODE');
+    if (!envPasscode) return false;
+    const a = Buffer.from(candidatePassword, 'utf8');
+    const b = Buffer.from(envPasscode, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
   private verifyAdminPasswordForAccount(accountId: string, candidatePassword: string): boolean {
+    const account = this.adminUsers.find((a) => a.id === accountId);
     const personal = this.adminCredentials.get(accountId);
     if (personal) {
-      // Strict precedence: once an officer has an individual password, the shared bootstrap passcode is rejected
-      return verifyPasswordWithSalt(candidatePassword, personal.hash, personal.salt);
+      if (verifyPasswordWithSalt(candidatePassword, personal.hash, personal.salt)) {
+        return true;
+      }
+      // For non-super-admin officers, setting an individual password strictly disables the shared bootstrap passcode.
+      // For super_admin only, a server-configured ADMIN_BOOTSTRAP_PASSCODE remains usable for operator recovery.
+      if (account?.role === 'super_admin' && this.readNormalizedEnv('ADMIN_BOOTSTRAP_PASSCODE')) {
+        return this.matchesEnvBootstrapPasscode(candidatePassword);
+      }
+      return false;
     }
-    const envPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
-    if (envPasscode) {
-      const a = Buffer.from(candidatePassword, 'utf8');
-      const b = Buffer.from(envPasscode, 'utf8');
-      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (this.readNormalizedEnv('ADMIN_BOOTSTRAP_PASSCODE')) {
+      return this.matchesEnvBootstrapPasscode(candidatePassword);
     }
     if (this.claimedAdminPasscode) {
       return verifyPasswordWithSalt(
@@ -1971,6 +2043,7 @@ export class ElectionEngine {
   }
 
   authenticateAdmin(email: string, passcode: string): AuthSessionUser {
+    this.syncSuperAdminEmailFromEnv();
     const normalizedEmail = email.trim().toLowerCase();
     const account = this.adminUsers.find(
       (a) => a.email.toLowerCase() === normalizedEmail && a.isActive
