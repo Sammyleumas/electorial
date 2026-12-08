@@ -7136,7 +7136,7 @@ export class ElectionEngine {
 
     if (!normalized || !/^[A-Z0-9-]{6,40}$/.test(normalized)) {
       throw new DomainError(
-        'Enter a valid receipt code (for example: DV-RCPT-A1B2C3-D4E5F6).',
+        'Enter a valid receipt code (for example: DV-A1B2C3D4E5F60718).',
         400
       );
     }
@@ -7181,7 +7181,7 @@ export class ElectionEngine {
       electionId: matched.electionId,
       electionTitle: election?.title ?? 'Faculty Election',
       academicSession: election?.academicSession ?? null,
-      recordedAt: matched.votedAt,
+      recordedAt: coarsenTimestampToBucket(new Date(matched.votedAt)),
       electionStatus: election?.status ?? null,
       message: 'Verified: this receipt code is recorded in the official immutable participation ledger.',
       secrecyNotice,
@@ -7304,7 +7304,10 @@ export class ElectionEngine {
     if (!this.normalizedVotingStore) {
       return this.verifyBallotReceipt(rawCode, electionId);
     }
-    const normalized = rawCode.trim().toUpperCase();
+    const normalized = String(rawCode ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, '');
     if (!/^DV-[A-Z0-9-]{6,32}$/.test(normalized)) {
       return this.verifyBallotReceipt(rawCode, electionId);
     }
@@ -7320,10 +7323,10 @@ export class ElectionEngine {
       verified: true,
       receiptCode: normalized,
       electionId: row.electionId,
-      electionTitle: election?.title ?? 'NUESA General Election',
-      academicSession: election?.academicSession ?? '2025/2026',
+      electionTitle: election?.title ?? 'Faculty Election',
+      academicSession: election?.academicSession ?? null,
       recordedAt: row.votedAtBucket,
-      electionStatus: election?.status ?? 'voting_open',
+      electionStatus: election?.status ?? null,
       message: 'Verified: this ballot receipt is recorded as accepted and immutable in the authoritative ledger.',
       secrecyNotice:
         'Verified via SHA-256 hash. Zero student identity or candidate selections are linked or disclosed.',

@@ -71,9 +71,7 @@ export function hashOpaqueToken(token: string): string {
 
 /** Generate an anonymous voting confirmation receipt code (never reveals candidate choices). */
 export function generateReceiptCode(): string {
-  const partA = crypto.randomBytes(3).toString('hex').toUpperCase();
-  const partB = crypto.randomBytes(3).toString('hex').toUpperCase();
-  return `DV-RCPT-${partA}-${partB}`;
+  return `DV-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
 }
 
 export function hashDeviceToken(rawFingerprint: string): string {

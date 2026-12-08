@@ -32,12 +32,12 @@ export function ReceiptVerifierPage({ elections, initialCode }: ReceiptVerifierP
     setError(null);
     setResult(null);
     if (!cleaned) {
-      setError('Please enter your ballot receipt code (for example: DV-RCPT-A1B2C3-D4E5F6).');
+      setError('Please enter your ballot receipt code (for example: DV-A1B2C3D4E5F60718).');
       return;
     }
     if (!/^[A-Z0-9-]{6,40}$/.test(cleaned)) {
       setError(
-        'Receipt codes contain only letters, numbers, and hyphens (e.g. DV-RCPT-A1B2C3-D4E5F6).'
+        'Receipt codes contain only letters, numbers, and hyphens (e.g. DV-A1B2C3D4E5F60718).'
       );
       return;
     }
@@ -112,7 +112,7 @@ export function ReceiptVerifierPage({ elections, initialCode }: ReceiptVerifierP
                   maxLength={40}
                   value={code}
                   onChange={(e) => setCode(e.target.value.toUpperCase())}
-                  placeholder="DV-RCPT-A1B2C3-D4E5F6"
+                  placeholder="DV-A1B2C3D4E5F60718"
                   className="w-full px-4 min-h-[48px] text-sm font-mono tracking-wider uppercase bg-nuesa-cream/60 border border-nuesa-border rounded-[var(--radius-control)] focus:bg-white focus:border-nuesa-orange transition-colors"
                 />
               </div>
@@ -213,7 +213,7 @@ export function ReceiptVerifierPage({ elections, initialCode }: ReceiptVerifierP
                 </div>
                 {result.recordedAt && (
                   <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-nuesa-muted">Recorded Timestamp (Server Time)</span>
+                    <span className="text-nuesa-muted">Recorded Window (15-min Coarsened)</span>
                     <span className="font-mono tabular-nums text-nuesa-charcoal">
                       {formatDateTime(result.recordedAt)}
                     </span>

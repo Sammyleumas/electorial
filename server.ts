@@ -387,6 +387,9 @@ export function createApp() {
         typeof req.query.electionId === 'string' && req.query.electionId.trim()
           ? req.query.electionId.trim()
           : undefined;
+      if (process.env.VERCEL && isSupabaseConfigured() && !isNormalizedDbEnabled()) {
+        await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
+      }
       res.setHeader('Cache-Control', 'no-store');
       res.json(await electionEngine.verifyBallotReceiptAsync(code, electionId));
     } catch (err) {

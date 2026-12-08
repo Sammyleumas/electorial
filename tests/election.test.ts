@@ -893,11 +893,22 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       selections,
     });
 
-    // Lowercase + surrounding whitespace normalizes properly
-    const valid = engine.verifyBallotReceipt(`  ${submitted.receipt.receiptCode.toLowerCase()}  `);
+    // Standardized 64-bit format matches normalized PostgreSQL RPC
+    expect(submitted.receipt.receiptCode).toMatch(/^DV-[0-9A-F]{16}$/);
+
+    // Lowercase + surrounding/internal whitespace normalizes properly
+    const spaced = `  ${submitted.receipt.receiptCode.slice(0, 7).toLowerCase()} ${submitted.receipt.receiptCode.slice(7).toLowerCase()}  `;
+    const valid = engine.verifyBallotReceipt(spaced);
     expect(valid.verified).toBe(true);
     expect(valid.electionId).toBe('elec_2026');
-    expect(valid.recordedAt).toBe(submitted.receipt.votedAt);
+    const votedMs = new Date(submitted.receipt.votedAt).getTime();
+    const expectedBucketIso = new Date(Math.floor(votedMs / (15 * 60 * 1000)) * (15 * 60 * 1000)).toISOString();
+    expect(valid.recordedAt).toBe(expectedBucketIso);
+
+    // Async verifier also normalizes internal whitespace
+    const validAsync = await engine.verifyBallotReceiptAsync(spaced);
+    expect(validAsync.verified).toBe(true);
+    expect(validAsync.recordedAt).toBe(expectedBucketIso);
 
     // Strictly ZERO PII or candidate selections in serialized payload
     const serialized = JSON.stringify(valid);
@@ -905,10 +916,13 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(serialized).not.toContain('ENG/');
     expect(serialized).not.toContain(selections[0].candidateId);
 
-    // Unknown receipt returns verified: false without throwing
-    const missing = engine.verifyBallotReceipt('DV-RCPT-000000-FFFFFF');
+    // Unknown receipts (both current DV-<16HEX> and legacy DV-RCPT- format) return verified: false
+    const missing = engine.verifyBallotReceipt('DV-00000000FFFFFFFF');
     expect(missing.verified).toBe(false);
     expect(missing.recordedAt).toBeNull();
+    const missingLegacy = engine.verifyBallotReceipt('DV-RCPT-000000-FFFFFF');
+    expect(missingLegacy.verified).toBe(false);
+    expect(missingLegacy.recordedAt).toBeNull();
 
     // Malformed receipt rejects with 400
     expect(() => engine.verifyBallotReceipt('!bad!')).toThrow(/valid receipt code/i);
