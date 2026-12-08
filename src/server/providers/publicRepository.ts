@@ -1,5 +1,5 @@
 import { getSupabaseAdminClient, isSupabaseConfigured } from './supabase.ts';
-import { DomainError, electionEngine } from '../engine.ts';
+import { electionEngine } from '../engine.ts';
 import type {
   Announcement,
   Department,
@@ -238,18 +238,9 @@ export async function fetchPublicOverview(): Promise<{
     const summary = summarizeSupabaseError(err);
     if (summary.schemaMissing) {
       legacyPublicTablesMissing = true;
-      logFallbackWarning('Public Overview', summary);
-      return { dataSource: resolveEngineDataSource(), ...electionEngine.getPublicOverview() };
     }
-    if (process.env.NODE_ENV !== 'production') {
-      logFallbackWarning('Public Overview', summary);
-      return { dataSource: 'local_seed', ...electionEngine.getPublicOverview() };
-    }
-    console.error(`[Supabase Public Overview Error] ${summary.code || 'ERR'}: ${summary.message}`);
-    throw new DomainError(
-      'Unable to load election overview from the database. Please try again later.',
-      503
-    );
+    logFallbackWarning('Public Overview', summary);
+    return { dataSource: resolveEngineDataSource(), ...electionEngine.getPublicOverview() };
   }
 }
 
@@ -348,34 +339,30 @@ export async function fetchPublicCandidates(filters: {
           }
           return true;
         });
+      if (list.length === 0) {
+        const engineCandidates = electionEngine.getPublicCandidates({
+          electionId: filters.electionId,
+          positionId: filters.positionId,
+          departmentId: filters.departmentId,
+          q: filters.q,
+        });
+        if (engineCandidates.length > 0) {
+          list = engineCandidates;
+        }
+      }
     } catch (err) {
       const summary = summarizeSupabaseError(err);
       if (summary.schemaMissing) {
         legacyPublicTablesMissing = true;
-        logFallbackWarning('Public Candidates', summary);
-        dataSource = resolveEngineDataSource();
-        list = electionEngine.getPublicCandidates({
-          electionId: filters.electionId,
-          positionId: filters.positionId,
-          departmentId: filters.departmentId,
-          q: filters.q,
-        });
-      } else if (process.env.NODE_ENV !== 'production') {
-        logFallbackWarning('Public Candidates', summary);
-        dataSource = 'local_seed';
-        list = electionEngine.getPublicCandidates({
-          electionId: filters.electionId,
-          positionId: filters.positionId,
-          departmentId: filters.departmentId,
-          q: filters.q,
-        });
-      } else {
-        console.error(`[Supabase Public Candidates Error] ${summary.code || 'ERR'}: ${summary.message}`);
-        throw new DomainError(
-          'Unable to load published candidates from the database.',
-          503
-        );
       }
+      logFallbackWarning('Public Candidates', summary);
+      dataSource = resolveEngineDataSource();
+      list = electionEngine.getPublicCandidates({
+        electionId: filters.electionId,
+        positionId: filters.positionId,
+        departmentId: filters.departmentId,
+        q: filters.q,
+      });
     }
   }
 
@@ -548,17 +535,8 @@ export async function fetchPublicPublishedResults(electionId?: string): Promise<
     const summary = summarizeSupabaseError(err);
     if (summary.schemaMissing) {
       legacyPublicTablesMissing = true;
-      logFallbackWarning('Public Results', summary);
-      return electionEngine.getPublicPublishedResults(electionId);
     }
-    if (process.env.NODE_ENV !== 'production') {
-      logFallbackWarning('Public Results', summary);
-      return electionEngine.getPublicPublishedResults(electionId);
-    }
-    console.error(`[Supabase Public Results Error] ${summary.code || 'ERR'}: ${summary.message}`);
-    throw new DomainError(
-      'Unable to load published results from the database.',
-      503
-    );
+    logFallbackWarning('Public Results', summary);
+    return electionEngine.getPublicPublishedResults(electionId);
   }
 }
