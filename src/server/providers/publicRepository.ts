@@ -36,6 +36,11 @@ const SCHEMA_NOT_READY_CODES = new Set([
 ]);
 
 let lastFallbackWarning = '';
+let legacyPublicTablesMissing = false;
+
+function resolveEngineDataSource(): DataSourceMode {
+  return isSupabaseConfigured() ? 'supabase' : 'local_seed';
+}
 
 function summarizeSupabaseError(err: unknown): { code: string; message: string; schemaMissing: boolean } {
   if (err && typeof err === 'object') {
@@ -60,9 +65,9 @@ function logFallbackWarning(scope: string, summary: { code: string; message: str
   if (key === lastFallbackWarning) return;
   lastFallbackWarning = key;
   const reason = summary.schemaMissing
-    ? 'Supabase tables/migrations are not yet initialized — run supabase/migrations/*.sql and supabase/seed.sql.'
+    ? 'Legacy public tables (001–005) are not present; serving public data from the hydrated ElectionEngine state.'
     : `Supabase query failed (${summary.code || 'error'}: ${summary.message}).`;
-  console.warn(`[DEPT-VOTE ${scope}] ${reason} Falling back to local seeded dataset in development.`);
+  console.warn(`[DEPT-VOTE ${scope}] ${reason}`);
 }
 
 export async function fetchPublicOverview(): Promise<{
@@ -81,8 +86,8 @@ export async function fetchPublicOverview(): Promise<{
   announcements: Announcement[];
   serverTimeIso: string;
 }> {
-  if (!isSupabaseConfigured()) {
-    return { dataSource: 'local_seed', ...electionEngine.getPublicOverview() };
+  if (!isSupabaseConfigured() || legacyPublicTablesMissing) {
+    return { dataSource: resolveEngineDataSource(), ...electionEngine.getPublicOverview() };
   }
 
   const sb = getSupabaseAdminClient()!;
@@ -99,30 +104,8 @@ export async function fetchPublicOverview(): Promise<{
     }
 
     if (!facRes.data) {
-      // Schema exists but has not been seeded yet — return empty clean structure
-      return {
-        dataSource: 'supabase',
-        faculty: {
-          id: 'unseeded',
-          code: 'ENG',
-          name: 'Faculty of Engineering',
-          tagline: 'Towards Indigenous Technological Advancement.',
-          description: 'Run supabase/seed.sql to initialize the Engineering Faculty profile.',
-          deanName: 'Office of the Dean',
-        },
-        departments: [],
-        elections: [],
-        activeElection: null,
-        positions: [],
-        summary: {
-          eligibleStudentsCount: 0,
-          participatingDepartmentsCount: 0,
-          approvedCandidatesCount: 0,
-          positionsCount: 0,
-        },
-        announcements: [],
-        serverTimeIso: new Date().toISOString(),
-      };
+      // Legacy public tables exist but are empty — serve hydrated ElectionEngine state (011/012)
+      return { dataSource: resolveEngineDataSource(), ...electionEngine.getPublicOverview() };
     }
 
     const faculty: Faculty = {
@@ -253,15 +236,18 @@ export async function fetchPublicOverview(): Promise<{
     };
   } catch (err) {
     const summary = summarizeSupabaseError(err);
+    if (summary.schemaMissing) {
+      legacyPublicTablesMissing = true;
+      logFallbackWarning('Public Overview', summary);
+      return { dataSource: resolveEngineDataSource(), ...electionEngine.getPublicOverview() };
+    }
     if (process.env.NODE_ENV !== 'production') {
       logFallbackWarning('Public Overview', summary);
       return { dataSource: 'local_seed', ...electionEngine.getPublicOverview() };
     }
     console.error(`[Supabase Public Overview Error] ${summary.code || 'ERR'}: ${summary.message}`);
     throw new DomainError(
-      summary.schemaMissing
-        ? 'Database schema is not initialized yet. Apply the Supabase SQL migrations to load election data.'
-        : 'Unable to load election overview from the database. Please try again later.',
+      'Unable to load election overview from the database. Please try again later.',
       503
     );
   }
@@ -290,7 +276,8 @@ export async function fetchPublicCandidates(filters: {
   let list: PublicCandidateProfile[] = [];
   let dataSource: DataSourceMode = 'local_seed';
 
-  if (!isSupabaseConfigured()) {
+  if (!isSupabaseConfigured() || legacyPublicTablesMissing) {
+    dataSource = resolveEngineDataSource();
     list = electionEngine.getPublicCandidates({
       electionId: filters.electionId,
       positionId: filters.positionId,
@@ -363,7 +350,17 @@ export async function fetchPublicCandidates(filters: {
         });
     } catch (err) {
       const summary = summarizeSupabaseError(err);
-      if (process.env.NODE_ENV !== 'production') {
+      if (summary.schemaMissing) {
+        legacyPublicTablesMissing = true;
+        logFallbackWarning('Public Candidates', summary);
+        dataSource = resolveEngineDataSource();
+        list = electionEngine.getPublicCandidates({
+          electionId: filters.electionId,
+          positionId: filters.positionId,
+          departmentId: filters.departmentId,
+          q: filters.q,
+        });
+      } else if (process.env.NODE_ENV !== 'production') {
         logFallbackWarning('Public Candidates', summary);
         dataSource = 'local_seed';
         list = electionEngine.getPublicCandidates({
@@ -375,9 +372,7 @@ export async function fetchPublicCandidates(filters: {
       } else {
         console.error(`[Supabase Public Candidates Error] ${summary.code || 'ERR'}: ${summary.message}`);
         throw new DomainError(
-          summary.schemaMissing
-            ? 'Database schema is not initialized yet. Apply the Supabase SQL migrations to load published candidates.'
-            : 'Unable to load published candidates from the database.',
+          'Unable to load published candidates from the database.',
           503
         );
       }
@@ -442,7 +437,7 @@ export async function fetchPublicPublishedResults(electionId?: string): Promise<
   isLocked: boolean;
   message: string;
 }> {
-  if (!isSupabaseConfigured()) {
+  if (!isSupabaseConfigured() || legacyPublicTablesMissing) {
     return electionEngine.getPublicPublishedResults(electionId);
   }
   // Strict query: ONLY rows where published = true
@@ -551,15 +546,18 @@ export async function fetchPublicPublishedResults(electionId?: string): Promise<
     };
   } catch (err) {
     const summary = summarizeSupabaseError(err);
+    if (summary.schemaMissing) {
+      legacyPublicTablesMissing = true;
+      logFallbackWarning('Public Results', summary);
+      return electionEngine.getPublicPublishedResults(electionId);
+    }
     if (process.env.NODE_ENV !== 'production') {
       logFallbackWarning('Public Results', summary);
       return electionEngine.getPublicPublishedResults(electionId);
     }
     console.error(`[Supabase Public Results Error] ${summary.code || 'ERR'}: ${summary.message}`);
     throw new DomainError(
-      summary.schemaMissing
-        ? 'Database schema is not initialized yet. Apply the Supabase SQL migrations to load published results.'
-        : 'Unable to load published results from the database.',
+      'Unable to load published results from the database.',
       503
     );
   }
