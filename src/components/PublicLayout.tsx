@@ -1,7 +1,9 @@
-import { Menu, X } from 'lucide-react';
+import { ArrowUpRight, Menu, X } from 'lucide-react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { useState, type ReactNode } from 'react';
 import type { AuthSessionUser } from '../shared/types.ts';
 import { NuesaLogo } from './Brand.tsx';
+import { EASE_OUT_EXPO, PageTransition, SPRING_SNAPPY, TIMINGS } from './MotionPrimitives.tsx';
 
 export type AppRoute =
   | { page: 'home' }
@@ -55,224 +57,268 @@ export function PublicLayout({ route, onNavigate, sessionUser, children }: Publi
     else onNavigate({ page: 'portal-admin' });
   };
 
+  const routeKey =
+    route.page === 'candidate-detail' ? `${route.page}-${route.candidateId}` : route.page;
+
   return (
-    <div className="min-h-screen flex flex-col bg-white text-[#242424]">
-      {/* Strict 3-zone, single-row Top Bar Contract */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-xs border-b border-[#E5E5E2] no-print">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark + Official Emblem */}
-          <button
-            type="button"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              onNavigate({ page: 'home' });
-            }}
-            className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4"
-          >
-            <NuesaLogo size={32} />
-            <span className="font-display text-lg font-bold tracking-tight text-[#242424] whitespace-nowrap">
-              DEPT-VOTE
-            </span>
-          </button>
-
-          {/* Zone 2: 5 concise single-line text links */}
-          <nav
-            aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-[#5C5C58]"
-          >
-            {PRIMARY_NAV.map((item) => {
-              const active = item.match.includes(route.page);
-              return (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={() => onNavigate(item.target)}
-                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'border-[#E7742B] text-[#242424] font-semibold'
-                      : 'border-transparent hover:text-[#242424] hover:border-[#E5E5E2]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: 1 Primary CTA button */}
-          <div className="flex items-center gap-3 shrink-0">
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen flex flex-col bg-white text-nuesa-charcoal">
+        {/* Strict 3-zone, single-row Top Bar Contract */}
+        <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-md border-b border-nuesa-border/80 shadow-[var(--shadow-nav)] no-print">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-[68px] flex items-center justify-between gap-6">
+            {/* Zone 1: Single-line Brand Wordmark + Official Emblem */}
             <button
               type="button"
-              onClick={handlePortalCta}
-              className="hidden sm:inline-flex items-center justify-center px-4 py-2 text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onNavigate({ page: 'home' });
+              }}
+              className="group flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer min-h-[44px] rounded-lg pr-1"
             >
-              {sessionUser ? 'Open Portal' : 'Voter Login'}
+              <span className="transition-transform duration-200 ease-out group-hover:scale-[1.04]">
+                <NuesaLogo size={32} />
+              </span>
+              <span className="font-display text-lg font-bold tracking-[-0.025em] text-nuesa-charcoal whitespace-nowrap">
+                DEPT-VOTE
+              </span>
             </button>
-            <button
-              type="button"
-              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              className="md:hidden p-2 text-[#242424] hover:bg-[#F7F7F5] rounded-md cursor-pointer"
-            >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
-          </div>
-        </div>
 
-        {/* Mobile drawer */}
-        {mobileMenuOpen && (
-          <div className="md:hidden border-t border-[#E5E5E2] bg-white px-4 py-4 space-y-1">
-            {PRIMARY_NAV.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onNavigate(item.target);
-                }}
-                className="block w-full text-left px-3 py-2.5 text-sm font-medium text-[#242424] hover:bg-[#F7F7F5] rounded-md"
-              >
-                {item.label}
-              </button>
-            ))}
-            <div className="pt-3 mt-2 border-t border-[#E5E5E2] grid grid-cols-1 gap-2">
+            {/* Zone 2: 5 concise single-line text links with animated active underline */}
+            <nav
+              aria-label="Primary navigation"
+              className="hidden md:flex items-center gap-1 lg:gap-2 text-sm font-medium text-nuesa-muted"
+            >
+              {PRIMARY_NAV.map((item) => {
+                const active = item.match.includes(route.page);
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => onNavigate(item.target)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`relative px-3.5 py-2 min-h-[44px] inline-flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer rounded-lg ${
+                      active
+                        ? 'text-nuesa-charcoal font-semibold'
+                        : 'hover:text-nuesa-charcoal hover:bg-nuesa-surface/70'
+                    }`}
+                  >
+                    {item.label}
+                    {active && (
+                      <motion.span
+                        layoutId="public-nav-indicator"
+                        transition={SPRING_SNAPPY}
+                        className="absolute inset-x-3.5 bottom-1.5 h-[2px] rounded-full bg-nuesa-orange"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Zone 3: 1 Primary CTA button */}
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handlePortalCta}
-                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#E7742B] rounded-md"
+                className="hidden sm:inline-flex items-center justify-center px-4.5 min-h-[40px] text-sm font-semibold text-white bg-nuesa-orange hover:bg-nuesa-orange-hover active:scale-[0.98] rounded-[var(--radius-control)] transition-[background-color,transform,box-shadow] duration-150 shadow-xs hover:shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {sessionUser ? 'Open Portal' : 'Student / Voter Login'}
+                {sessionUser ? 'Open Portal' : 'Voter Login'}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onNavigate({ page: 'login-candidate' });
-                }}
-                className="w-full py-2 px-4 text-sm font-medium text-[#242424] border border-[#E5E5E2] rounded-md"
+                aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                aria-expanded={mobileMenuOpen}
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                className="md:hidden h-11 w-11 inline-flex items-center justify-center text-nuesa-charcoal hover:bg-nuesa-surface rounded-[var(--radius-control)] transition-colors cursor-pointer"
               >
-                Candidate Portal Login
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onNavigate({ page: 'login-admin' });
-                }}
-                className="w-full py-2 px-4 text-sm font-medium text-[#5C5C58] border border-[#E5E5E2] rounded-md"
-              >
-                Election Officer Login
+                {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
               </button>
             </div>
           </div>
-        )}
-      </header>
 
-      <main className="flex-1">{children}</main>
+          {/* Mobile drawer */}
+          <AnimatePresence initial={false}>
+            {mobileMenuOpen && (
+              <motion.div
+                key="mobile-nav-drawer"
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: TIMINGS.fast + 0.06, ease: EASE_OUT_EXPO }}
+                className="md:hidden border-t border-nuesa-border bg-white/95 backdrop-blur-md px-4 py-4 space-y-1 shadow-lg"
+              >
+                {PRIMARY_NAV.map((item) => {
+                  const active = item.match.includes(route.page);
+                  return (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onNavigate(item.target);
+                      }}
+                      className={`flex items-center justify-between w-full text-left px-3.5 min-h-[44px] text-sm rounded-[var(--radius-control)] transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-nuesa-orange-tint text-nuesa-charcoal font-semibold'
+                          : 'font-medium text-nuesa-charcoal hover:bg-nuesa-surface'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {active && <span className="h-1.5 w-1.5 rounded-full bg-nuesa-orange" />}
+                    </button>
+                  );
+                })}
+                <div className="pt-3 mt-3 border-t border-nuesa-border grid grid-cols-1 gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePortalCta}
+                    className="w-full min-h-[44px] px-4 text-sm font-semibold text-white bg-nuesa-orange hover:bg-nuesa-orange-hover rounded-[var(--radius-control)] transition-colors cursor-pointer"
+                  >
+                    {sessionUser ? 'Open Portal' : 'Student / Voter Login'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onNavigate({ page: 'login-candidate' });
+                    }}
+                    className="w-full min-h-[44px] px-4 text-sm font-medium text-nuesa-charcoal bg-white hover:bg-nuesa-surface border border-nuesa-border rounded-[var(--radius-control)] transition-colors cursor-pointer"
+                  >
+                    Candidate Portal Login
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onNavigate({ page: 'login-admin' });
+                    }}
+                    className="w-full min-h-[44px] px-4 text-sm font-medium text-nuesa-muted hover:text-nuesa-charcoal hover:bg-nuesa-surface border border-nuesa-border rounded-[var(--radius-control)] transition-colors cursor-pointer"
+                  >
+                    Election Officer Login
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </header>
 
-      {/* Clean institutional footer exposing all 14 public pages */}
-      <footer className="border-t border-[#E5E5E2] bg-[#F7F7F5] no-print">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 grid grid-cols-1 md:grid-cols-4 gap-10">
-          <div className="space-y-3">
-            <div className="flex items-center gap-2.5">
-              <NuesaLogo size={34} />
-              <span className="font-display text-base font-bold text-[#242424]">DEPT-VOTE</span>
+        <main className="flex-1">
+          <PageTransition routeKey={routeKey}>{children}</PageTransition>
+        </main>
+
+        {/* Clean editorial institutional footer exposing all public pages */}
+        <footer className="relative border-t border-nuesa-border bg-editorial-soft no-print">
+          <div
+            aria-hidden="true"
+            className="h-[2px] w-full bg-gradient-to-r from-transparent via-nuesa-orange/35 to-transparent"
+          />
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-10">
+            <div className="lg:col-span-4 space-y-4">
+              <div className="flex items-center gap-2.5">
+                <NuesaLogo size={36} />
+                <div>
+                  <span className="block font-display text-base font-bold tracking-[-0.02em] text-nuesa-charcoal">
+                    DEPT-VOTE
+                  </span>
+                  <span className="block text-xs text-nuesa-muted">
+                    NUESA · Federal University Wukari
+                  </span>
+                </div>
+              </div>
+              <p className="text-sm text-nuesa-muted leading-relaxed max-w-sm">
+                Official electronic student election platform for the Faculty of Engineering (NUESA).
+                Verified student eligibility with anonymous ballot storage.
+              </p>
+              <p className="text-xs font-medium text-nuesa-charcoal italic">
+                “Towards Indigenous Technological Advancement.”
+              </p>
             </div>
-            <p className="text-sm text-[#5C5C58] leading-relaxed">
-              Official electronic student election platform for the Faculty of Engineering (NUESA).
-            </p>
-            <p className="text-xs font-medium text-[#242424] italic">
-              “Towards Indigenous Technological Advancement.”
-            </p>
+
+            <div className="lg:col-span-2 lg:col-start-6">
+              <h3 className="font-display text-xs font-semibold uppercase tracking-[0.08em] text-nuesa-charcoal mb-4">
+                Public Info
+              </h3>
+              <ul className="space-y-2.5 text-sm text-nuesa-muted">
+                {[
+                  ['Home', { page: 'home' }],
+                  ['About DEPT-VOTE', { page: 'about' }],
+                  ['Election Information', { page: 'election-info' }],
+                  ['Faculty Information', { page: 'faculty' }],
+                  ['Departments', { page: 'departments' }],
+                ].map(([label, target]) => (
+                  <li key={label as string}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(target as AppRoute)}
+                      className="hover:text-nuesa-charcoal transition-colors cursor-pointer py-0.5 text-left"
+                    >
+                      {label as string}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="lg:col-span-3">
+              <h3 className="font-display text-xs font-semibold uppercase tracking-[0.08em] text-nuesa-charcoal mb-4">
+                Transparency & Support
+              </h3>
+              <ul className="space-y-2.5 text-sm text-nuesa-muted">
+                {[
+                  ['Candidates Directory', { page: 'candidates' }],
+                  ['Election Guidelines', { page: 'guidelines' }],
+                  ['Announcements', { page: 'announcements' }],
+                  ['Live Voter Turnout', { page: 'turnout' }],
+                  ['Published Results', { page: 'results' }],
+                  ['Verify Ballot Receipt', { page: 'verify-receipt' }],
+                  ['Contact & Help Desk', { page: 'contact' }],
+                ].map(([label, target]) => (
+                  <li key={label as string}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(target as AppRoute)}
+                      className="hover:text-nuesa-charcoal transition-colors cursor-pointer py-0.5 text-left"
+                    >
+                      {label as string}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="lg:col-span-2">
+              <h3 className="font-display text-xs font-semibold uppercase tracking-[0.08em] text-nuesa-charcoal mb-4">
+                Portals
+              </h3>
+              <ul className="space-y-2.5 text-sm text-nuesa-muted">
+                {[
+                  ['Student / Voter', { page: 'login-student' }],
+                  ['Candidate Portal', { page: 'login-candidate' }],
+                  ['Election Officer', { page: 'login-admin' }],
+                ].map(([label, target]) => (
+                  <li key={label as string}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(target as AppRoute)}
+                      className="group inline-flex items-center gap-1 hover:text-nuesa-orange transition-colors cursor-pointer py-0.5 text-left"
+                    >
+                      <span>{label as string}</span>
+                      <ArrowUpRight className="w-3.5 h-3.5 opacity-50 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
 
-          <div>
-            <h3 className="text-sm font-semibold text-[#242424] mb-3">Public Information</h3>
-            <ul className="space-y-2 text-sm text-[#5C5C58]">
-              {[
-                ['Home', { page: 'home' }],
-                ['About DEPT-VOTE', { page: 'about' }],
-                ['Election Information', { page: 'election-info' }],
-                ['Faculty Information', { page: 'faculty' }],
-                ['Participating Departments', { page: 'departments' }],
-              ].map(([label, target]) => (
-                <li key={label as string}>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate(target as AppRoute)}
-                    className="hover:text-[#242424] hover:underline cursor-pointer"
-                  >
-                    {label as string}
-                  </button>
-                </li>
-              ))}
-            </ul>
+          <div className="border-t border-nuesa-border/80">
+            <div className="max-w-7xl mx-auto py-5 px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-nuesa-muted">
+              <span>© {new Date().getFullYear()} NUESA Independent Electoral Committee · DEPT-VOTE</span>
+              <span>NDPA Privacy Notice · Voter Identity Separated from Ballot Storage</span>
+            </div>
           </div>
-
-          <div>
-            <h3 className="text-sm font-semibold text-[#242424] mb-3">Transparency & Support</h3>
-            <ul className="space-y-2 text-sm text-[#5C5C58]">
-              {[
-                ['Candidates Directory', { page: 'candidates' }],
-                ['Election Guidelines', { page: 'guidelines' }],
-                ['Announcements', { page: 'announcements' }],
-                ['Live Voter Turnout', { page: 'turnout' }],
-                ['Published Results', { page: 'results' }],
-                ['Verify Ballot Receipt', { page: 'verify-receipt' }],
-                ['Contact & Help Desk', { page: 'contact' }],
-              ].map(([label, target]) => (
-                <li key={label as string}>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate(target as AppRoute)}
-                    className="hover:text-[#242424] hover:underline cursor-pointer"
-                  >
-                    {label as string}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div>
-            <h3 className="text-sm font-semibold text-[#242424] mb-3">User Portals</h3>
-            <ul className="space-y-2 text-sm text-[#5C5C58]">
-              <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ page: 'login-student' })}
-                  className="hover:text-[#242424] hover:underline cursor-pointer"
-                >
-                  Student / Voter Login
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ page: 'login-candidate' })}
-                  className="hover:text-[#242424] hover:underline cursor-pointer"
-                >
-                  Candidate Registration Login
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ page: 'login-admin' })}
-                  className="hover:text-[#242424] hover:underline cursor-pointer"
-                >
-                  Election Officer Login
-                </button>
-              </li>
-            </ul>
-          </div>
-        </div>
-
-        <div className="border-t border-[#E5E5E2] py-5 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#5C5C58]">
-          <span>© {new Date().getFullYear()} NUESA Independent Electoral Committee · DEPT-VOTE</span>
-          <span>NDPA Privacy Notice · Voter Identity Separated from Ballot Storage</span>
-        </div>
-      </footer>
-    </div>
+        </footer>
+      </div>
+    </MotionConfig>
   );
 }

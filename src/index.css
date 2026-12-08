@@ -5,6 +5,7 @@
   --font-sans: "Public Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
+  /* Existing NUESA institutional palette (preserved) */
   --color-nuesa-orange: #E7742B;
   --color-nuesa-orange-hover: #CF621E;
   --color-nuesa-green: #25A937;
@@ -12,14 +13,45 @@
   --color-nuesa-surface: #F7F7F5;
   --color-nuesa-border: #E5E5E2;
   --color-nuesa-muted: #5C5C58;
+
+  /* New soft editorial surface tints */
+  --color-nuesa-cream: #FAF9F6;
+  --color-nuesa-orange-tint: #FDF2EA;
+  --color-nuesa-green-tint: #EEF8F0;
+
+  /* Nested modular radii scale */
+  --radius-panel: 1.25rem;
+  --radius-card: 1rem;
+  --radius-inner: 0.75rem;
+  --radius-control: 0.625rem;
+
+  /* Single-level soft elevation shadows */
+  --shadow-card: 0 1px 2px rgba(36, 36, 36, 0.04), 0 4px 16px -4px rgba(36, 36, 36, 0.04);
+  --shadow-card-hover: 0 2px 6px rgba(36, 36, 36, 0.06), 0 14px 32px -12px rgba(36, 36, 36, 0.1);
+  --shadow-nav: 0 1px 0 rgba(229, 229, 226, 0.8), 0 6px 24px -16px rgba(36, 36, 36, 0.08);
+  --shadow-media: 0 18px 44px -18px rgba(36, 36, 36, 0.22), 0 2px 8px rgba(36, 36, 36, 0.06);
+
+  /* Shared motion tokens */
+  --duration-fast: 160ms;
+  --duration-base: 320ms;
+  --duration-reveal: 520ms;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    color: #242424;
+    color: var(--color-nuesa-charcoal);
     background-color: #FFFFFF;
     scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+    background-color: #FFFFFF;
   }
 
   h1, h2, h3, h4 {
@@ -28,12 +60,78 @@
   }
 
   button, a, input, select, textarea {
-    outline-color: #E7742B;
+    outline-color: var(--color-nuesa-orange);
   }
+
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-nuesa-orange);
+    outline-offset: 2px;
+  }
+}
+
+/* Subtle light editorial ambient gradient canvases derived strictly from NUESA hues */
+.bg-editorial-hero {
+  background-color: #FFFFFF;
+  background-image:
+    radial-gradient(62% 56% at 88% 8%, rgba(231, 116, 43, 0.09) 0%, rgba(231, 116, 43, 0) 70%),
+    radial-gradient(48% 52% at 10% 18%, rgba(37, 169, 55, 0.055) 0%, rgba(37, 169, 55, 0) 68%),
+    linear-gradient(180deg, #FAF9F6 0%, #FFFFFF 100%);
+}
+
+.bg-editorial-soft {
+  background-color: #FAF9F6;
+  background-image:
+    radial-gradient(50% 60% at 100% 0%, rgba(231, 116, 43, 0.05) 0%, rgba(231, 116, 43, 0) 70%),
+    linear-gradient(180deg, #FAF9F6 0%, #F5F4F0 100%);
+}
+
+.bg-editorial-header {
+  background-color: #FAF9F6;
+  background-image:
+    radial-gradient(58% 95% at 92% 0%, rgba(231, 116, 43, 0.075) 0%, rgba(231, 116, 43, 0) 70%),
+    radial-gradient(42% 85% at 6% 100%, rgba(37, 169, 55, 0.045) 0%, rgba(37, 169, 55, 0) 70%),
+    linear-gradient(180deg, #FAF9F6 0%, #FFFFFF 100%);
+}
+
+.bg-editorial-auth {
+  background-color: #FAF9F6;
+  background-image:
+    radial-gradient(55% 50% at 12% 10%, rgba(231, 116, 43, 0.09) 0%, rgba(231, 116, 43, 0) 68%),
+    radial-gradient(50% 50% at 90% 88%, rgba(37, 169, 55, 0.065) 0%, rgba(37, 169, 55, 0) 68%),
+    linear-gradient(180deg, #FAF9F6 0%, #F4F3EF 100%);
+}
+
+/* Tactile card surface transitions (compositor-only hover lift) */
+.editorial-card {
+  background-color: #FFFFFF;
+  border: 1px solid var(--color-nuesa-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  transition:
+    transform var(--duration-fast) var(--ease-out-expo),
+    box-shadow var(--duration-base) var(--ease-out-expo),
+    border-color var(--duration-fast) ease;
+}
+
+.editorial-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card-hover);
+  border-color: #D2D2CD;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .editorial-card,
+  .editorial-card-interactive:hover {
+    transform: none !important;
+    transition: none !important;
+  }
 }
 
 @media print {

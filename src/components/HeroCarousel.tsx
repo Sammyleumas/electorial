@@ -145,9 +145,9 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
       }}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
-      className="relative overflow-hidden rounded-lg border border-[#E5E5E2] bg-[#242424] h-72 sm:h-96 lg:h-full min-h-[340px] select-none focus-visible:outline-2 focus-visible:outline-[#E7742B] focus-visible:outline-offset-2 group"
+      className="relative overflow-hidden rounded-[var(--radius-panel)] border border-nuesa-border/90 bg-nuesa-charcoal shadow-[var(--shadow-media)] h-80 sm:h-[420px] lg:h-full min-h-[380px] select-none group"
     >
-      {/* Crossfading slides */}
+      {/* Crossfading slides with gentle depth scale */}
       {HERO_SLIDES.map((slide, idx) => {
         const isActive = idx === activeIndex;
         const isFailed = Boolean(failedIds[slide.id]);
@@ -159,8 +159,14 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
             key={slide.id}
             aria-hidden={!isActive}
             className={`absolute inset-0 ${
-              reducedMotion ? '' : 'transition-opacity duration-700 ease-out'
-            } ${isActive ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}
+              reducedMotion
+                ? ''
+                : 'transition-[opacity,transform] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]'
+            } ${
+              isActive
+                ? 'opacity-100 scale-100 z-10'
+                : 'opacity-0 scale-[1.035] z-0 pointer-events-none'
+            }`}
           >
             {!isFailed ? (
               <img
@@ -172,12 +178,12 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
                 className="h-full w-full object-cover object-center"
               />
             ) : (
-              <div className="h-full w-full bg-[#F7F7F5] flex flex-col items-center justify-center p-8 text-center">
+              <div className="h-full w-full bg-nuesa-surface flex flex-col items-center justify-center p-8 text-center">
                 <NuesaLogo size={72} />
-                <p className="mt-4 font-display text-lg font-semibold text-[#242424]">
+                <p className="mt-4 font-display text-lg font-semibold text-nuesa-charcoal">
                   {facultyName}
                 </p>
-                <p className="text-sm text-[#5C5C58] mt-1">{tagline}</p>
+                <p className="text-sm text-nuesa-muted mt-1">{tagline}</p>
               </div>
             )}
           </div>
@@ -187,16 +193,16 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
       {/* Measured contrast scrim for crisp bottom legibility */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 z-20 bg-gradient-to-t from-black/85 via-black/45 to-transparent"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 z-20 bg-gradient-to-t from-black/85 via-black/40 to-transparent"
       />
 
-      {/* Previous / Next controls */}
+      {/* Previous / Next controls (44x44 touch targets) */}
       <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 z-30 flex items-center justify-between pointer-events-none">
         <button
           type="button"
           onClick={goPrev}
           aria-label="Previous slide"
-          className="pointer-events-auto h-10 w-10 flex items-center justify-center rounded-md bg-black/50 hover:bg-black/75 text-white border border-white/20 transition-colors cursor-pointer opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+          className="pointer-events-auto h-11 w-11 flex items-center justify-center rounded-xl bg-black/45 backdrop-blur-sm hover:bg-black/75 active:scale-95 text-white border border-white/20 transition-[background-color,opacity,transform] duration-150 cursor-pointer opacity-85 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
         >
           <ChevronLeft className="w-5 h-5" />
         </button>
@@ -204,24 +210,24 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
           type="button"
           onClick={goNext}
           aria-label="Next slide"
-          className="pointer-events-auto h-10 w-10 flex items-center justify-center rounded-md bg-black/50 hover:bg-black/75 text-white border border-white/20 transition-colors cursor-pointer opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+          className="pointer-events-auto h-11 w-11 flex items-center justify-center rounded-xl bg-black/45 backdrop-blur-sm hover:bg-black/75 active:scale-95 text-white border border-white/20 transition-[background-color,opacity,transform] duration-150 cursor-pointer opacity-85 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
         >
           <ChevronRight className="w-5 h-5" />
         </button>
       </div>
 
-      {/* Editorial caption, counter, pause/play, and segmented slide indicators */}
-      <div className="absolute inset-x-0 bottom-0 z-30 p-4 sm:p-5 space-y-3">
+      {/* Editorial caption, counter, pause/play, and animated progress slide indicators */}
+      <div className="absolute inset-x-0 bottom-0 z-30 p-5 sm:p-6 space-y-3.5">
         <div className="flex items-end justify-between gap-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-[11px] font-medium text-white/80">
+            <div className="flex items-center gap-2 text-[11px] font-medium text-white/85">
               <span className="font-mono tabular-nums text-[#F49A5E]">
                 {slideNumber} / {totalNumber}
               </span>
               <span aria-hidden="true">·</span>
               <span className="truncate">{current.kicker}</span>
             </div>
-            <p className="mt-0.5 text-xs sm:text-sm font-medium text-white leading-snug line-clamp-2">
+            <p className="mt-1 text-xs sm:text-sm font-medium text-white leading-snug line-clamp-2">
               {current.caption}
             </p>
           </div>
@@ -231,16 +237,18 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
             onClick={() => setPaused((p) => !p)}
             aria-label={paused ? 'Resume slideshow' : 'Pause slideshow'}
             title={paused ? 'Resume slideshow' : 'Pause slideshow'}
-            className="shrink-0 h-8 w-8 flex items-center justify-center rounded bg-black/45 hover:bg-black/75 text-white border border-white/20 transition-colors cursor-pointer"
+            className="shrink-0 h-10 w-10 flex items-center justify-center rounded-lg bg-black/45 backdrop-blur-sm hover:bg-black/75 active:scale-95 text-white border border-white/20 transition-[background-color,transform] duration-150 cursor-pointer"
           >
             {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
           </button>
         </div>
 
-        {/* Sharp segmented slide bars */}
-        <div className="grid grid-cols-5 gap-1.5" role="tablist" aria-label="Choose slide">
+        {/* Segmented slide bars with compositor-only linear fill */}
+        <div className="grid grid-cols-5 gap-2" role="tablist" aria-label="Choose slide">
           {HERO_SLIDES.map((slide, idx) => {
             const isActive = idx === activeIndex;
+            const isPast = idx < activeIndex;
+            const animateFill = isActive && !paused && !hoverPaused && !reducedMotion;
             return (
               <button
                 key={slide.id}
@@ -249,20 +257,41 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
                 aria-selected={isActive}
                 aria-label={`Slide ${idx + 1}: ${slide.kicker}`}
                 onClick={() => setActiveIndex(idx)}
-                className="py-1.5 cursor-pointer group/bar focus-visible:outline-1 focus-visible:outline-[#E7742B]"
+                className="py-2 cursor-pointer group/bar"
               >
-                <span
-                  className={`block h-[3px] w-full transition-colors duration-200 ${
-                    isActive
-                      ? 'bg-[#E7742B]'
-                      : 'bg-white/35 group-hover/bar:bg-white/65'
-                  }`}
-                />
+                <span className="relative block h-[3px] w-full overflow-hidden rounded-full bg-white/30 group-hover/bar:bg-white/55 transition-colors duration-150">
+                  {animateFill ? (
+                    <span
+                      key={`${slide.id}-${activeIndex}`}
+                      className="block h-full w-full origin-left bg-nuesa-orange rounded-full"
+                      style={{
+                        animation: `hero-bar-fill ${AUTO_ADVANCE_MS}ms linear forwards`,
+                      }}
+                    />
+                  ) : (
+                    <span
+                      className={`block h-full w-full origin-left rounded-full transition-transform duration-300 ${
+                        isActive
+                          ? 'bg-nuesa-orange scale-x-100'
+                          : isPast
+                            ? 'bg-white/75 scale-x-100'
+                            : 'scale-x-0'
+                      }`}
+                    />
+                  )}
+                </span>
               </button>
             );
           })}
         </div>
       </div>
+
+      <style>{`
+        @keyframes hero-bar-fill {
+          from { transform: scaleX(0); }
+          to { transform: scaleX(1); }
+        }
+      `}</style>
     </div>
   );
 }
