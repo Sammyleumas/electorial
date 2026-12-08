@@ -32,18 +32,85 @@ function extractEmailAddress(value: string): string {
   return (angleMatch ? angleMatch[1] : value).trim().toLowerCase();
 }
 
+const SIMPLE_EMAIL_REGEX =
+  /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+
+function stripOuterQuotes(input: string): string {
+  let value = input.replace(/[\r\n\0]/g, ' ').trim();
+  // Unwrap repeated straight, escaped, smart, or backtick quotes copied from docs/env files
+  let prev = '';
+  while (value !== prev && value.length >= 2) {
+    prev = value;
+    if (value.startsWith('\\"') && value.endsWith('\\"') && value.length >= 4) {
+      value = value.slice(2, -2).trim();
+    } else if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")) ||
+      (value.startsWith('`') && value.endsWith('`')) ||
+      (value.startsWith('\u201c') && value.endsWith('\u201d')) ||
+      (value.startsWith('\u2018') && value.endsWith('\u2019'))
+    ) {
+      value = value.slice(1, -1).trim();
+    }
+  }
+  return value;
+}
+
 function readNormalizedEnv(name: string): string | null {
   const raw = process.env[name];
   if (!raw) return null;
-  let value = raw.trim();
-  if (
-    value.length >= 2 &&
-    ((value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'")))
-  ) {
-    value = value.slice(1, -1).trim();
-  }
+  const value = stripOuterQuotes(raw);
   return value.length > 0 ? value : null;
+}
+
+function cleanDisplayName(rawName: string): string {
+  return stripOuterQuotes(rawName)
+    .replace(/[<>"]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Normalizes a configured sender into strict `email@example.com` or
+ * `Name <email@example.com>` format accepted by Resend's API.
+ * Returns null if the value does not contain a valid email address.
+ */
+export function normalizeResendFromEmail(raw: string): string | null {
+  const cleaned = stripOuterQuotes(raw).replace(/^mailto:/i, '').trim();
+  if (!cleaned) return null;
+
+  // Case 1: Plain email (or bare <email@example.com>)
+  const unwrappedBare =
+    cleaned.startsWith('<') && cleaned.endsWith('>')
+      ? cleaned.slice(1, -1).trim()
+      : cleaned;
+  if (SIMPLE_EMAIL_REGEX.test(unwrappedBare)) {
+    return unwrappedBare.toLowerCase();
+  }
+
+  // Case 2: Name <email@example.com> (tolerate inner quotes/whitespace inside angle brackets)
+  const angleMatch = cleaned.match(/^(.*?)<\s*([^<>\s]+)\s*>$/);
+  if (angleMatch) {
+    const email = angleMatch[2].replace(/^mailto:/i, '').trim().toLowerCase();
+    if (!SIMPLE_EMAIL_REGEX.test(email)) return null;
+    const name = cleanDisplayName(angleMatch[1]);
+    return name ? `${name} <${email}>` : email;
+  }
+
+  // Case 3: Name email@example.com (missing angle brackets)
+  const trailingEmailMatch = cleaned.match(/^(.*?)\s+([^\s<>]+@[^\s<>]+)$/);
+  if (trailingEmailMatch) {
+    const email = trailingEmailMatch[2]
+      .replace(/^mailto:/i, '')
+      .replace(/[;,.)]+$/, '')
+      .trim()
+      .toLowerCase();
+    if (!SIMPLE_EMAIL_REGEX.test(email)) return null;
+    const name = cleanDisplayName(trailingEmailMatch[1]);
+    return name ? `${name} <${email}>` : email;
+  }
+
+  return null;
 }
 
 export function getResendApiKey(): string | null {
@@ -53,7 +120,9 @@ export function getResendApiKey(): string | null {
 }
 
 export function getResendFromEmail(): string | null {
-  return readNormalizedEnv('RESEND_FROM_EMAIL');
+  const raw = readNormalizedEnv('RESEND_FROM_EMAIL');
+  if (!raw) return null;
+  return normalizeResendFromEmail(raw);
 }
 
 export function getResendDevTestEmail(): string | null {
@@ -86,7 +155,8 @@ export function checkResendRecipientPolicy(to: string): {
   detail?: string;
 } {
   const apiKey = getResendApiKey();
-  const fromEmail = getResendFromEmail();
+  const rawFromEmail = readNormalizedEnv('RESEND_FROM_EMAIL');
+  const fromEmail = rawFromEmail ? normalizeResendFromEmail(rawFromEmail) : null;
 
   if (!apiKey) {
     return {
@@ -96,12 +166,20 @@ export function checkResendRecipientPolicy(to: string): {
         'Email delivery is not configured: RESEND_API_KEY is missing in server environment variables.',
     };
   }
-  if (!fromEmail) {
+  if (!rawFromEmail) {
     return {
       allowed: false,
       errorCode: 'not_configured',
       detail:
         'Email delivery is not configured: RESEND_FROM_EMAIL is missing in server environment variables (use onboarding@resend.dev for development).',
+    };
+  }
+  if (!fromEmail) {
+    return {
+      allowed: false,
+      errorCode: 'not_configured',
+      detail:
+        'Invalid RESEND_FROM_EMAIL server environment variable. Set it to email@example.com or Name <email@example.com> (e.g. onboarding@resend.dev).',
     };
   }
 

@@ -1446,12 +1446,22 @@ async function startServer() {
   const server = app.listen(port, '0.0.0.0', () => {
     console.log(`DEPT-VOTE server listening on http://0.0.0.0:${port} (state=${source})`);
   });
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
 
   const gracefulFlush = async (signal: string) => {
     console.log(`[DEPT-VOTE] Received ${signal}, flushing election state…`);
+    server.close(() => undefined);
     electionEngine.flushPersistenceSync();
-    await electionEngine.flushRemotePersistenceNow().catch(() => false);
-    server.close(() => process.exit(0));
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    await Promise.race([
+      electionEngine.flushRemotePersistenceNow().catch(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 2000);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    process.exit(0);
   };
   process.once('SIGINT', () => void gracefulFlush('SIGINT'));
   process.once('SIGTERM', () => void gracefulFlush('SIGTERM'));
