@@ -24,6 +24,7 @@ import {
   sendEmailNotification,
   sendSmsNotification,
 } from './providers/notifications.ts';
+import { promoteDraftPhotoToPublicPortrait } from './providers/candidateStorage.ts';
 import { isSupabaseConfigured } from './providers/supabase.ts';
 import {
   type PersistedEngineSnapshot,
@@ -701,7 +702,15 @@ export class ElectionEngine {
     if (Array.isArray(s.faculties)) this.faculties = s.faculties as Faculty[];
     if (Array.isArray(s.departments)) this.departments = s.departments as Department[];
     if (Array.isArray(s.students)) this.students = s.students as StudentRecord[];
-    if (Array.isArray(s.elections)) this.elections = s.elections as Election[];
+    if (Array.isArray(s.elections)) {
+      this.elections = (s.elections as Election[]).map((el) => ({
+        ...el,
+        settings: {
+          ...el.settings,
+          maxCandidatePhotoKb: Math.max(el.settings?.maxCandidatePhotoKb ?? 10240, 10240),
+        },
+      }));
+    }
     if (Array.isArray(s.positions)) this.positions = s.positions as Position[];
     if (Array.isArray(s.applications)) this.applications = s.applications as CandidateApplication[];
     if (Array.isArray(s.applicationRevisions)) {
@@ -1174,7 +1183,7 @@ export class ElectionEngine {
         maxBiometricRetries: 3,
         biometricRetentionDays: 30,
         autoPublishApprovedCandidates: false,
-        maxCandidatePhotoKb: 2048,
+        maxCandidatePhotoKb: 10240,
       },
     });
 
@@ -3433,7 +3442,7 @@ export class ElectionEngine {
       const trimmedPhoto = payload.photoUrl.trim();
       if (trimmedPhoto.startsWith('data:')) {
         try {
-          const maxBytes = (election.settings.maxCandidatePhotoKb ?? 2048) * 1024;
+          const maxBytes = (election.settings.maxCandidatePhotoKb ?? 10240) * 1024;
           validatePhotoDataUri(trimmedPhoto, maxBytes);
           safePhotoUrl = trimmedPhoto;
         } catch (err) {
@@ -4387,6 +4396,20 @@ export class ElectionEngine {
       this.candidates.push(cand);
     } else {
       cand.isPublished = input.published;
+    }
+
+    if (input.published && app.photoUrl) {
+      try {
+        const promotedUrl = await promoteDraftPhotoToPublicPortrait({
+          candidateId: cand.id,
+          photoUrl: app.photoUrl,
+        });
+        if (promotedUrl) {
+          app.photoUrl = promotedUrl;
+        }
+      } catch (err) {
+        console.warn('[DEPT-VOTE] Unable to promote candidate portrait to public storage:', err);
+      }
     }
 
     app.isPublished = input.published;

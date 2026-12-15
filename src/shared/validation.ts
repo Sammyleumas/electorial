@@ -156,8 +156,22 @@ export const candidateEligibilitySchema = z.object({
 });
 
 export const candidatePhotoUploadSchema = z.object({
-  dataUri: z.string().min(32).max(3_200_000, 'Image payload exceeds 2 MB limit.'),
+  dataUri: z.string().min(32).max(15_000_000, 'Image payload exceeds 10 MB limit.'),
   fileName: z.string().trim().max(140).optional().default('passport.jpg'),
+});
+
+export const candidatePhotoSignedUrlSchema = z.object({
+  fileName: z.string().trim().max(140).optional().default('passport.jpg'),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  sizeBytes: z
+    .number()
+    .int()
+    .min(1, 'Selected photograph is empty.')
+    .max(10 * 1024 * 1024, 'Photograph exceeds the maximum allowed size of 10.0 MB.'),
+});
+
+export const candidatePhotoConfirmSchema = z.object({
+  storagePath: z.string().trim().min(5).max(320),
 });
 
 export const candidateApplicationSchema = z
@@ -168,7 +182,7 @@ export const candidateApplicationSchema = z
     matricNumber: matricNumberSchema,
     phone: z.string().trim().max(24).default(''),
     email: z.string().trim().max(160).default(''),
-    photoUrl: z.string().trim().max(3_200_000).nullable().optional(),
+    photoUrl: z.string().trim().max(15_000_000).nullable().optional(),
     photoPosition: photoPositionSchema.optional(),
     biography: z.string().trim().max(1500).default(''),
     educationalBackground: z.string().trim().max(1000).optional().default(''),

@@ -9,7 +9,11 @@ import {
   verifySessionToken,
 } from './src/server/crypto.ts';
 import { DomainError, electionEngine } from './src/server/engine.ts';
-import { uploadCandidatePassportPhoto } from './src/server/providers/candidateStorage.ts';
+import {
+  confirmCandidatePhotoSignedUpload,
+  createCandidatePhotoSignedUpload,
+  uploadCandidatePassportPhoto,
+} from './src/server/providers/candidateStorage.ts';
 import {
   fetchPublicCandidateDetail,
   fetchPublicCandidates,
@@ -42,6 +46,8 @@ import {
   candidateEligibilitySchema,
   candidateFlagCompletenessSchema,
   candidateInternalNoteSchema,
+  candidatePhotoConfirmSchema,
+  candidatePhotoSignedUrlSchema,
   candidatePhotoUploadSchema,
   candidatePublishSchema,
   candidateReviewSchema,
@@ -66,10 +72,23 @@ interface AuthedRequest extends Request {
 const ipBuckets = new Map<string, number[]>();
 const accountBuckets = new Map<string, number[]>();
 
+function pruneBucketMap(map: Map<string, number[]>, cutoffMs: number) {
+  if (map.size < 2000) return;
+  for (const [k, timestamps] of map.entries()) {
+    const active = timestamps.filter((ts) => ts >= cutoffMs);
+    if (active.length === 0) {
+      map.delete(k);
+    } else if (active.length !== timestamps.length) {
+      map.set(k, active);
+    }
+  }
+}
+
 function rateLimit(maxRequests: number, windowMs: number) {
   return (req: Request, res: Response, next: NextFunction) => {
     const key = `${req.ip || 'local'}:${req.path}`;
     const now = Date.now();
+    pruneBucketMap(ipBuckets, now - windowMs);
     const recent = (ipBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
     if (recent.length >= maxRequests) {
       res.status(429).json({
@@ -92,6 +111,7 @@ function rateLimitByAccount(maxRequests: number, windowMs: number) {
         : 'anon');
     const key = `${acct}:${req.path}`;
     const now = Date.now();
+    pruneBucketMap(accountBuckets, now - windowMs);
     const recent = (accountBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
     if (recent.length >= maxRequests) {
       res.status(429).json({
@@ -121,12 +141,13 @@ function parseCookieValue(cookieHeader: string | undefined, name: string): strin
   return null;
 }
 
-function emitSessionCookie(req: Request, res: Response, token: string, maxAgeSeconds = 6 * 60 * 60) {
-  const isSecure =
-    req.secure ||
-    req.headers['x-forwarded-proto'] === 'https' ||
-    process.env.NODE_ENV === 'production';
-  const sameSite = isSecure ? 'None' : 'Lax';
+function emitSessionCookie(req: Request, res: Response, token: string, maxAgeSeconds = 8 * 60 * 60) {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const isHttps = req.secure || forwardedProto === 'https';
+  const sameSite = isHttps ? 'None' : 'Lax';
   const attrs = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'HttpOnly',
@@ -134,7 +155,7 @@ function emitSessionCookie(req: Request, res: Response, token: string, maxAgeSec
     `Max-Age=${maxAgeSeconds}`,
     `SameSite=${sameSite}`,
   ];
-  if (isSecure) {
+  if (isHttps) {
     attrs.push('Secure');
     attrs.push('Partitioned');
   }
@@ -162,7 +183,11 @@ function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
       return;
     }
     let user = verifySessionToken(token);
-    if (!user && process.env.VERCEL && isSupabaseConfigured()) {
+    const shouldSyncRemote =
+      process.env.NODE_ENV !== 'test' &&
+      (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production') &&
+      isSupabaseConfigured();
+    if (!user && shouldSyncRemote) {
       await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
       user = verifySessionToken(token);
     }
@@ -174,7 +199,7 @@ function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
       user.kind === 'admin' &&
       !electionEngine.isAdminCredentialVersionValid(user.id, user.credentialVersion)
     ) {
-      if (process.env.VERCEL && isSupabaseConfigured()) {
+      if (shouldSyncRemote) {
         await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
       }
       if (!electionEngine.isAdminCredentialVersionValid(user.id, user.credentialVersion)) {
@@ -229,7 +254,7 @@ function handleError(res: Response, err: unknown) {
 export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   // Security headers (iframe-compatible)
   app.use((_req, res, next) => {
@@ -280,8 +305,12 @@ export function createApp() {
       req.method === 'PATCH' ||
       req.method === 'DELETE';
 
+    const shouldFlushRemoteSync =
+      (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production') &&
+      isSupabaseConfigured();
+
     if (isMutating && process.env.NODE_ENV !== 'test') {
-      if (process.env.VERCEL && isSupabaseConfigured()) {
+      if (shouldFlushRemoteSync) {
         const origJson = res.json.bind(res);
         res.json = ((body: unknown) => {
           if (res.statusCode < 400) {
@@ -387,7 +416,11 @@ export function createApp() {
         typeof req.query.electionId === 'string' && req.query.electionId.trim()
           ? req.query.electionId.trim()
           : undefined;
-      if (process.env.VERCEL && isSupabaseConfigured() && !isNormalizedDbEnabled()) {
+      if (
+        (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production') &&
+        isSupabaseConfigured() &&
+        !isNormalizedDbEnabled()
+      ) {
         await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
       }
       res.setHeader('Cache-Control', 'no-store');
@@ -411,7 +444,10 @@ export function createApp() {
   });
 
   app.get('/api/auth/admin/status', async (_req, res) => {
-    if (process.env.VERCEL && isSupabaseConfigured()) {
+    if (
+      (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production') &&
+      isSupabaseConfigured()
+    ) {
       await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
     }
     const status = electionEngine.getIntegrationStatus();
@@ -557,7 +593,10 @@ export function createApp() {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid passcode.' });
         return;
       }
-      if (process.env.VERCEL && isSupabaseConfigured()) {
+      if (
+        (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production') &&
+        isSupabaseConfigured()
+      ) {
         await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
       }
       res.json(electionEngine.claimAdminPasscode(parsed.data.passcode));
@@ -573,7 +612,10 @@ export function createApp() {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid credentials.' });
         return;
       }
-      if (process.env.VERCEL && isSupabaseConfigured()) {
+      if (
+        (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production') &&
+        isSupabaseConfigured()
+      ) {
         await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
       }
       const user = electionEngine.authenticateAdmin(parsed.data.email, parsed.data.passcode);
@@ -759,6 +801,67 @@ export function createApp() {
         }
         res.json(electionEngine.checkCandidateEligibility(req.sessionUser!.id, parsed.data));
       } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/candidate/photo-upload-url',
+    requireAuth(['candidate']),
+    rateLimit(20, 5 * 60 * 1000),
+    async (req: AuthedRequest, res) => {
+      try {
+        const parsed = candidatePhotoSignedUrlSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res
+            .status(400)
+            .json({ error: parsed.error.issues[0]?.message ?? 'Invalid photograph metadata.' });
+          return;
+        }
+        const target = await createCandidatePhotoSignedUpload({
+          studentId: req.sessionUser!.id,
+          mimeType: parsed.data.mimeType,
+          sizeBytes: parsed.data.sizeBytes,
+        });
+        if (!target) {
+          res.json({ mode: 'direct_data_uri' as const });
+          return;
+        }
+        res.json(target);
+      } catch (err) {
+        if (err instanceof Error && !(err instanceof DomainError)) {
+          res.status(400).json({ error: err.message });
+          return;
+        }
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/candidate/photo-upload/confirm',
+    requireAuth(['candidate']),
+    rateLimit(20, 5 * 60 * 1000),
+    async (req: AuthedRequest, res) => {
+      try {
+        const parsed = candidatePhotoConfirmSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res
+            .status(400)
+            .json({ error: parsed.error.issues[0]?.message ?? 'Invalid storage reference.' });
+          return;
+        }
+        const verified = await confirmCandidatePhotoSignedUpload({
+          studentId: req.sessionUser!.id,
+          storagePath: parsed.data.storagePath,
+        });
+        res.status(201).json(verified);
+      } catch (err) {
+        if (err instanceof Error && !(err instanceof DomainError)) {
+          res.status(400).json({ error: err.message });
+          return;
+        }
         handleError(res, err);
       }
     }
@@ -1439,8 +1542,24 @@ async function startServer() {
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/assets/') ||
+        req.path.startsWith('/src/assets/') ||
+        /\.[a-z0-9]{2,8}$/i.test(req.path)
+      ) {
+        res.status(404).send('Not found');
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    console.error('[DEPT-VOTE] Production dist directory not found at', distDir);
+    app.get('*', (_req, res) => {
+      res
+        .status(503)
+        .send('DEPT-VOTE frontend build is missing. Run "npm run build" before starting production.');
     });
   }
 

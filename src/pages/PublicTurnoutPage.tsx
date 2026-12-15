@@ -13,16 +13,18 @@ import { RegistrationCountdown } from '../components/RegistrationCountdown.tsx';
 import { apiFetch, formatDateTime } from '../lib/api.ts';
 import {
   ELECTION_STATUS_LABELS,
+  type AuthSessionUser,
   type Election,
   type PublicTurnoutReport,
 } from '../shared/types.ts';
 
 interface PublicTurnoutPageProps {
   elections: Election[];
+  sessionUser?: AuthSessionUser | null;
   onNavigate: (next: AppRoute) => void;
 }
 
-export function PublicTurnoutPage({ elections, onNavigate }: PublicTurnoutPageProps) {
+export function PublicTurnoutPage({ elections, sessionUser, onNavigate }: PublicTurnoutPageProps) {
   const [selectedElectionId, setSelectedElectionId] = useState<string>(elections[0]?.id ?? '');
   const [report, setReport] = useState<PublicTurnoutReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -162,8 +164,26 @@ export function PublicTurnoutPage({ elections, onNavigate }: PublicTurnoutPagePr
               serverTimeIso={report.serverTimeIso}
               label="Electronic Voting Window"
               variant="banner"
-              ctaLabel={report.electionStatus === 'voting_open' ? 'Vote Now' : 'Voter Portal'}
-              onActionClick={() => onNavigate({ page: 'login-student' })}
+              ctaLabel={
+                sessionUser
+                  ? report.electionStatus === 'voting_open'
+                    ? 'Vote Now'
+                    : 'Open My Portal'
+                  : report.electionStatus === 'voting_open'
+                    ? 'Vote Now'
+                    : 'Voter Login'
+              }
+              onActionClick={() =>
+                onNavigate(
+                  !sessionUser
+                    ? { page: 'login-student' }
+                    : sessionUser.kind === 'student'
+                      ? { page: 'portal-student' }
+                      : sessionUser.kind === 'candidate'
+                        ? { page: 'portal-candidate' }
+                        : { page: 'portal-admin' }
+                )
+              }
             />
 
             {/* 4-Column Bento KPI Strip */}

@@ -1,4 +1,4 @@
-import { ArrowUpRight, Menu, X } from 'lucide-react';
+import { ArrowUpRight, LogOut, Menu, User, X } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { useState, type ReactNode } from 'react';
 import type { AuthSessionUser } from '../shared/types.ts';
@@ -32,6 +32,7 @@ interface PublicLayoutProps {
   route: AppRoute;
   onNavigate: (next: AppRoute) => void;
   sessionUser: AuthSessionUser | null;
+  onLogout?: () => void;
   children: ReactNode;
 }
 
@@ -43,7 +44,13 @@ const PRIMARY_NAV: Array<{ label: string; target: AppRoute; match: AppRoute['pag
   { label: 'Results', target: { page: 'results' }, match: ['results', 'turnout', 'verify-receipt'] },
 ];
 
-export function PublicLayout({ route, onNavigate, sessionUser, children }: PublicLayoutProps) {
+export function PublicLayout({
+  route,
+  onNavigate,
+  sessionUser,
+  onLogout,
+  children,
+}: PublicLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handlePortalCta = () => {
@@ -115,15 +122,27 @@ export function PublicLayout({ route, onNavigate, sessionUser, children }: Publi
               })}
             </nav>
 
-            {/* Zone 3: 1 Primary CTA button */}
+            {/* Zone 3: Signed-in user indicator or Voter Login CTA */}
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handlePortalCta}
-                className="hidden sm:inline-flex items-center justify-center px-4.5 min-h-[40px] text-sm font-semibold text-white bg-nuesa-orange hover:bg-nuesa-orange-hover active:scale-[0.98] rounded-[var(--radius-control)] transition-[background-color,transform,box-shadow] duration-150 shadow-xs hover:shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {sessionUser ? 'Open Portal' : 'Voter Login'}
-              </button>
+              {sessionUser ? (
+                <button
+                  type="button"
+                  onClick={handlePortalCta}
+                  title={`Signed in as ${sessionUser.fullName} — Open My Portal`}
+                  className="hidden sm:inline-flex items-center gap-2 px-3.5 min-h-[40px] text-sm font-semibold text-nuesa-charcoal bg-nuesa-surface hover:bg-white border border-nuesa-border hover:border-nuesa-charcoal active:scale-[0.98] rounded-[var(--radius-control)] transition-[background-color,border-color,transform] duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <User className="w-4 h-4 text-nuesa-orange shrink-0" />
+                  <span className="truncate max-w-[180px]">{sessionUser.fullName}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handlePortalCta}
+                  className="hidden sm:inline-flex items-center justify-center px-4.5 min-h-[40px] text-sm font-semibold text-white bg-nuesa-orange hover:bg-nuesa-orange-hover active:scale-[0.98] rounded-[var(--radius-control)] transition-[background-color,transform,box-shadow] duration-150 shadow-xs hover:shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Voter Login
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
@@ -168,34 +187,67 @@ export function PublicLayout({ route, onNavigate, sessionUser, children }: Publi
                     </button>
                   );
                 })}
-                <div className="pt-3 mt-3 border-t border-nuesa-border grid grid-cols-1 gap-2">
-                  <button
-                    type="button"
-                    onClick={handlePortalCta}
-                    className="w-full min-h-[44px] px-4 text-sm font-semibold text-white bg-nuesa-orange hover:bg-nuesa-orange-hover rounded-[var(--radius-control)] transition-colors cursor-pointer"
-                  >
-                    {sessionUser ? 'Open Portal' : 'Student / Voter Login'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onNavigate({ page: 'login-candidate' });
-                    }}
-                    className="w-full min-h-[44px] px-4 text-sm font-medium text-nuesa-charcoal bg-white hover:bg-nuesa-surface border border-nuesa-border rounded-[var(--radius-control)] transition-colors cursor-pointer"
-                  >
-                    Candidate Portal Login
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onNavigate({ page: 'login-admin' });
-                    }}
-                    className="w-full min-h-[44px] px-4 text-sm font-medium text-nuesa-muted hover:text-nuesa-charcoal hover:bg-nuesa-surface border border-nuesa-border rounded-[var(--radius-control)] transition-colors cursor-pointer"
-                  >
-                    Election Officer Login
-                  </button>
+                <div className="pt-3 mt-3 border-t border-nuesa-border space-y-2">
+                  {sessionUser ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handlePortalCta}
+                        className="w-full min-h-[44px] px-4 text-sm font-semibold text-nuesa-charcoal bg-nuesa-surface hover:bg-nuesa-cream border border-nuesa-border rounded-[var(--radius-control)] transition-colors cursor-pointer inline-flex items-center justify-between gap-2"
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <User className="w-4 h-4 text-nuesa-orange shrink-0" />
+                          <span className="truncate">{sessionUser.fullName}</span>
+                        </span>
+                        <span className="text-xs text-nuesa-orange shrink-0">My Portal</span>
+                      </button>
+                      {onLogout && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            onLogout();
+                          }}
+                          className="w-full min-h-[44px] px-4 text-xs font-medium text-nuesa-muted hover:text-nuesa-charcoal inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          Sign Out
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handlePortalCta}
+                        className="w-full min-h-[44px] px-4 text-sm font-semibold text-white bg-nuesa-orange hover:bg-nuesa-orange-hover rounded-[var(--radius-control)] transition-colors cursor-pointer"
+                      >
+                        Voter Login
+                      </button>
+                      <div className="flex items-center justify-between px-1 pt-1 text-xs text-nuesa-muted">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            onNavigate({ page: 'login-candidate' });
+                          }}
+                          className="py-2 hover:text-nuesa-charcoal transition-colors cursor-pointer"
+                        >
+                          Candidate Login
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            onNavigate({ page: 'login-admin' });
+                          }}
+                          className="py-2 hover:text-nuesa-charcoal transition-colors cursor-pointer"
+                        >
+                          Officer Login
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </motion.div>
             )}
@@ -206,14 +258,14 @@ export function PublicLayout({ route, onNavigate, sessionUser, children }: Publi
           <PageTransition routeKey={routeKey}>{children}</PageTransition>
         </main>
 
-        {/* Clean editorial institutional footer exposing all public pages */}
+        {/* Streamlined institutional footer */}
         <footer className="relative border-t border-nuesa-border bg-editorial-soft no-print">
           <div
             aria-hidden="true"
             className="h-[2px] w-full bg-gradient-to-r from-transparent via-nuesa-orange/35 to-transparent"
           />
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-10">
-            <div className="lg:col-span-4 space-y-4">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-14 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-10">
+            <div className="lg:col-span-5 space-y-4">
               <div className="flex items-center gap-2.5">
                 <NuesaLogo size={36} />
                 <div>
@@ -234,17 +286,18 @@ export function PublicLayout({ route, onNavigate, sessionUser, children }: Publi
               </p>
             </div>
 
-            <div className="lg:col-span-2 lg:col-start-6">
+            <div className="lg:col-span-3 lg:col-start-7">
               <h3 className="font-display text-xs font-semibold uppercase tracking-[0.08em] text-nuesa-charcoal mb-4">
-                Public Info
+                Explore
               </h3>
               <ul className="space-y-2.5 text-sm text-nuesa-muted">
                 {[
-                  ['Home', { page: 'home' }],
-                  ['About DEPT-VOTE', { page: 'about' }],
                   ['Election Information', { page: 'election-info' }],
-                  ['Faculty Information', { page: 'faculty' }],
-                  ['Departments', { page: 'departments' }],
+                  ['Candidates Directory', { page: 'candidates' }],
+                  ['Election Guidelines', { page: 'guidelines' }],
+                  ['Announcements', { page: 'announcements' }],
+                  ['Live Voter Turnout', { page: 'turnout' }],
+                  ['Published Results', { page: 'results' }],
                 ].map(([label, target]) => (
                   <li key={label as string}>
                     <button
@@ -261,15 +314,10 @@ export function PublicLayout({ route, onNavigate, sessionUser, children }: Publi
 
             <div className="lg:col-span-3">
               <h3 className="font-display text-xs font-semibold uppercase tracking-[0.08em] text-nuesa-charcoal mb-4">
-                Transparency & Support
+                Portals &amp; Support
               </h3>
               <ul className="space-y-2.5 text-sm text-nuesa-muted">
                 {[
-                  ['Candidates Directory', { page: 'candidates' }],
-                  ['Election Guidelines', { page: 'guidelines' }],
-                  ['Announcements', { page: 'announcements' }],
-                  ['Live Voter Turnout', { page: 'turnout' }],
-                  ['Published Results', { page: 'results' }],
                   ['Verify Ballot Receipt', { page: 'verify-receipt' }],
                   ['Contact & Help Desk', { page: 'contact' }],
                 ].map(([label, target]) => (
@@ -283,30 +331,49 @@ export function PublicLayout({ route, onNavigate, sessionUser, children }: Publi
                     </button>
                   </li>
                 ))}
-              </ul>
-            </div>
-
-            <div className="lg:col-span-2">
-              <h3 className="font-display text-xs font-semibold uppercase tracking-[0.08em] text-nuesa-charcoal mb-4">
-                Portals
-              </h3>
-              <ul className="space-y-2.5 text-sm text-nuesa-muted">
-                {[
-                  ['Student / Voter', { page: 'login-student' }],
-                  ['Candidate Portal', { page: 'login-candidate' }],
-                  ['Election Officer', { page: 'login-admin' }],
-                ].map(([label, target]) => (
-                  <li key={label as string}>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(target as AppRoute)}
-                      className="group inline-flex items-center gap-1 hover:text-nuesa-orange transition-colors cursor-pointer py-0.5 text-left"
-                    >
-                      <span>{label as string}</span>
-                      <ArrowUpRight className="w-3.5 h-3.5 opacity-50 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100" />
-                    </button>
-                  </li>
-                ))}
+                {sessionUser ? (
+                  <>
+                    <li>
+                      <button
+                        type="button"
+                        onClick={handlePortalCta}
+                        className="group inline-flex items-center gap-1.5 text-nuesa-charcoal font-medium hover:text-nuesa-orange transition-colors cursor-pointer py-0.5 text-left"
+                      >
+                        <User className="w-3.5 h-3.5 text-nuesa-orange shrink-0" />
+                        <span className="truncate max-w-[200px]">{sessionUser.fullName}</span>
+                      </button>
+                    </li>
+                    {onLogout && (
+                      <li>
+                        <button
+                          type="button"
+                          onClick={onLogout}
+                          className="inline-flex items-center gap-1.5 hover:text-nuesa-charcoal transition-colors cursor-pointer py-0.5 text-left"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Sign Out</span>
+                        </button>
+                      </li>
+                    )}
+                  </>
+                ) : (
+                  [
+                    ['Voter Login', { page: 'login-student' }],
+                    ['Candidate Login', { page: 'login-candidate' }],
+                    ['Officer Login', { page: 'login-admin' }],
+                  ].map(([label, target]) => (
+                    <li key={label as string}>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(target as AppRoute)}
+                        className="group inline-flex items-center gap-1 hover:text-nuesa-orange transition-colors cursor-pointer py-0.5 text-left"
+                      >
+                        <span>{label as string}</span>
+                        <ArrowUpRight className="w-3.5 h-3.5 opacity-50 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100" />
+                      </button>
+                    </li>
+                  ))
+                )}
               </ul>
             </div>
           </div>

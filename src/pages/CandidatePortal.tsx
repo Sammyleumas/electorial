@@ -6,7 +6,6 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Eye,
   FileText,
   History,
   LayoutDashboard,
@@ -15,8 +14,6 @@ import {
   Plus,
   Save,
   Settings,
-  ShieldCheck,
-  Trash2,
   Upload,
   User,
   X,
@@ -49,13 +46,10 @@ type PortalTab =
   | 'settings';
 
 const WIZARD_STEPS = [
-  { num: 1, short: 'Verify', title: 'Student Verification' },
-  { num: 2, short: 'Contact', title: 'Contact Information' },
-  { num: 3, short: 'Photo', title: 'Passport Photograph' },
-  { num: 4, short: 'Position', title: 'Electoral Position' },
-  { num: 5, short: 'Biography', title: 'Biography & Leadership' },
-  { num: 6, short: 'Manifesto', title: 'Structured Manifesto' },
-  { num: 7, short: 'Review', title: 'Declaration & Submit' },
+  { num: 1, short: 'Position & Contact', title: 'Position & Contact' },
+  { num: 2, short: 'Photo', title: 'Passport Photograph' },
+  { num: 3, short: 'Manifesto', title: 'Profile & Manifesto' },
+  { num: 4, short: 'Submit', title: 'Review & Submit' },
 ];
 
 const EMPTY_SECTIONS: ManifestoSections = {
@@ -69,16 +63,6 @@ const EMPTY_SECTIONS: ManifestoSections = {
   accountability: '',
   implementationStrategy: '',
 };
-
-const MANIFESTO_FIELD_META: Array<{ key: keyof ManifestoSections; label: string; placeholder: string }> = [
-  { key: 'vision', label: 'Vision', placeholder: 'Your long-term vision for the Engineering Faculty and student body.' },
-  { key: 'mission', label: 'Mission', placeholder: 'How your office will serve students throughout the academic session.' },
-  { key: 'mainObjectives', label: 'Main Objectives', placeholder: 'Core measurable targets you intend to accomplish.' },
-  { key: 'proposedInitiatives', label: 'Proposed Initiatives', placeholder: 'Concrete programmes, workshops, or projects.' },
-  { key: 'academics', label: 'Academic Development', placeholder: 'Tutorials, digital study archives, lab access, and SIWES channels.' },
-  { key: 'departmentalDevelopment', label: 'Departmental Development', placeholder: 'Collaboration across all six Engineering departments.' },
-  { key: 'implementationStrategy', label: 'Implementation Strategy', placeholder: 'Realistic timeline, resources, and committee coordination.' },
-];
 
 function statusTone(status: CandidateApplicationStatus): 'success' | 'accent' | 'warning' | 'danger' | 'neutral' {
   switch (status) {
@@ -137,7 +121,7 @@ export function CandidatePortal({
   const [eligibility, setEligibility] = useState<CandidateEligibilityCheck | null>(null);
   const [verifying, setVerifying] = useState(false);
 
-  const [phone, setPhone] = useState('+2348030000000');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState(user.email);
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [photoPosition, setPhotoPosition] = useState<PhotoPosition>({ x: 50, y: 30, zoom: 1 });
@@ -152,14 +136,12 @@ export function CandidatePortal({
   const [previousResponsibilities, setPreviousResponsibilities] = useState('');
   const [achievements, setAchievements] = useState<string[]>(['']);
 
-  const [campaignStatement, setCampaignStatement] = useState('');
   const [manifestoSummary, setManifestoSummary] = useState('');
   const [manifestoFull, setManifestoFull] = useState('');
   const [manifestoSections, setManifestoSections] = useState<ManifestoSections>({ ...EMPTY_SECTIONS });
   const [plans, setPlans] = useState<string[]>(['']);
-  const [manifestoPreview, setManifestoPreview] = useState(false);
 
-  const [declChecks, setDeclChecks] = useState([false, false, false, false, false]);
+  const [declAccepted, setDeclAccepted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lastAutosavedAt, setLastAutosavedAt] = useState<string | null>(null);
   const [submittedConfirmation, setSubmittedConfirmation] = useState<CandidateApplication | null>(null);
@@ -200,7 +182,7 @@ export function CandidatePortal({
           },
         });
         setEligibility(res);
-        if (res.student?.verifiedPhone && phone === '+2348030000000') {
+        if (res.student?.verifiedPhone && !phone) {
           setPhone(res.student.verifiedPhone);
         }
         if (res.student?.verifiedEmail && !email) {
@@ -246,7 +228,7 @@ export function CandidatePortal({
     setRevisionSummary('');
     setStep(1);
     setMatricInput(user.matricNumber ?? '');
-    setPhone(eligibility?.student?.verifiedPhone ?? '+2348030000000');
+    setPhone(eligibility?.student?.verifiedPhone ?? '');
     setEmail(user.email);
     setPhotoUrl(null);
     setPhotoPosition({ x: 50, y: 30, zoom: 1 });
@@ -256,12 +238,11 @@ export function CandidatePortal({
     setLeadershipExperience('');
     setPreviousResponsibilities('');
     setAchievements(['']);
-    setCampaignStatement('');
     setManifestoSummary('');
     setManifestoFull('');
     setManifestoSections({ ...EMPTY_SECTIONS });
     setPlans(['']);
-    setDeclChecks([false, false, false, false, false]);
+    setDeclAccepted(false);
     setSubmittedConfirmation(null);
     setLastAutosavedAt(null);
     setError(null);
@@ -287,16 +268,15 @@ export function CandidatePortal({
     setLeadershipExperience(app.leadershipExperience);
     setPreviousResponsibilities(app.previousResponsibilities ?? '');
     setAchievements(app.achievements && app.achievements.length > 0 ? [...app.achievements] : ['']);
-    setCampaignStatement(app.campaignStatement ?? '');
     setManifestoSummary(app.manifestoSummary);
     setManifestoFull(app.manifestoFull);
     setManifestoSections({ ...EMPTY_SECTIONS, ...(app.manifestoSections ?? {}) });
     setPlans(app.proposedPlans.length > 0 ? [...app.proposedPlans] : ['']);
-    setDeclChecks([false, false, false, false, false]);
+    setDeclAccepted(false);
     setSubmittedConfirmation(null);
     setError(null);
     setSuccess(null);
-    setStep(revMode ? 5 : 2);
+    setStep(revMode ? 3 : 1);
     autosaveDirtyRef.current = false;
     setTab('apply');
   };
@@ -314,13 +294,13 @@ export function CandidatePortal({
     educationalBackground,
     previousResponsibilities,
     achievements: achievements.map((a) => a.trim()).filter(Boolean),
-    campaignStatement,
+    campaignStatement: '',
     manifestoSummary,
     manifestoFull,
     manifestoSections,
     proposedPlans: plans.map((p) => p.trim()).filter(Boolean),
     leadershipExperience,
-    declarationAccepted: declChecks.every(Boolean),
+    declarationAccepted: declAccepted,
     revisionSummary,
     submitNow,
   });
@@ -332,10 +312,16 @@ export function CandidatePortal({
 
   // Gentle debounced autosave for drafts only (never auto-submits!)
   useEffect(() => {
-    if (tab !== 'apply' || isRevisionMode || submittedConfirmation || !positionId || !eligibility?.registrationOpen) {
+    if (
+      tab !== 'apply' ||
+      isRevisionMode ||
+      submittedConfirmation ||
+      !positionId ||
+      !eligibility?.registrationOpen ||
+      !autosaveDirtyRef.current
+    ) {
       return;
     }
-    if (!autosaveDirtyRef.current) return;
     const timer = window.setTimeout(async () => {
       if (!autosaveDirtyRef.current || saving) return;
       try {
@@ -351,54 +337,146 @@ export function CandidatePortal({
       }
     }, 4500);
     return () => window.clearTimeout(timer);
-  });
+  }, [
+    tab,
+    isRevisionMode,
+    submittedConfirmation,
+    positionId,
+    eligibility?.registrationOpen,
+    saving,
+    editingAppId,
+    matricInput,
+    phone,
+    email,
+    photoUrl,
+    photoPosition,
+    biography,
+    educationalBackground,
+    previousResponsibilities,
+    achievements,
+    manifestoSummary,
+    manifestoFull,
+    manifestoSections,
+    plans,
+    leadershipExperience,
+    declAccepted,
+    revisionSummary,
+  ]);
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
     if (!file) return;
     setError(null);
+    setSuccess(null);
+
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
       setError('Invalid file type. Only JPG, JPEG, PNG, or WebP passport photographs are allowed.');
       return;
     }
-    const maxKb = activeElection.settings.maxCandidatePhotoKb ?? 2048;
+    const maxKb = Math.max(activeElection.settings.maxCandidatePhotoKb ?? 10240, 10240);
     if (file.size > maxKb * 1024) {
       setError(`Photograph exceeds maximum allowed size of ${(maxKb / 1024).toFixed(1)} MB.`);
       return;
     }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      if (typeof reader.result !== 'string') return;
-      setUploadingPhoto(true);
-      try {
-        const uploaded = await apiFetch<{ photoUrl: string; storageMode: string }>(
-          '/api/candidate/photo-upload',
-          {
-            method: 'POST',
-            body: { dataUri: reader.result, fileName: file.name },
+
+    const uploadViaDataUri = () =>
+      new Promise<{ photoUrl: string; storageMode: string }>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Unable to read the selected photograph file.'));
+        reader.onload = async () => {
+          if (typeof reader.result !== 'string') {
+            reject(new Error('Unable to read the selected photograph file.'));
+            return;
           }
-        );
-        setPhotoUrl(uploaded.photoUrl);
-        markDirty();
-        setSuccess(
-          uploaded.storageMode === 'supabase_storage'
-            ? 'Passport photograph validated and uploaded to secure private storage.'
-            : 'Passport photograph validated (MIME + binary header verified).'
-        );
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to upload photograph.');
-      } finally {
-        setUploadingPhoto(false);
+          try {
+            const uploaded = await apiFetch<{ photoUrl: string; storageMode: string }>(
+              '/api/candidate/photo-upload',
+              {
+                method: 'POST',
+                body: { dataUri: reader.result, fileName: file.name },
+              }
+            );
+            resolve(uploaded);
+          } catch (err) {
+            reject(err);
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+
+    setUploadingPhoto(true);
+    try {
+      let uploaded: { photoUrl: string; storageMode: string };
+      const target = await apiFetch<
+        | { mode: 'signed_upload'; signedUrl: string; storagePath: string }
+        | { mode: 'direct_data_uri' }
+      >('/api/candidate/photo-upload-url', {
+        method: 'POST',
+        body: {
+          fileName: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+        },
+      });
+
+      if (target.mode === 'signed_upload') {
+        try {
+          const putRes = await fetch(target.signedUrl, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': file.type,
+              'x-upsert': 'false',
+            },
+            body: file,
+          });
+          if (!putRes.ok) {
+            const errBody = await putRes.text().catch(() => '');
+            throw new Error(
+              errBody
+                ? `Storage rejected upload (${putRes.status}): ${errBody.slice(0, 160)}`
+                : `Storage rejected upload (HTTP ${putRes.status}).`
+            );
+          }
+          uploaded = await apiFetch<{ photoUrl: string; storageMode: string }>(
+            '/api/candidate/photo-upload/confirm',
+            {
+              method: 'POST',
+              body: { storagePath: target.storagePath },
+            }
+          );
+        } catch (signedErr) {
+          // If direct PUT fails (e.g. restrictive network) and file fits base64 serverless payload, try server upload fallback
+          if (file.size <= 2_800_000) {
+            uploaded = await uploadViaDataUri();
+          } else {
+            throw signedErr;
+          }
+        }
+      } else {
+        uploaded = await uploadViaDataUri();
       }
-    };
-    reader.readAsDataURL(file);
+
+      setPhotoUrl(uploaded.photoUrl);
+      markDirty();
+      setSuccess(
+        uploaded.storageMode === 'supabase_storage'
+          ? 'Passport photograph validated and uploaded to secure private storage.'
+          : 'Passport photograph validated (MIME + binary header verified).'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to upload photograph.');
+    } finally {
+      setUploadingPhoto(false);
+    }
   };
 
   const handleSave = async (submitNow: boolean) => {
     setError(null);
     setSuccess(null);
-    if (submitNow && !declChecks.every(Boolean)) {
-      setError('Please check all five declaration statements before final submission.');
+    if (submitNow && !declAccepted) {
+      setError('Please confirm the declaration checkbox before submitting.');
       return;
     }
     setSaving(true);
@@ -455,7 +533,7 @@ export function CandidatePortal({
     { id: 'settings', label: 'Account Settings', icon: Settings },
   ];
 
-  const allDeclarationsAccepted = declChecks.every(Boolean);
+  const allDeclarationsAccepted = declAccepted;
 
   return (
     <div className="min-h-screen flex bg-[#F7F7F5] text-[#242424]">
@@ -760,17 +838,17 @@ export function CandidatePortal({
                     <div>
                       <h1 className="text-xl font-bold text-[#242424]">
                         {isRevisionMode
-                          ? 'Controlled Application Revision'
+                          ? 'Revise Application'
                           : editingAppId
                             ? 'Continue Draft Application'
-                            : 'Candidate Nomination Application'}
+                            : 'Candidate Nomination'}
                       </h1>
                       <p className="text-xs text-[#5C5C58]">
-                        Step {step} of 7 · {WIZARD_STEPS[step - 1].title}
+                        Step {step} of 4 · {WIZARD_STEPS[step - 1].title}
                       </p>
                     </div>
                     <div className="text-xs text-[#5C5C58] font-mono tabular-nums">
-                      {lastAutosavedAt ? `Draft saved at ${lastAutosavedAt}` : isRevisionMode ? 'Revision tracked' : 'Autosave enabled'}
+                      {lastAutosavedAt ? `Saved at ${lastAutosavedAt}` : isRevisionMode ? 'Revision mode' : 'Draft'}
                     </div>
                   </div>
 
@@ -783,7 +861,7 @@ export function CandidatePortal({
 
                   {/* Progress Stepper */}
                   <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 overflow-x-auto">
-                    <ol className="flex items-center justify-between gap-2 min-w-[540px]">
+                    <ol className="flex items-center justify-between gap-2 min-w-[460px]">
                       {WIZARD_STEPS.map((s) => {
                         const isActive = s.num === step;
                         const isDone = s.num < step;
@@ -821,169 +899,179 @@ export function CandidatePortal({
 
                   {/* Step Content */}
                   <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 sm:p-8 space-y-6">
-                    {/* STEP 1: Student Verification */}
+                    {/* STEP 1: Position & Contact */}
                     {step === 1 && (
-                      <div className="space-y-5">
-                        <div>
-                          <h2 className="text-lg font-bold text-[#242424]">Step 1 — Official Student Verification</h2>
-                          <p className="text-xs text-[#5C5C58] mt-1">
-                            Your full name, faculty, department, and academic level are retrieved authoritatively from the Engineering Faculty student register and cannot be edited from the browser.
-                          </p>
+                      <div className="space-y-6">
+                        <div className="p-4 bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                          <div>
+                            <p className="font-semibold text-sm text-[#242424]">
+                              {eligibility?.student?.fullName ?? user.fullName}
+                            </p>
+                            <p className="font-mono text-[#5C5C58] mt-0.5">
+                              {matricInput} · {eligibility?.student?.departmentName ?? user.departmentName} ·{' '}
+                              {eligibility?.student?.academicLevel ?? user.academicLevel} Level
+                            </p>
+                          </div>
+                          {verifying ? (
+                            <span className="text-[#5C5C58]">Checking eligibility…</span>
+                          ) : eligibility?.eligible ? (
+                            <StatusText tone="success" label="Eligible to Apply" />
+                          ) : eligibility ? (
+                            <StatusText tone="danger" label="Action Needed" />
+                          ) : null}
                         </div>
 
-                        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
-                          <div className="flex-1">
-                            <label className="block text-xs font-medium text-[#242424] mb-1">
-                              Matriculation Number
-                            </label>
-                            <input
-                              value={matricInput}
-                              onChange={(e) => setMatricInput(e.target.value)}
-                              placeholder="e.g. ENG/COE/2022/006"
-                              className="w-full px-3 py-2 text-sm font-mono border border-[#E5E5E2] rounded-md"
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            disabled={verifying}
-                            onClick={() => verifyEligibility(matricInput)}
-                            className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#242424] hover:bg-black disabled:opacity-50 rounded-md cursor-pointer"
-                          >
-                            {verifying ? 'Verifying…' : 'Verify Against Register'}
-                          </button>
-                        </div>
-
-                        {eligibility?.student && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg text-xs">
-                            <div>
-                              <span className="text-[#5C5C58]">Official Full Name (read-only)</span>
-                              <p className="font-semibold text-sm text-[#242424] mt-0.5">
-                                {eligibility.student.fullName}
-                              </p>
-                            </div>
-                            <div>
-                              <span className="text-[#5C5C58]">Faculty (read-only)</span>
-                              <p className="font-semibold text-sm text-[#242424] mt-0.5">
-                                {eligibility.student.facultyName}
-                              </p>
-                            </div>
-                            <div>
-                              <span className="text-[#5C5C58]">Department (read-only)</span>
-                              <p className="font-semibold text-sm text-[#242424] mt-0.5">
-                                {eligibility.student.departmentName} ({eligibility.student.departmentCode})
-                              </p>
-                            </div>
-                            <div>
-                              <span className="text-[#5C5C58]">Academic Level (read-only)</span>
-                              <p className="font-mono font-semibold text-sm text-[#242424] mt-0.5 tabular-nums">
-                                {eligibility.student.academicLevel} Level
-                              </p>
-                            </div>
-                          </div>
-                        )}
-
-                        {eligibility && (
-                          <div className="space-y-2">
-                            <p className="text-xs font-semibold text-[#242424]">Server-Side Eligibility Checks</p>
-                            <ul className="divide-y divide-[#E5E5E2] border border-[#E5E5E2] rounded-md">
-                              {eligibility.checks.map((c) => (
+                        {eligibility && !eligibility.eligible && (
+                          <ul className="divide-y divide-[#E5E5E2] border border-[#E5E5E2] rounded-md">
+                            {eligibility.checks
+                              .filter((c) => !c.passed)
+                              .map((c) => (
                                 <li key={c.key} className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs">
                                   <div>
                                     <p className="font-medium text-[#242424]">{c.label}</p>
                                     <p className="text-[#5C5C58] mt-0.5">{c.message}</p>
                                   </div>
-                                  <StatusText tone={c.passed ? 'success' : 'danger'} label={c.passed ? 'Passed' : 'Blocked'} />
+                                  <StatusText tone="danger" label="Blocked" />
                                 </li>
                               ))}
-                            </ul>
-                          </div>
+                          </ul>
                         )}
+
+                        <div className="space-y-3">
+                          <h2 className="text-base font-bold text-[#242424]">1. Choose Position</h2>
+                          {isRevisionMode && (
+                            <p className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#D97706]/30 rounded-md p-3">
+                              Position cannot be changed while revising a submitted application.
+                            </p>
+                          )}
+                          <div className="grid grid-cols-1 gap-2.5">
+                            {positions.map((pos) => {
+                              const selected = positionId === pos.id;
+                              const levelEligible = (user.academicLevel ?? 0) >= pos.minLevel;
+                              const existingDup = applications.find(
+                                (a) =>
+                                  a.electionId === activeElection.id &&
+                                  a.positionId === pos.id &&
+                                  a.id !== editingAppId &&
+                                  a.status !== 'withdrawn' &&
+                                  a.status !== 'draft'
+                              );
+                              const disabled = isRevisionMode || !levelEligible || Boolean(existingDup);
+                              return (
+                                <button
+                                  key={pos.id}
+                                  type="button"
+                                  disabled={disabled}
+                                  onClick={() => {
+                                    setPositionId(pos.id);
+                                    markDirty();
+                                    verifyEligibility(matricInput, pos.id);
+                                  }}
+                                  className={`text-left p-3.5 border rounded-lg transition-colors ${
+                                    selected
+                                      ? 'border-[#E7742B] bg-[#FFF8F4]'
+                                      : disabled
+                                        ? 'border-[#E5E5E2] bg-[#F7F7F5] opacity-60 cursor-not-allowed'
+                                        : 'border-[#E5E5E2] hover:border-[#242424] cursor-pointer'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-bold text-sm text-[#242424]">{pos.title}</span>
+                                    <span className="text-xs font-mono tabular-nums text-[#5C5C58]">
+                                      Min {pos.minLevel}L ·{' '}
+                                      {existingDup ? (
+                                        <StatusText tone="danger" label={`Applied (${existingDup.applicationReference})`} />
+                                      ) : levelEligible ? (
+                                        <StatusText tone="success" label="Eligible" />
+                                      ) : (
+                                        <StatusText tone="danger" label="Level requirement not met" />
+                                      )}
+                                    </span>
+                                  </div>
+                                  {pos.description && (
+                                    <p className="mt-1 text-xs text-[#5C5C58]">{pos.description}</p>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="space-y-3 pt-2 border-t border-[#E5E5E2]">
+                          <h2 className="text-base font-bold text-[#242424]">2. Contact Details</h2>
+                          <p className="text-xs text-[#5C5C58]">
+                            Kept private for screening updates and never shown publicly.
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                              <label className="block text-xs font-medium text-[#242424] mb-1">
+                                Phone Number <span className="text-[#B91C1C]">*</span>
+                              </label>
+                              <input
+                                type="tel"
+                                value={phone}
+                                onChange={(e) => {
+                                  setPhone(e.target.value);
+                                  markDirty();
+                                }}
+                                placeholder="+2348030000000"
+                                className="w-full px-3 py-2 text-sm font-mono border border-[#E5E5E2] rounded-md"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-medium text-[#242424] mb-1">
+                                Email Address <span className="text-[#B91C1C]">*</span>
+                              </label>
+                              <input
+                                type="email"
+                                value={email}
+                                onChange={(e) => {
+                                  setEmail(e.target.value);
+                                  markDirty();
+                                }}
+                                placeholder="you@example.com"
+                                className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
+                              />
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     )}
 
-                    {/* STEP 2: Contact Information */}
+                    {/* STEP 2: Passport Photograph */}
                     {step === 2 && (
                       <div className="space-y-5">
                         <div>
-                          <h2 className="text-lg font-bold text-[#242424]">Step 2 — Private Contact Information</h2>
+                          <h2 className="text-lg font-bold text-[#242424]">Passport Photograph</h2>
                           <p className="text-xs text-[#5C5C58] mt-1">
-                            Used strictly by the Electoral Committee for screening notices and decision notifications. Never published on the public Candidates Directory.
-                          </p>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <div>
-                            <label className="block text-xs font-medium text-[#242424] mb-1">
-                              Phone Number <span className="text-[#B91C1C]">*</span>
-                            </label>
-                            <input
-                              type="tel"
-                              value={phone}
-                              onChange={(e) => {
-                                setPhone(e.target.value);
-                                markDirty();
-                              }}
-                              placeholder="+2348030000000"
-                              className="w-full px-3 py-2 text-sm font-mono border border-[#E5E5E2] rounded-md"
-                            />
-                            <p className="text-[11px] text-[#5C5C58] mt-1">Include country code for SMS alerts when configured.</p>
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-[#242424] mb-1">
-                              Email Address <span className="text-[#B91C1C]">*</span>
-                            </label>
-                            <input
-                              type="email"
-                              value={email}
-                              onChange={(e) => {
-                                setEmail(e.target.value);
-                                markDirty();
-                              }}
-                              placeholder="you@example.com"
-                              className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                            />
-                            <p className="text-[11px] text-[#5C5C58] mt-1">Official screening updates will be dispatched here.</p>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* STEP 3: Candidate Photograph */}
-                    {step === 3 && (
-                      <div className="space-y-5">
-                        <div>
-                          <h2 className="text-lg font-bold text-[#242424]">Step 3 — Candidate Passport Photograph</h2>
-                          <p className="text-xs text-[#5C5C58] mt-1">
-                            Upload a clear, recent passport photograph (JPG, JPEG, PNG, or WebP; max{' '}
-                            {((activeElection.settings.maxCandidatePhotoKb ?? 2048) / 1024).toFixed(1)} MB). Executable and spoofed files are rejected server-side.
+                            Upload a clear, recent passport photo (JPG, PNG, or WebP; max{' '}
+                            {(Math.max(activeElection.settings.maxCandidatePhotoKb ?? 10240, 10240) / 1024).toFixed(0)} MB).
                           </p>
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
-                          <div className="md:col-span-5 space-y-3">
-                            <div className="w-56 aspect-square border border-[#E5E5E2] rounded-lg overflow-hidden bg-[#F7F7F5] relative">
-                              {photoUrl ? (
-                                <img
-                                  src={photoUrl}
-                                  alt="Passport preview"
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover"
-                                  style={{
-                                    objectPosition: `${photoPosition.x}% ${photoPosition.y}%`,
-                                    transform: `scale(${photoPosition.zoom})`,
-                                  }}
-                                />
-                              ) : (
-                                <CandidatePortrait
-                                  name={user.fullName}
-                                  departmentCode={user.departmentCode ?? 'ENG'}
-                                  photoUrl={null}
-                                />
-                              )}
-                            </div>
+                        <div className="flex flex-col sm:flex-row items-start gap-6">
+                          <div className="w-48 aspect-square border border-[#E5E5E2] rounded-lg overflow-hidden bg-[#F7F7F5] shrink-0">
+                            {photoUrl ? (
+                              <img
+                                src={photoUrl}
+                                alt="Passport preview"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover object-top"
+                              />
+                            ) : (
+                              <CandidatePortrait
+                                name={user.fullName}
+                                departmentCode={user.departmentCode ?? 'ENG'}
+                                photoUrl={null}
+                              />
+                            )}
+                          </div>
+
+                          <div className="space-y-3">
                             <div className="flex flex-wrap gap-2">
-                              <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer">
+                              <label className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer">
                                 <Upload className="w-3.5 h-3.5" />
-                                {uploadingPhoto ? 'Validating…' : photoUrl ? 'Replace Photo' : 'Upload Photograph'}
+                                {uploadingPhoto ? 'Uploading…' : photoUrl ? 'Replace Photo' : 'Upload Photograph'}
                                 <input
                                   type="file"
                                   accept="image/jpeg,image/png,image/webp"
@@ -999,160 +1087,34 @@ export function CandidatePortal({
                                     setPhotoUrl(null);
                                     markDirty();
                                   }}
-                                  className="px-3 py-2 text-xs font-medium text-[#B91C1C] border border-[#B91C1C]/30 rounded-md cursor-pointer"
+                                  className="px-3.5 py-2.5 text-xs font-medium text-[#B91C1C] border border-[#B91C1C]/30 rounded-md cursor-pointer"
                                 >
                                   Remove
                                 </button>
                               )}
                             </div>
-                          </div>
-
-                          <div className="md:col-span-7 space-y-4 bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg p-4">
-                            <p className="text-xs font-semibold text-[#242424]">Crop & Framing Controls</p>
-                            <div className="space-y-3 text-xs">
-                              <label className="block">
-                                <span className="flex justify-between text-[#5C5C58] mb-1">
-                                  <span>Horizontal Position (X)</span>
-                                  <span className="font-mono tabular-nums">{photoPosition.x}%</span>
-                                </span>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={100}
-                                  value={photoPosition.x}
-                                  onChange={(e) => {
-                                    setPhotoPosition((p) => ({ ...p, x: Number(e.target.value) }));
-                                    markDirty();
-                                  }}
-                                  className="w-full accent-[#E7742B]"
-                                />
-                              </label>
-                              <label className="block">
-                                <span className="flex justify-between text-[#5C5C58] mb-1">
-                                  <span>Vertical Position (Y)</span>
-                                  <span className="font-mono tabular-nums">{photoPosition.y}%</span>
-                                </span>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={100}
-                                  value={photoPosition.y}
-                                  onChange={(e) => {
-                                    setPhotoPosition((p) => ({ ...p, y: Number(e.target.value) }));
-                                    markDirty();
-                                  }}
-                                  className="w-full accent-[#E7742B]"
-                                />
-                              </label>
-                              <label className="block">
-                                <span className="flex justify-between text-[#5C5C58] mb-1">
-                                  <span>Zoom</span>
-                                  <span className="font-mono tabular-nums">{photoPosition.zoom.toFixed(2)}×</span>
-                                </span>
-                                <input
-                                  type="range"
-                                  min={1}
-                                  max={2}
-                                  step={0.05}
-                                  value={photoPosition.zoom}
-                                  onChange={(e) => {
-                                    setPhotoPosition((p) => ({ ...p, zoom: Number(e.target.value) }));
-                                    markDirty();
-                                  }}
-                                  className="w-full accent-[#E7742B]"
-                                />
-                              </label>
-                            </div>
-                            <p className="text-[11px] text-[#5C5C58]">
-                              Draft photos are stored privately until the Electoral Committee approves and officially publishes your profile.
+                            <p className="text-xs text-[#5C5C58] max-w-sm leading-relaxed">
+                              Your photo stays private until the Electoral Committee approves and publishes your profile.
                             </p>
                           </div>
                         </div>
                       </div>
                     )}
 
-                    {/* STEP 4: Electoral Position */}
-                    {step === 4 && (
-                      <div className="space-y-5">
-                        <div>
-                          <h2 className="text-lg font-bold text-[#242424]">Step 4 — Select Electoral Position</h2>
-                          <p className="text-xs text-[#5C5C58] mt-1">
-                            Positions are loaded directly from {activeElection.title}. One active application per student per position is enforced.
-                          </p>
-                        </div>
-
-                        {isRevisionMode && (
-                          <p className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#D97706]/30 rounded-md p-3">
-                            Position cannot be changed while revising a submitted application.
-                          </p>
-                        )}
-
-                        <div className="grid grid-cols-1 gap-3">
-                          {positions.map((pos) => {
-                            const selected = positionId === pos.id;
-                            const levelEligible = (user.academicLevel ?? 0) >= pos.minLevel;
-                            const existingDup = applications.find(
-                              (a) =>
-                                a.electionId === activeElection.id &&
-                                a.positionId === pos.id &&
-                                a.id !== editingAppId &&
-                                a.status !== 'withdrawn' &&
-                                a.status !== 'draft'
-                            );
-                            const disabled = isRevisionMode || !levelEligible || Boolean(existingDup);
-                            return (
-                              <button
-                                key={pos.id}
-                                type="button"
-                                disabled={disabled}
-                                onClick={() => {
-                                  setPositionId(pos.id);
-                                  markDirty();
-                                  verifyEligibility(matricInput, pos.id);
-                                }}
-                                className={`text-left p-4 border rounded-lg transition-colors ${
-                                  selected
-                                    ? 'border-[#E7742B] bg-[#FFF8F4]'
-                                    : disabled
-                                      ? 'border-[#E5E5E2] bg-[#F7F7F5] opacity-60 cursor-not-allowed'
-                                      : 'border-[#E5E5E2] hover:border-[#242424] cursor-pointer'
-                                }`}
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-bold text-sm text-[#242424]">{pos.title}</span>
-                                  <span className="text-xs font-mono tabular-nums text-[#5C5C58]">
-                                    Min {pos.minLevel}L ·{' '}
-                                    {existingDup ? (
-                                      <StatusText tone="danger" label={`Applied (${existingDup.applicationReference})`} />
-                                    ) : levelEligible ? (
-                                      <StatusText tone="success" label="Eligible" />
-                                    ) : (
-                                      <StatusText tone="danger" label="Level requirement not met" />
-                                    )}
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-xs text-[#5C5C58]">{pos.description}</p>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* STEP 5: Biography & Leadership */}
-                    {step === 5 && (
+                    {/* STEP 3: Profile & Manifesto */}
+                    {step === 3 && (
                       <div className="space-y-4">
                         <div>
-                          <h2 className="text-lg font-bold text-[#242424]">Step 5 — Biography & Leadership Experience</h2>
+                          <h2 className="text-lg font-bold text-[#242424]">Profile &amp; Manifesto</h2>
                           <p className="text-xs text-[#5C5C58] mt-1">
-                            All HTML/script tags are stripped automatically during sanitization. Keep content clear and factual.
+                            Tell voters who you are and what you plan to do if elected.
                           </p>
                         </div>
 
                         <div>
                           <div className="flex justify-between text-xs mb-1">
                             <label className="font-medium text-[#242424]">
-                              Candidate Biography <span className="text-[#B91C1C]">*</span> (min 30 chars)
+                              Short Biography <span className="text-[#B91C1C]">*</span> (min 30 chars)
                             </label>
                             <span className="font-mono text-[11px] text-[#5C5C58] tabular-nums">
                               {biography.length}/1500
@@ -1166,270 +1128,86 @@ export function CandidatePortal({
                               setBiography(e.target.value);
                               markDirty();
                             }}
-                            placeholder="Introduce your academic background, engineering interests, and community focus."
+                            placeholder="Introduce yourself and your academic background."
                             className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
                           />
                         </div>
 
                         <div>
                           <div className="flex justify-between text-xs mb-1">
-                            <label className="font-medium text-[#242424]">Educational Background</label>
-                            <span className="font-mono text-[11px] text-[#5C5C58] tabular-nums">
-                              {educationalBackground.length}/1000
-                            </span>
-                          </div>
-                          <textarea
-                            rows={2}
-                            maxLength={1000}
-                            value={educationalBackground}
-                            onChange={(e) => {
-                              setEducationalBackground(e.target.value);
-                              markDirty();
-                            }}
-                            placeholder="Degree programme, focus area, relevant technical certifications."
-                            className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                          />
-                        </div>
-
-                        <div>
-                          <div className="flex justify-between text-xs mb-1">
-                            <label className="font-medium text-[#242424]">Leadership Experience</label>
+                            <label className="font-medium text-[#242424]">
+                              Leadership Experience <span className="text-[#5C5C58] font-normal">(optional)</span>
+                            </label>
                             <span className="font-mono text-[11px] text-[#5C5C58] tabular-nums">
                               {leadershipExperience.length}/2500
                             </span>
                           </div>
                           <textarea
-                            rows={3}
+                            rows={2}
                             maxLength={2500}
                             value={leadershipExperience}
                             onChange={(e) => {
                               setLeadershipExperience(e.target.value);
                               markDirty();
                             }}
-                            placeholder="Roles held in NUESA, departmental societies, IEEE/NSE/APWEN student chapters, or design teams."
+                            placeholder="Any roles held in NUESA, departmental societies, or student groups."
                             className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
                           />
                         </div>
 
                         <div>
                           <div className="flex justify-between text-xs mb-1">
-                            <label className="font-medium text-[#242424]">Previous Responsibilities</label>
+                            <label className="font-medium text-[#242424]">
+                              Short Manifesto Summary <span className="text-[#B91C1C]">*</span> (min 20 chars)
+                            </label>
                             <span className="font-mono text-[11px] text-[#5C5C58] tabular-nums">
-                              {previousResponsibilities.length}/1500
+                              {manifestoSummary.length}/450
                             </span>
                           </div>
                           <textarea
                             rows={2}
-                            maxLength={1500}
-                            value={previousResponsibilities}
+                            maxLength={450}
+                            value={manifestoSummary}
                             onChange={(e) => {
-                              setPreviousResponsibilities(e.target.value);
+                              setManifestoSummary(e.target.value);
                               markDirty();
                             }}
-                            placeholder="Committee memberships, class rep duties, workshop or lab coordination."
+                            placeholder="One short summary shown on your candidate card."
                             className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
                           />
                         </div>
 
-                        <div className="space-y-2">
-                          <label className="block text-xs font-medium text-[#242424]">
-                            Notable Achievements (up to 10)
-                          </label>
-                          {achievements.map((item, idx) => (
-                            <div key={idx} className="flex items-center gap-2">
-                              <input
-                                maxLength={260}
-                                value={item}
-                                onChange={(e) => {
-                                  const next = [...achievements];
-                                  next[idx] = e.target.value;
-                                  setAchievements(next);
-                                  markDirty();
-                                }}
-                                placeholder={`Achievement ${idx + 1}`}
-                                className="flex-1 px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                              />
-                              {achievements.length > 1 && (
-                                <button
-                                  type="button"
-                                  aria-label="Remove achievement"
-                                  onClick={() => {
-                                    setAchievements(achievements.filter((_, i) => i !== idx));
-                                    markDirty();
-                                  }}
-                                  className="p-2 text-[#5C5C58] hover:text-[#B91C1C] cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                          {achievements.length < 10 && (
-                            <button
-                              type="button"
-                              onClick={() => setAchievements([...achievements, ''])}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[#E7742B] hover:underline cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              Add achievement
-                            </button>
-                          )}
+                        <div>
+                          <div className="flex justify-between text-xs mb-1">
+                            <label className="font-medium text-[#242424]">
+                              Full Manifesto <span className="text-[#B91C1C]">*</span> (min 80 chars)
+                            </label>
+                            <span className="font-mono text-[11px] text-[#5C5C58] tabular-nums">
+                              {manifestoFull.length}/10000
+                            </span>
+                          </div>
+                          <textarea
+                            rows={5}
+                            maxLength={10000}
+                            value={manifestoFull}
+                            onChange={(e) => {
+                              setManifestoFull(e.target.value);
+                              markDirty();
+                            }}
+                            placeholder="Write your main goals and plans for Engineering students."
+                            className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
+                          />
                         </div>
                       </div>
                     )}
 
-                    {/* STEP 6: Structured Manifesto + Live Preview */}
-                    {step === 6 && (
-                      <div className="space-y-5">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <h2 className="text-lg font-bold text-[#242424]">Step 6 — Structured Manifesto Editor</h2>
-                            <p className="text-xs text-[#5C5C58] mt-1">
-                              Organize your platform clearly. All text is sanitized against unsafe HTML and XSS before storage.
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setManifestoPreview((v) => !v)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            {manifestoPreview ? 'Back to Editor' : 'Live Preview'}
-                          </button>
-                        </div>
-
-                        {manifestoPreview ? (
-                          <div className="border border-[#E5E5E2] bg-[#F7F7F5] rounded-lg p-6 space-y-5">
-                            <div className="border-b border-[#E5E5E2] pb-3">
-                              <p className="text-xs text-[#C85A17] font-semibold">
-                                {selectedPosition?.title ?? 'Position'} · Public Profile Preview
-                              </p>
-                              <h3 className="text-xl font-bold text-[#242424] mt-0.5">{user.fullName}</h3>
-                              {campaignStatement && (
-                                <p className="text-sm italic text-[#242424] mt-2">“{campaignStatement}”</p>
-                              )}
-                            </div>
-                            {manifestoSummary && (
-                              <p className="text-sm text-[#5C5C58] leading-relaxed">{manifestoSummary}</p>
-                            )}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              {MANIFESTO_FIELD_META.filter((m) => (manifestoSections[m.key] ?? '').trim()).map(
-                                (m) => (
-                                  <div key={m.key} className="bg-white border border-[#E5E5E2] rounded-md p-4">
-                                    <h4 className="text-xs font-bold text-[#242424] uppercase tracking-wide">
-                                      {m.label}
-                                    </h4>
-                                    <p className="mt-1.5 text-xs text-[#5C5C58] whitespace-pre-line leading-relaxed">
-                                      {manifestoSections[m.key]}
-                                    </p>
-                                  </div>
-                                )
-                              )}
-                            </div>
-                            {manifestoFull.trim() && (
-                              <div className="bg-white border border-[#E5E5E2] rounded-md p-4">
-                                <h4 className="text-xs font-bold text-[#242424] uppercase tracking-wide mb-1.5">
-                                  Full Manifesto Statement
-                                </h4>
-                                <p className="text-xs text-[#242424] whitespace-pre-line leading-relaxed">
-                                  {manifestoFull}
-                                </p>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="space-y-4">
-                            <div>
-                              <label className="block text-xs font-medium text-[#242424] mb-1">
-                                Campaign Statement / Slogan
-                              </label>
-                              <input
-                                maxLength={400}
-                                value={campaignStatement}
-                                onChange={(e) => {
-                                  setCampaignStatement(e.target.value);
-                                  markDirty();
-                                }}
-                                placeholder="A concise, principled statement summarizing your candidacy."
-                                className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                              />
-                            </div>
-
-                            <div>
-                              <div className="flex justify-between text-xs mb-1">
-                                <label className="font-medium text-[#242424]">
-                                  Short Manifesto Introduction <span className="text-[#B91C1C]">*</span> (min 20 chars)
-                                </label>
-                                <span className="font-mono text-[11px] text-[#5C5C58] tabular-nums">
-                                  {manifestoSummary.length}/450
-                                </span>
-                              </div>
-                              <textarea
-                                rows={2}
-                                maxLength={450}
-                                value={manifestoSummary}
-                                onChange={(e) => {
-                                  setManifestoSummary(e.target.value);
-                                  markDirty();
-                                }}
-                                placeholder="Displayed on your card in the public Candidates Directory."
-                                className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                              />
-                            </div>
-
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              {MANIFESTO_FIELD_META.map((m) => (
-                                <div key={m.key}>
-                                  <label className="block text-xs font-medium text-[#242424] mb-1">
-                                    {m.label}
-                                  </label>
-                                  <textarea
-                                    rows={2}
-                                    value={manifestoSections[m.key] ?? ''}
-                                    onChange={(e) => {
-                                      setManifestoSections((prev) => ({ ...prev, [m.key]: e.target.value }));
-                                      markDirty();
-                                    }}
-                                    placeholder={m.placeholder}
-                                    className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
-                                  />
-                                </div>
-                              ))}
-                            </div>
-
-                            <div>
-                              <div className="flex justify-between text-xs mb-1">
-                                <label className="font-medium text-[#242424]">
-                                  Full Manifesto Narrative <span className="text-[#B91C1C]">*</span> (min 80 chars combined)
-                                </label>
-                                <span className="font-mono text-[11px] text-[#5C5C58] tabular-nums">
-                                  {manifestoFull.length}/10000
-                                </span>
-                              </div>
-                              <textarea
-                                rows={5}
-                                maxLength={10000}
-                                value={manifestoFull}
-                                onChange={(e) => {
-                                  setManifestoFull(e.target.value);
-                                  markDirty();
-                                }}
-                                placeholder="Present your complete manifesto narrative and commitments to the Faculty of Engineering."
-                                className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* STEP 7: Declaration & Final Review */}
-                    {step === 7 && (
+                    {/* STEP 4: Review & Submit */}
+                    {step === 4 && (
                       <div className="space-y-6">
                         <div>
-                          <h2 className="text-lg font-bold text-[#242424]">Step 7 — Final Review & Declaration</h2>
+                          <h2 className="text-lg font-bold text-[#242424]">Review &amp; Submit</h2>
                           <p className="text-xs text-[#5C5C58] mt-1">
-                            Review all details carefully. Once submitted, applications are locked against unauthorized edits unless the Electoral Committee requests corrections.
+                            Check your details before submitting to the Electoral Committee.
                           </p>
                         </div>
 
@@ -1441,11 +1219,7 @@ export function CandidatePortal({
                                   src={photoUrl}
                                   alt={user.fullName}
                                   referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover"
-                                  style={{
-                                    objectPosition: `${photoPosition.x}% ${photoPosition.y}%`,
-                                    transform: `scale(${photoPosition.zoom})`,
-                                  }}
+                                  className="w-full h-full object-cover object-top"
                                 />
                               ) : (
                                 <CandidatePortrait
@@ -1474,7 +1248,7 @@ export function CandidatePortal({
                               <span className="text-[#5C5C58]">{biography || 'Missing'}</span>
                             </p>
                             <p>
-                              <strong className="text-[#242424]">Manifesto Intro:</strong>{' '}
+                              <strong className="text-[#242424]">Manifesto Summary:</strong>{' '}
                               <span className="text-[#5C5C58]">{manifestoSummary || 'Missing'}</span>
                             </p>
                           </div>
@@ -1488,39 +1262,23 @@ export function CandidatePortal({
                             <input
                               value={revisionSummary}
                               onChange={(e) => setRevisionSummary(e.target.value)}
-                              placeholder="Briefly summarize the corrections you made for the committee."
+                              placeholder="Briefly summarize the updates you made."
                               className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
                             />
                           </div>
                         )}
 
-                        <div className="border border-[#E5E5E2] rounded-lg p-5 space-y-3">
-                          <p className="text-xs font-bold text-[#242424] flex items-center gap-1.5">
-                            <ShieldCheck className="w-4 h-4 text-[#E7742B]" />
-                            Mandatory Candidate Declaration
-                          </p>
-                          {[
-                            'I confirm that all information submitted in this application is true, accurate, and complete.',
-                            'I have read and understood the official Engineering Faculty (NUESA) Election Guidelines.',
-                            'I agree to the Independent Electoral Committee’s screening and verification process.',
-                            'I understand that submission of this application does not guarantee approval or publication.',
-                            'I understand that candidate registration is completely separate from voter accreditation.',
-                          ].map((label, idx) => (
-                            <label key={idx} className="flex items-start gap-2.5 text-xs text-[#242424] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={declChecks[idx]}
-                                onChange={(e) => {
-                                  const next = [...declChecks];
-                                  next[idx] = e.target.checked;
-                                  setDeclChecks(next);
-                                }}
-                                className="mt-0.5 accent-[#E7742B]"
-                              />
-                              <span>{label}</span>
-                            </label>
-                          ))}
-                        </div>
+                        <label className="flex items-start gap-2.5 p-4 border border-[#E5E5E2] rounded-lg text-xs text-[#242424] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={declAccepted}
+                            onChange={(e) => setDeclAccepted(e.target.checked)}
+                            className="mt-0.5 accent-[#E7742B]"
+                          />
+                          <span>
+                            I confirm that all information provided is accurate and agree to follow the NUESA Election Guidelines and Electoral Committee screening process.
+                          </span>
+                        </label>
                       </div>
                     )}
 
@@ -1548,10 +1306,10 @@ export function CandidatePortal({
                             Save Draft
                           </button>
                         )}
-                        {step < 7 ? (
+                        {step < 4 ? (
                           <button
                             type="button"
-                            onClick={() => setStep((s) => Math.min(7, s + 1))}
+                            onClick={() => setStep((s) => Math.min(4, s + 1))}
                             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer"
                           >
                             Next Step

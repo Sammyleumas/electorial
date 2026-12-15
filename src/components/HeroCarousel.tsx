@@ -55,9 +55,16 @@ const AUTO_ADVANCE_MS = 5000;
 interface HeroCarouselProps {
   facultyName: string;
   tagline: string;
+  variant?: 'card' | 'background';
+  children?: React.ReactNode;
 }
 
-export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
+export function HeroCarousel({
+  facultyName,
+  tagline,
+  variant = 'card',
+  children,
+}: HeroCarouselProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [hoverPaused, setHoverPaused] = useState(false);
@@ -100,6 +107,8 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.key === 'ArrowRight') {
       e.preventDefault();
       goNext();
@@ -128,26 +137,8 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
   const slideNumber = String(activeIndex + 1).padStart(2, '0');
   const totalNumber = String(count).padStart(2, '0');
 
-  return (
-    <div
-      role="region"
-      aria-roledescription="carousel"
-      aria-label="Campus and election highlights"
-      tabIndex={0}
-      onKeyDown={handleKeyDown}
-      onMouseEnter={() => setHoverPaused(true)}
-      onMouseLeave={() => setHoverPaused(false)}
-      onFocus={() => setHoverPaused(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setHoverPaused(false);
-        }
-      }}
-      onTouchStart={handleTouchStart}
-      onTouchEnd={handleTouchEnd}
-      className="relative overflow-hidden rounded-[var(--radius-panel)] border border-nuesa-border/90 bg-nuesa-charcoal shadow-[var(--shadow-media)] h-80 sm:h-[420px] lg:h-full min-h-[380px] select-none group"
-    >
-      {/* Crossfading slides with gentle depth scale */}
+  const slideLayers = (
+    <>
       {HERO_SLIDES.map((slide, idx) => {
         const isActive = idx === activeIndex;
         const isFailed = Boolean(failedIds[slide.id]);
@@ -178,17 +169,190 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
                 className="h-full w-full object-cover object-center"
               />
             ) : (
-              <div className="h-full w-full bg-nuesa-surface flex flex-col items-center justify-center p-8 text-center">
-                <NuesaLogo size={72} />
-                <p className="mt-4 font-display text-lg font-semibold text-nuesa-charcoal">
-                  {facultyName}
-                </p>
-                <p className="text-sm text-nuesa-muted mt-1">{tagline}</p>
+              <div
+                className={`h-full w-full flex flex-col items-center justify-center p-8 text-center ${
+                  variant === 'background'
+                    ? 'bg-gradient-to-br from-[#1C1C1A] via-[#242424] to-[#141414]'
+                    : 'bg-nuesa-surface'
+                }`}
+              >
+                {variant === 'card' && (
+                  <>
+                    <NuesaLogo size={72} />
+                    <p className="mt-4 font-display text-lg font-semibold text-nuesa-charcoal">
+                      {facultyName}
+                    </p>
+                    <p className="text-sm text-nuesa-muted mt-1">{tagline}</p>
+                  </>
+                )}
               </div>
             )}
           </div>
         );
       })}
+    </>
+  );
+
+  const progressBars = (
+    <div className="grid grid-cols-5 gap-2" role="tablist" aria-label="Choose slide">
+      {HERO_SLIDES.map((slide, idx) => {
+        const isActive = idx === activeIndex;
+        const isPast = idx < activeIndex;
+        const animateFill = isActive && !paused && !hoverPaused && !reducedMotion;
+        return (
+          <button
+            key={slide.id}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            aria-label={`Slide ${idx + 1}: ${slide.kicker}`}
+            onClick={() => setActiveIndex(idx)}
+            className="py-2 cursor-pointer group/bar"
+          >
+            <span className="relative block h-[3px] w-full overflow-hidden rounded-full bg-white/30 group-hover/bar:bg-white/55 transition-colors duration-150">
+              {animateFill ? (
+                <span
+                  key={`${slide.id}-${activeIndex}`}
+                  className="block h-full w-full origin-left bg-nuesa-orange rounded-full"
+                  style={{
+                    animation: `hero-bar-fill ${AUTO_ADVANCE_MS}ms linear forwards`,
+                  }}
+                />
+              ) : (
+                <span
+                  className={`block h-full w-full origin-left rounded-full transition-transform duration-300 ${
+                    isActive
+                      ? 'bg-nuesa-orange scale-x-100'
+                      : isPast
+                        ? 'bg-white/75 scale-x-100'
+                        : 'scale-x-0'
+                  }`}
+                />
+              )}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (variant === 'background') {
+    return (
+      <div
+        role="region"
+        aria-roledescription="carousel"
+        aria-label="Campus and election highlights"
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        onMouseEnter={() => setHoverPaused(true)}
+        onMouseLeave={() => setHoverPaused(false)}
+        onFocus={() => setHoverPaused(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setHoverPaused(false);
+          }
+        }}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className="relative overflow-hidden bg-[#141414] min-h-[540px] sm:min-h-[600px] lg:min-h-[660px] flex flex-col justify-between group"
+      >
+        {slideLayers}
+
+        {/* Directional dark contrast scrims so overlay write-up remains crisp across every photo */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 bg-gradient-to-r from-[#121212]/90 via-[#121212]/72 to-[#121212]/35"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 bg-gradient-to-t from-[#121212]/88 via-transparent to-[#121212]/40"
+        />
+
+        {/* Hero write-up overlay slot */}
+        <div className="relative z-20 flex-1 flex items-center">
+          <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-14 pb-8 sm:pt-20 sm:pb-10">
+            {children}
+          </div>
+        </div>
+
+        {/* Bottom slide metadata, controls, and progress indicators */}
+        <div className="relative z-30 max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pb-5 sm:pb-7 pt-2 space-y-2.5 select-none">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="min-w-0 max-w-2xl">
+              <div className="flex items-center gap-2 text-xs font-medium text-white/85">
+                <span className="font-mono tabular-nums text-[#FDBA74]">
+                  {slideNumber} / {totalNumber}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="truncate">{current.kicker}</span>
+              </div>
+              <p className="mt-1 text-xs sm:text-sm font-medium text-white/95 leading-snug line-clamp-2">
+                {current.caption}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={goPrev}
+                aria-label="Previous slide"
+                className="h-11 w-11 flex items-center justify-center rounded-xl bg-black/50 backdrop-blur-sm hover:bg-black/80 active:scale-95 text-white border border-white/25 transition-[background-color,transform] duration-150 cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaused((p) => !p)}
+                aria-label={paused ? 'Resume slideshow' : 'Pause slideshow'}
+                title={paused ? 'Resume slideshow' : 'Pause slideshow'}
+                className="h-11 w-11 flex items-center justify-center rounded-xl bg-black/50 backdrop-blur-sm hover:bg-black/80 active:scale-95 text-white border border-white/25 transition-[background-color,transform] duration-150 cursor-pointer"
+              >
+                {paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={goNext}
+                aria-label="Next slide"
+                className="h-11 w-11 flex items-center justify-center rounded-xl bg-black/50 backdrop-blur-sm hover:bg-black/80 active:scale-95 text-white border border-white/25 transition-[background-color,transform] duration-150 cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          {progressBars}
+        </div>
+
+        <style>{`
+          @keyframes hero-bar-fill {
+            from { transform: scaleX(0); }
+            to { transform: scaleX(1); }
+          }
+        `}</style>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="region"
+      aria-roledescription="carousel"
+      aria-label="Campus and election highlights"
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      onMouseEnter={() => setHoverPaused(true)}
+      onMouseLeave={() => setHoverPaused(false)}
+      onFocus={() => setHoverPaused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setHoverPaused(false);
+        }
+      }}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      className="relative overflow-hidden rounded-[var(--radius-panel)] border border-nuesa-border/90 bg-nuesa-charcoal shadow-[var(--shadow-media)] h-80 sm:h-[420px] lg:h-full min-h-[380px] select-none group"
+    >
+      {slideLayers}
 
       {/* Measured contrast scrim for crisp bottom legibility */}
       <div
@@ -243,47 +407,7 @@ export function HeroCarousel({ facultyName, tagline }: HeroCarouselProps) {
           </button>
         </div>
 
-        {/* Segmented slide bars with compositor-only linear fill */}
-        <div className="grid grid-cols-5 gap-2" role="tablist" aria-label="Choose slide">
-          {HERO_SLIDES.map((slide, idx) => {
-            const isActive = idx === activeIndex;
-            const isPast = idx < activeIndex;
-            const animateFill = isActive && !paused && !hoverPaused && !reducedMotion;
-            return (
-              <button
-                key={slide.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                aria-label={`Slide ${idx + 1}: ${slide.kicker}`}
-                onClick={() => setActiveIndex(idx)}
-                className="py-2 cursor-pointer group/bar"
-              >
-                <span className="relative block h-[3px] w-full overflow-hidden rounded-full bg-white/30 group-hover/bar:bg-white/55 transition-colors duration-150">
-                  {animateFill ? (
-                    <span
-                      key={`${slide.id}-${activeIndex}`}
-                      className="block h-full w-full origin-left bg-nuesa-orange rounded-full"
-                      style={{
-                        animation: `hero-bar-fill ${AUTO_ADVANCE_MS}ms linear forwards`,
-                      }}
-                    />
-                  ) : (
-                    <span
-                      className={`block h-full w-full origin-left rounded-full transition-transform duration-300 ${
-                        isActive
-                          ? 'bg-nuesa-orange scale-x-100'
-                          : isPast
-                            ? 'bg-white/75 scale-x-100'
-                            : 'scale-x-0'
-                      }`}
-                    />
-                  )}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        {progressBars}
       </div>
 
       <style>{`

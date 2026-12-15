@@ -9,9 +9,8 @@ import {
   TIMINGS,
 } from '../components/MotionPrimitives.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
-import { RegistrationCountdown } from '../components/RegistrationCountdown.tsx';
 import { apiFetch, setSessionToken } from '../lib/api.ts';
-import type { AuthSessionUser, Department, Election } from '../shared/types.ts';
+import type { AuthSessionUser, Department } from '../shared/types.ts';
 
 interface LoginProps {
   onSuccess: (user: AuthSessionUser) => void;
@@ -68,7 +67,6 @@ export function StudentOrCandidateLoginPage({
   );
   const [rememberId, setRememberId] = useState(true);
 
-  // Shared / Login state
   const [email, setEmail] = useState(remembered?.email ?? '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -76,7 +74,6 @@ export function StudentOrCandidateLoginPage({
   const [otpCode, setOtpCode] = useState('');
   const [otpRequested, setOtpRequested] = useState(false);
 
-  // Registration state
   const [matricNumber, setMatricNumber] = useState(remembered?.matric ?? '');
   const [phone, setPhone] = useState('');
   const [lookupResult, setLookupResult] = useState<RegisterLookupResult | null>(null);
@@ -85,11 +82,8 @@ export function StudentOrCandidateLoginPage({
   const [selfDepartmentId, setSelfDepartmentId] = useState('');
   const [selfAcademicLevel, setSelfAcademicLevel] = useState('');
   const [departments, setDepartments] = useState<Department[]>([]);
-  const [regOpensAt, setRegOpensAt] = useState<string | null>(null);
-  const [regClosesAt, setRegClosesAt] = useState<string | null>(null);
-  const [serverTimeIso, setServerTimeIso] = useState<string | undefined>(undefined);
   const [emailAvailable, setEmailAvailable] = useState<boolean>(true);
-  const [smsAvailable, setSmsAvailable] = useState<boolean>(true);
+  const [smsAvailable, setSmsAvailable] = useState<boolean>(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -100,32 +94,24 @@ export function StudentOrCandidateLoginPage({
   useEffect(() => {
     apiFetch<{
       departments: Department[];
-      activeElection?: Election | null;
-      serverTimeIso?: string;
       notificationChannels?: { emailAvailable: boolean; smsAvailable: boolean };
     }>('/api/public/overview')
       .then((res) => {
         if (res.departments?.length) {
           setDepartments(res.departments);
         }
-        const opens =
-          mode === 'candidate'
-            ? res.activeElection?.candidateRegOpensAt
-            : res.activeElection?.accreditationOpensAt ||
-              res.activeElection?.candidateRegOpensAt;
-        const closes =
-          mode === 'candidate'
-            ? res.activeElection?.candidateRegClosesAt
-            : res.activeElection?.accreditationClosesAt ||
-              res.activeElection?.candidateRegClosesAt;
-        if (opens) setRegOpensAt(opens);
-        if (closes) setRegClosesAt(closes);
-        if (res.serverTimeIso) setServerTimeIso(res.serverTimeIso);
-        if (typeof res.notificationChannels?.emailAvailable === 'boolean') {
-          setEmailAvailable(res.notificationChannels.emailAvailable);
-        }
-        if (typeof res.notificationChannels?.smsAvailable === 'boolean') {
-          setSmsAvailable(res.notificationChannels.smsAvailable);
+        const nextEmailAvail =
+          typeof res.notificationChannels?.emailAvailable === 'boolean'
+            ? res.notificationChannels.emailAvailable
+            : true;
+        const nextSmsAvail =
+          typeof res.notificationChannels?.smsAvailable === 'boolean'
+            ? res.notificationChannels.smsAvailable
+            : false;
+        setEmailAvailable(nextEmailAvail);
+        setSmsAvailable(nextSmsAvail);
+        if (!nextEmailAvail && nextSmsAvail) {
+          setOtpChannel('sms');
         }
       })
       .catch(() => undefined);
@@ -139,9 +125,7 @@ export function StudentOrCandidateLoginPage({
   const handleLookupRegister = async () => {
     const cleaned = matricNumber.trim().toUpperCase();
     if (!/^ENG\/(COE|CHE|AGE|CIE|MEE|EEE)\/\d{4}\/\d{2,6}$/.test(cleaned)) {
-      setError(
-        'Invalid matric number format. Use ENG/COE/YEAR/NUMBER, ENG/CHE/YEAR/NUMBER, ENG/AGE/YEAR/NUMBER, ENG/CIE/YEAR/NUMBER, or ENG/MEE/YEAR/NUMBER.'
-      );
+      setError('Enter a valid matriculation number (e.g. ENG/COE/2023/001).');
       return;
     }
     resetMessages();
@@ -151,15 +135,18 @@ export function StudentOrCandidateLoginPage({
         `/api/auth/register/lookup?matricNumber=${encodeURIComponent(cleaned)}`
       );
       setLookupResult(res);
+      if (res.found && res.official) {
+        setSelfFullName(res.official.fullName);
+        setSelfDepartmentId(res.official.departmentId);
+        setSelfAcademicLevel(String(res.official.academicLevel));
+      }
       if (!res.found) {
-        setNotice(
-          'Not yet pre-loaded on the register. Complete your registration below and the Election Committee will verify and approve your account.'
-        );
+        setNotice('Not found on the pre-loaded list. Fill in your details below to register.');
       } else if (res.alreadyRegistered) {
-        setNotice('An account already exists for this matriculation number. Switch to Sign In or Account Recovery.');
+        setNotice('An account already exists for this matric number. Please sign in.');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to check official register.');
+      setError(err instanceof Error ? err.message : 'Unable to check matriculation number.');
     } finally {
       setLookupLoading(false);
     }
@@ -167,17 +154,15 @@ export function StudentOrCandidateLoginPage({
 
   const handleRequestOtp = async (purpose: 'login' | 'password_recovery') => {
     if (otpChannel === 'email' && !emailAvailable) {
-      setError(
-        'Email OTP delivery is not configured on this server yet. Please sign in with your password or contact the Election Committee for assistance.'
-      );
+      setError('Email verification codes are unavailable right now. Please sign in with your password.');
       return;
     }
     if (otpChannel === 'sms' && !smsAvailable) {
-      setError('SMS delivery is not configured on this server. Please select Email OTP instead.');
+      setError('Please choose Email to receive your verification code.');
       return;
     }
     if (!email.trim()) {
-      setError('Enter your registered email address first.');
+      setError('Enter your email address first.');
       return;
     }
     resetMessages();
@@ -191,7 +176,7 @@ export function StudentOrCandidateLoginPage({
         body: { email: email.trim(), channel: otpChannel, purpose },
       });
       if (!res.sent) {
-        setError(res.message || 'Email delivery was not confirmed by the email provider.');
+        setError(res.message || 'Could not send verification code. Please try again.');
         return;
       }
       setOtpRequested(true);
@@ -243,12 +228,12 @@ export function StudentOrCandidateLoginPage({
             );
           }
         } catch {
-          // ignore storage quota/privacy mode errors
+          // ignore storage quota errors
         }
         setSessionToken(res.token);
         onSuccess(res.user);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to register student account.');
+        setError(err instanceof Error ? err.message : 'Unable to create account.');
       } finally {
         setLoading(false);
       }
@@ -369,7 +354,7 @@ export function StudentOrCandidateLoginPage({
         onSuccess(res.user);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid email address or password.');
+      setError(err instanceof Error ? err.message : 'Invalid login details.');
     } finally {
       setLoading(false);
     }
@@ -377,83 +362,36 @@ export function StudentOrCandidateLoginPage({
 
   return (
     <div className="bg-editorial-auth min-h-[calc(100vh-140px)] py-10 sm:py-16">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
-        {/* Desktop Editorial Institutional Panel */}
-        <HeroEntrance
-          delay={0}
-          y={16}
-          className="hidden lg:flex lg:col-span-5 flex-col justify-between space-y-8 pt-6"
-        >
-          <div className="space-y-5">
-            <div className="flex items-center gap-3">
-              <NuesaLogo size={44} />
-              <div>
-                <p className="font-display text-sm font-bold text-nuesa-charcoal">DEPT-VOTE</p>
-                <p className="text-xs text-nuesa-muted">NUESA · Federal University Wukari</p>
-              </div>
-            </div>
-
-            <p className="text-xs font-mono uppercase tracking-[0.12em] text-nuesa-orange font-semibold pt-2">
-              {isStudent ? 'Verified Voter Access' : 'Candidate Nomination Portal'}
-            </p>
-            <h2 className="font-display text-3xl font-bold tracking-[-0.03em] text-nuesa-charcoal leading-[1.12]">
-              {isStudent
-                ? 'One verified student. One secret ballot.'
-                : 'Submit your nomination and manifesto.'}
-            </h2>
-            <p className="text-sm text-nuesa-muted leading-relaxed">
-              {isStudent
-                ? 'Authenticate with your matriculation number or registered email to check committee approval status, verify your contact channel, and cast your anonymous ballot when voting opens.'
-                : 'Candidate registration and screening are managed independently from voter accreditation. Submit your official portrait, biography, and manifesto before the nomination deadline.'}
-            </p>
-          </div>
-
-          <div className="space-y-3 border-t border-nuesa-border pt-6 text-xs text-nuesa-muted">
-            <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-nuesa-green shrink-0 mt-0.5" />
-              <span>Official faculty register verification and officer review</span>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <ShieldCheck className="w-4 h-4 text-nuesa-green shrink-0 mt-0.5" />
-              <span>Student identity strictly detached from anonymous ballot storage</span>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <Lock className="w-4 h-4 text-nuesa-orange shrink-0 mt-0.5" />
-              <span>Passwords and OTP codes stored only as salted cryptographic hashes</span>
-            </div>
-          </div>
-        </HeroEntrance>
-
-        {/* Auth Card */}
-        <HeroEntrance delay={0.06} y={18} className="lg:col-span-7 w-full max-w-lg mx-auto lg:max-w-none">
+      <div className="max-w-md mx-auto px-4">
+        <HeroEntrance delay={0} y={14}>
           <div className="editorial-card rounded-[var(--radius-panel)] p-6 sm:p-8 space-y-5">
-            <div className="space-y-2 text-center lg:text-left">
-              <div className="flex justify-center lg:hidden">
-                <NuesaLogo size={48} />
+            <div className="space-y-2 text-center">
+              <div className="flex justify-center">
+                <NuesaLogo size={46} />
               </div>
-              <h1 className="text-2xl sm:text-[1.75rem] font-bold tracking-[-0.025em] text-nuesa-charcoal">
+              <h1 className="text-2xl font-bold tracking-[-0.025em] text-nuesa-charcoal">
                 {authTab === 'signup'
                   ? isStudent
-                    ? 'Student Account Registration'
-                    : 'Candidate Account Registration'
+                    ? 'Create Voter Account'
+                    : 'Create Candidate Account'
                   : authTab === 'recovery'
-                    ? 'Account Recovery'
+                    ? 'Reset Password'
                     : isStudent
-                      ? 'Student / Voter Sign In'
-                      : 'Candidate Portal Sign In'}
+                      ? 'Voter Sign In'
+                      : 'Candidate Sign In'}
               </h1>
               <p className="text-xs sm:text-[13px] text-nuesa-muted leading-relaxed">
                 {authTab === 'signup'
-                  ? 'Register with your official matriculation number, any valid email address, and a secure password. Accounts require Election Committee approval before voting.'
+                  ? 'Enter your matriculation number and email to register.'
                   : authTab === 'recovery'
-                    ? 'Request a 6-digit one-time verification code to reset your account password securely.'
+                    ? 'Enter your email to receive a 6-digit reset code.'
                     : isStudent
-                      ? 'Sign in with your matriculation number (e.g. ENG/COE/2023/001) or registered email and password.'
-                      : 'Candidate nomination is separate from voter approval. Sign in with your registered student account.'}
+                      ? 'Sign in with your matric number or email to vote.'
+                      : 'Sign in with your matric number or email to submit your nomination.'}
               </p>
             </div>
 
-            {/* Segmented Sign In / Register Tabs with animated layoutId pill */}
+            {/* Sign In / Register Tabs */}
             <div className="grid grid-cols-2 border border-nuesa-border rounded-xl p-1 bg-nuesa-surface">
               <button
                 type="button"
@@ -502,16 +440,6 @@ export function StudentOrCandidateLoginPage({
               </button>
             </div>
 
-            {regClosesAt && (
-              <RegistrationCountdown
-                kind="registration"
-                opensAtIso={regOpensAt ?? undefined}
-                closesAtIso={regClosesAt}
-                serverTimeIso={serverTimeIso}
-                variant="compact"
-              />
-            )}
-
             <AnimatePresence initial={false}>
               {error && (
                 <motion.div
@@ -544,7 +472,7 @@ export function StudentOrCandidateLoginPage({
                 <>
                   <div>
                     <label className="block text-xs font-medium text-nuesa-charcoal mb-1.5">
-                      Official Matriculation Number
+                      Matriculation Number
                     </label>
                     <div className="flex gap-2">
                       <input
@@ -573,37 +501,22 @@ export function StudentOrCandidateLoginPage({
                         className="px-3.5 min-h-[44px] text-xs font-semibold border border-nuesa-border bg-nuesa-surface hover:bg-[#EFEFED] text-nuesa-charcoal rounded-[var(--radius-control)] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
                       >
                         <Search className="w-3.5 h-3.5" />
-                        {lookupLoading ? 'Checking…' : 'Check'}
+                        {lookupLoading ? 'Checking…' : 'Verify'}
                       </button>
                     </div>
-                    <p className="text-[11px] text-nuesa-muted mt-1.5 font-mono leading-relaxed">
-                      Patterns: ENG/COE/Year/No • ENG/CHE/Year/No • ENG/AGE/Year/No •
-                      ENG/CIE/Year/No • ENG/MEE/Year/No
-                    </p>
                   </div>
 
                   {lookupResult?.found && lookupResult.official && (
-                    <div className="p-3.5 bg-nuesa-cream border border-nuesa-border rounded-xl text-xs space-y-1">
-                      <p className="font-semibold text-nuesa-charcoal flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-nuesa-green" />
-                        Official Register Record (Read-Only)
-                      </p>
-                      <p className="text-nuesa-charcoal font-medium">
-                        {lookupResult.official.fullName}
-                      </p>
-                      <p className="text-nuesa-muted">
-                        {lookupResult.official.departmentCode} —{' '}
-                        {lookupResult.official.departmentName} •{' '}
-                        {lookupResult.official.academicLevel} Level •{' '}
-                        {lookupResult.official.academicSession}
-                      </p>
-                      <p className="text-[11px] text-nuesa-muted">
-                        Standing:{' '}
-                        <span className="uppercase font-semibold">
-                          {lookupResult.official.studentStatus}
-                        </span>
-                        . Students cannot edit official register fields directly.
-                      </p>
+                    <div className="p-3 bg-nuesa-cream border border-nuesa-border rounded-xl text-xs flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-nuesa-green shrink-0" />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-nuesa-charcoal truncate">
+                          {lookupResult.official.fullName}
+                        </p>
+                        <p className="text-nuesa-muted">
+                          {lookupResult.official.departmentCode} · {lookupResult.official.academicLevel}L
+                        </p>
+                      </div>
                     </div>
                   )}
                 </>
@@ -632,12 +545,9 @@ export function StudentOrCandidateLoginPage({
                     onChange={(e) => setMatricNumber(e.target.value)}
                     placeholder="ENG/COE/2023/001"
                     pattern="^[Ee][Nn][Gg]/([Cc][Oo][Ee]|[Cc][Hh][Ee]|[Aa][Gg][Ee]|[Cc][Ii][Ee]|[Mm][Ee][Ee]|[Ee][Ee][Ee])/\d{4}/\d{2,6}$"
-                    title="Use ENG/COE/YEAR/NUMBER, ENG/CHE/YEAR/NUMBER, ENG/AGE/YEAR/NUMBER, ENG/CIE/YEAR/NUMBER, or ENG/MEE/YEAR/NUMBER"
+                    title="Example: ENG/COE/2023/001"
                     className="w-full px-3.5 min-h-[46px] text-sm font-mono uppercase border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
                   />
-                  <p className="text-[11px] text-nuesa-muted mt-1.5 font-mono leading-relaxed">
-                    COE (Computer) • CHE (Chemical) • AGE (Agric) • CIE (Civil) • MEE (Mechanical)
-                  </p>
                 </div>
               ) : (
                 <div>
@@ -668,39 +578,37 @@ export function StudentOrCandidateLoginPage({
                     placeholder="you@example.com"
                     className="w-full px-3.5 min-h-[46px] text-sm border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
                   />
-                  {authTab === 'signup' && (
-                    <p className="text-[11px] text-nuesa-muted mt-1">
-                      Any valid email address is accepted (Gmail, Yahoo, Outlook, or university
-                      email).
-                    </p>
-                  )}
                 </div>
               )}
 
               {authTab === 'login' && (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLoginMethod(loginMethod === 'password' ? 'otp' : 'password');
-                      setOtpRequested(false);
-                      setOtpCode('');
-                      resetMessages();
-                    }}
-                    className="text-nuesa-orange font-medium hover:underline inline-flex items-center gap-1 cursor-pointer py-1"
-                  >
-                    {loginMethod === 'password' ? (
-                      <>
-                        <Mail className="w-3.5 h-3.5" />
-                        Sign in with 6-digit OTP instead
-                      </>
-                    ) : (
-                      <>
-                        <KeyRound className="w-3.5 h-3.5" />
-                        Sign in with password instead
-                      </>
-                    )}
-                  </button>
+                  {emailAvailable || smsAvailable ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoginMethod(loginMethod === 'password' ? 'otp' : 'password');
+                        setOtpRequested(false);
+                        setOtpCode('');
+                        resetMessages();
+                      }}
+                      className="text-nuesa-orange font-medium hover:underline inline-flex items-center gap-1 cursor-pointer py-1"
+                    >
+                      {loginMethod === 'password' ? (
+                        <>
+                          <Mail className="w-3.5 h-3.5" />
+                          Sign in with email code
+                        </>
+                      ) : (
+                        <>
+                          <KeyRound className="w-3.5 h-3.5" />
+                          Sign in with password
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <span />
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -732,7 +640,7 @@ export function StudentOrCandidateLoginPage({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={
-                      authTab === 'signup' ? 'Minimum 8 characters' : 'Enter your password'
+                      authTab === 'signup' ? 'At least 8 characters' : 'Enter your password'
                     }
                     className="w-full px-3.5 min-h-[46px] text-sm border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
                   />
@@ -744,7 +652,7 @@ export function StudentOrCandidateLoginPage({
                         onChange={(e) => setRememberId(e.target.checked)}
                         className="w-4 h-4 accent-nuesa-orange"
                       />
-                      Remember my matric / email on this device
+                      Remember me on this device
                     </label>
                   )}
                 </div>
@@ -767,14 +675,62 @@ export function StudentOrCandidateLoginPage({
                     />
                   </div>
 
+                  {!lookupResult?.found && (
+                    <div className="space-y-3 pt-1">
+                      <div>
+                        <label className="block text-xs font-medium text-nuesa-charcoal mb-1.5">
+                          Full Name
+                        </label>
+                        <input
+                          required
+                          value={selfFullName}
+                          onChange={(e) => setSelfFullName(e.target.value)}
+                          placeholder="Enter your full name"
+                          className="w-full px-3.5 min-h-[44px] text-sm bg-white border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-nuesa-charcoal mb-1.5">
+                            Department
+                          </label>
+                          <select
+                            value={selfDepartmentId}
+                            onChange={(e) => setSelfDepartmentId(e.target.value)}
+                            className="w-full px-3 min-h-[44px] text-xs bg-white border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
+                          >
+                            <option value="">Select department</option>
+                            {departments.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.code} — {d.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-nuesa-charcoal mb-1.5">
+                            Level
+                          </label>
+                          <select
+                            value={selfAcademicLevel}
+                            onChange={(e) => setSelfAcademicLevel(e.target.value)}
+                            className="w-full px-3 min-h-[44px] text-xs bg-white border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
+                          >
+                            <option value="">Select level</option>
+                            {[100, 200, 300, 400, 500].map((lvl) => (
+                              <option key={lvl} value={lvl}>
+                                {lvl} Level
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-medium text-nuesa-charcoal mb-1.5">
-                      Phone Number{' '}
-                      <span className="text-nuesa-muted font-normal">
-                        {smsAvailable
-                          ? '(optional, for SMS OTP)'
-                          : '(optional — SMS alerts not configured)'}
-                      </span>
+                      Phone Number <span className="text-nuesa-muted font-normal">(optional)</span>
                     </label>
                     <input
                       type="tel"
@@ -784,81 +740,30 @@ export function StudentOrCandidateLoginPage({
                       className="w-full px-3.5 min-h-[44px] text-sm border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
                     />
                   </div>
-
-                  <div className="space-y-3 pt-1">
-                    <div>
-                      <label className="block text-xs font-medium text-nuesa-charcoal mb-1.5">
-                        Full Name
-                      </label>
-                      <input
-                        required={!lookupResult?.found}
-                        value={selfFullName}
-                        onChange={(e) => setSelfFullName(e.target.value)}
-                        placeholder={lookupResult?.official?.fullName || 'Enter your full name'}
-                        className="w-full px-3.5 min-h-[44px] text-sm bg-white border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
-                      />
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-medium text-nuesa-charcoal mb-1.5">
-                          Department
-                        </label>
-                        <select
-                          value={selfDepartmentId}
-                          onChange={(e) => setSelfDepartmentId(e.target.value)}
-                          className="w-full px-3 min-h-[44px] text-xs bg-white border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
-                        >
-                          <option value="">Auto / Select dept</option>
-                          {departments.map((d) => (
-                            <option key={d.id} value={d.id}>
-                              {d.code} — {d.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-nuesa-charcoal mb-1.5">
-                          Academic Level
-                        </label>
-                        <select
-                          value={selfAcademicLevel}
-                          onChange={(e) => setSelfAcademicLevel(e.target.value)}
-                          className="w-full px-3 min-h-[44px] text-xs bg-white border border-nuesa-border rounded-[var(--radius-control)] focus:border-nuesa-orange transition-colors"
-                        >
-                          <option value="">Select level</option>
-                          {[100, 200, 300, 400, 500].map((lvl) => (
-                            <option key={lvl} value={lvl}>
-                              {lvl} Level
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 bg-nuesa-cream border border-nuesa-border rounded-xl text-[11px] text-nuesa-muted leading-relaxed">
-                    You can register right away. After submitting, your account status will be{' '}
-                    <strong className="text-nuesa-charcoal">Pending Admin Approval</strong> until an
-                    Election Committee officer reviews and approves it for voting.
-                  </div>
                 </>
               )}
 
               {(authTab === 'recovery' || (authTab === 'login' && loginMethod === 'otp')) && (
                 <div className="space-y-3 p-4 bg-nuesa-cream border border-nuesa-border rounded-xl">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <select
-                      value={otpChannel}
-                      onChange={(e) => setOtpChannel(e.target.value as 'email' | 'sms')}
-                      className="px-3 min-h-[42px] text-xs bg-white border border-nuesa-border rounded-[var(--radius-control)]"
-                    >
-                      <option value="email">
-                        {emailAvailable ? 'Send OTP via Email' : 'Send OTP via Email (Not Configured)'}
-                      </option>
-                      <option value="sms">
-                        {smsAvailable ? 'Send OTP via SMS' : 'Send OTP via SMS (Not Configured)'}
-                      </option>
-                    </select>
+                    {smsAvailable && emailAvailable ? (
+                      <select
+                        value={otpChannel}
+                        onChange={(e) => setOtpChannel(e.target.value as 'email' | 'sms')}
+                        className="px-3 min-h-[42px] text-xs bg-white border border-nuesa-border rounded-[var(--radius-control)]"
+                      >
+                        <option value="email">Send code via Email</option>
+                        <option value="sms">Send code via SMS</option>
+                      </select>
+                    ) : smsAvailable ? (
+                      <span className="text-xs text-nuesa-muted">Code will be sent via SMS</span>
+                    ) : emailAvailable ? (
+                      <span className="text-xs text-nuesa-muted">Code will be sent to your email</span>
+                    ) : (
+                      <span className="text-xs text-[#92400E]">
+                        Verification codes are temporarily unavailable. Use password sign-in.
+                      </span>
+                    )}
                     <button
                       type="button"
                       disabled={
@@ -869,24 +774,11 @@ export function StudentOrCandidateLoginPage({
                       onClick={() =>
                         handleRequestOtp(authTab === 'recovery' ? 'password_recovery' : 'login')
                       }
-                      className="px-4 min-h-[42px] text-xs font-semibold text-white bg-nuesa-charcoal hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed rounded-[var(--radius-control)] transition-colors cursor-pointer"
+                      className="px-4 min-h-[42px] text-xs font-semibold text-white bg-nuesa-charcoal hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed rounded-[var(--radius-control)] transition-colors cursor-pointer shrink-0"
                     >
-                      {otpRequested ? 'Resend Code' : 'Send 6-Digit OTP'}
+                      {otpRequested ? 'Resend Code' : 'Send Code'}
                     </button>
                   </div>
-                  {otpChannel === 'email' && !emailAvailable && (
-                    <p className="text-[11px] text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 rounded-lg px-3 py-2">
-                      Email OTP delivery is not configured on this server yet. Please sign in with
-                      your <strong>Email &amp; Password</strong>, or contact the Election Committee
-                      for account recovery.
-                    </p>
-                  )}
-                  {otpChannel === 'sms' && !smsAvailable && (
-                    <p className="text-[11px] text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 rounded-lg px-3 py-2">
-                      SMS delivery is not configured on this server. Switch to{' '}
-                      <strong>Send OTP via Email</strong> to receive your 6-digit verification code.
-                    </p>
-                  )}
                   <div>
                     <label className="block text-xs font-medium text-nuesa-charcoal mb-1">
                       6-Digit Verification Code
@@ -942,15 +834,19 @@ export function StudentOrCandidateLoginPage({
                 {loading
                   ? 'Please wait…'
                   : authTab === 'signup'
-                    ? 'Submit Account for Approval'
+                    ? 'Create Account'
                     : authTab === 'recovery'
-                      ? 'Verify OTP & Reset Password'
+                      ? 'Reset Password'
                       : loginMethod === 'otp'
-                        ? 'Verify OTP & Sign In'
-                        : isStudent
-                          ? 'Sign In to Student Portal'
-                          : 'Sign In to Candidate Portal'}
+                        ? 'Verify & Sign In'
+                        : 'Sign In'}
               </button>
+
+              {authTab === 'signup' && (
+                <p className="text-[11px] text-center text-nuesa-muted">
+                  New accounts are verified by the Electoral Committee before voting opens.
+                </p>
+              )}
             </form>
 
             {authTab === 'recovery' && (
@@ -981,7 +877,7 @@ export function StudentOrCandidateLoginPage({
                 onClick={() => onNavigate({ page: 'login-admin' })}
                 className="hover:text-nuesa-charcoal hover:underline cursor-pointer min-h-[36px]"
               >
-                Election Officer Login
+                Officer Login
               </button>
             </div>
           </div>
@@ -1015,6 +911,14 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
   const handleClaim = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (passcode.length < 8) {
+      setError('Committee passcode must be at least 8 characters long.');
+      return;
+    }
+    if (passcode !== confirmPasscode) {
+      setError('Passcodes do not match.');
+      return;
+    }
     setLoading(true);
     try {
       await apiFetch('/api/auth/admin/claim', {

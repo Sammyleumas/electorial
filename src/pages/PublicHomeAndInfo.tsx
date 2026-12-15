@@ -3,11 +3,11 @@ import {
   ArrowUpRight,
   Calendar,
   CheckCircle2,
-  Lock,
   Mail,
   MapPin,
   Phone,
   ShieldCheck,
+  User,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState } from 'react';
@@ -26,12 +26,20 @@ import { formatDateTime, formatShortDate } from '../lib/api.ts';
 import {
   ELECTION_STATUS_LABELS,
   type Announcement,
+  type AuthSessionUser,
   type Department,
   type Election,
   type Faculty,
   type Position,
   type PublicCandidateProfile,
 } from '../shared/types.ts';
+
+function portalTargetFor(user?: AuthSessionUser | null): AppRoute {
+  if (!user) return { page: 'login-student' };
+  if (user.kind === 'student') return { page: 'portal-student' };
+  if (user.kind === 'candidate') return { page: 'portal-candidate' };
+  return { page: 'portal-admin' };
+}
 
 export interface PublicOverviewData {
   faculty: Faculty;
@@ -52,157 +60,173 @@ export interface PublicOverviewData {
 export function HomePage({
   overview,
   featuredCandidates,
+  sessionUser,
   onNavigate,
 }: {
   overview: PublicOverviewData;
   featuredCandidates: PublicCandidateProfile[];
+  sessionUser?: AuthSessionUser | null;
   onNavigate: (next: AppRoute) => void;
 }) {
   const active = overview.activeElection;
+  const portalTarget = portalTargetFor(sessionUser);
 
   return (
     <div>
-      {/* Hero Split — Light editorial canvas with subtle NUESA radial washes */}
-      <section className="bg-editorial-hero border-b border-nuesa-border">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-14 sm:pt-14 sm:pb-20 lg:pt-16 lg:pb-22">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
-            <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
-              <HeroEntrance delay={0} y={10}>
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-nuesa-muted">
-                  <span className="font-semibold text-nuesa-charcoal">
-                    NUESA Faculty of Engineering
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">
-                    {active?.academicSession ?? '2025/2026'} Session
-                  </span>
-                  {active && (
+      {/* Full-bleed Hero Slideshow Background with overlaid write-up */}
+      <section className="border-b border-nuesa-border">
+        <HeroCarousel
+          variant="background"
+          facultyName={overview.faculty.name}
+          tagline={overview.faculty.tagline}
+        >
+          <div className="max-w-2xl space-y-5 sm:space-y-6">
+            <HeroEntrance delay={0} y={10}>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-white/80">
+                <span className="font-semibold text-white">
+                  NUESA Faculty of Engineering
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">
+                  {active?.academicSession ?? '2025/2026'} Session
+                </span>
+                {active && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={`font-semibold ${
+                        active.status === 'voting_open' || active.status === 'accreditation_open'
+                          ? 'text-[#6EE787]'
+                          : 'text-[#FDBA74]'
+                      }`}
+                    >
+                      {ELECTION_STATUS_LABELS[active.status]}
+                    </span>
+                  </>
+                )}
+              </div>
+            </HeroEntrance>
+
+            <HeroEntrance delay={0.07} y={18}>
+              <h1 className="font-display text-[clamp(2.2rem,4.4vw,3.75rem)] font-bold tracking-[-0.03em] text-white leading-[1.06]">
+                Transparent electronic elections for every engineering student.
+              </h1>
+            </HeroEntrance>
+
+            <HeroEntrance delay={0.14} y={16}>
+              <p className="text-base sm:text-[17px] text-white/85 leading-relaxed max-w-xl">
+                DEPT-VOTE manages candidate screening, official register verification,
+                administrator-controlled student approval, anonymous balloting, and audited result
+                publication across all six participating departments.
+              </p>
+            </HeroEntrance>
+
+            <HeroEntrance delay={0.19} y={12}>
+              <p className="text-sm text-[#FDBA74] font-medium">
+                {overview.faculty.tagline}
+              </p>
+            </HeroEntrance>
+
+            <HeroEntrance delay={0.24} y={14}>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigate({ page: 'candidates' })}
+                  className="group inline-flex items-center justify-center gap-2 px-6 min-h-[48px] text-sm font-semibold text-white bg-nuesa-orange hover:bg-nuesa-orange-hover active:scale-[0.98] rounded-[var(--radius-control)] shadow-sm transition-[background-color,transform,box-shadow] duration-150 cursor-pointer whitespace-nowrap"
+                >
+                  Explore Candidates
+                  <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(portalTarget)}
+                  className="inline-flex items-center justify-center gap-2 px-6 min-h-[48px] text-sm font-semibold text-nuesa-charcoal bg-white hover:bg-nuesa-cream active:scale-[0.98] rounded-[var(--radius-control)] shadow-sm transition-[background-color,transform] duration-150 cursor-pointer whitespace-nowrap"
+                >
+                  {sessionUser ? (
                     <>
-                      <span aria-hidden="true">·</span>
-                      <StatusText
-                        tone={
-                          active.status === 'voting_open' || active.status === 'accreditation_open'
-                            ? 'success'
-                            : 'accent'
-                        }
-                        label={ELECTION_STATUS_LABELS[active.status]}
-                      />
+                      <User className="w-4 h-4 text-nuesa-orange shrink-0" />
+                      <span className="truncate max-w-[200px]">{sessionUser.fullName}</span>
                     </>
+                  ) : (
+                    'Accredit or Vote'
                   )}
-                </div>
-              </HeroEntrance>
-
-              <HeroEntrance delay={0.07} y={18}>
-                <h1 className="font-display text-[clamp(2.25rem,4.4vw,3.65rem)] font-bold tracking-[-0.03em] text-nuesa-charcoal leading-[1.06]">
-                  Transparent electronic elections for every engineering student.
-                </h1>
-              </HeroEntrance>
-
-              <HeroEntrance delay={0.14} y={16}>
-                <p className="text-base sm:text-[17px] text-nuesa-muted leading-relaxed max-w-xl">
-                  DEPT-VOTE manages candidate screening, official register verification,
-                  administrator-controlled student approval, anonymous balloting, and audited result
-                  publication across all six participating departments.
-                </p>
-              </HeroEntrance>
-
-              <HeroEntrance delay={0.19} y={12}>
-                <p className="text-sm text-nuesa-charcoal/90 font-medium">
-                  {overview.faculty.tagline}
-                </p>
-              </HeroEntrance>
-
-              <HeroEntrance delay={0.24} y={14}>
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ page: 'candidates' })}
-                    className="group inline-flex items-center justify-center gap-2 px-6 min-h-[48px] text-sm font-semibold text-white bg-nuesa-orange hover:bg-nuesa-orange-hover active:scale-[0.98] rounded-[var(--radius-control)] shadow-sm transition-[background-color,transform,box-shadow] duration-150 cursor-pointer whitespace-nowrap"
-                  >
-                    Explore Candidates
-                    <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ page: 'login-student' })}
-                    className="inline-flex items-center justify-center gap-2 px-6 min-h-[48px] text-sm font-semibold text-nuesa-charcoal bg-white/90 border border-nuesa-charcoal/80 hover:bg-nuesa-surface hover:border-nuesa-charcoal active:scale-[0.98] rounded-[var(--radius-control)] transition-[background-color,border-color,transform] duration-150 cursor-pointer whitespace-nowrap"
-                  >
-                    Accredit or Vote
-                  </button>
-                </div>
-              </HeroEntrance>
-            </div>
-
-            <HeroEntrance delay={0.12} y={20} className="lg:col-span-6 flex flex-col">
-              <div className="flex-1 min-h-[340px]">
-                <HeroCarousel
-                  facultyName={overview.faculty.name}
-                  tagline={overview.faculty.tagline}
-                />
+                </button>
               </div>
             </HeroEntrance>
           </div>
+        </HeroCarousel>
 
-          {/* Live registration & voting countdowns */}
-          {active && (
-            <RevealSection delay={0.08} className="mt-12 grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <RegistrationCountdown
-                kind="registration"
-                opensAtIso={active.accreditationOpensAt || active.candidateRegOpensAt}
-                closesAtIso={active.accreditationClosesAt || active.candidateRegClosesAt}
-                serverTimeIso={overview.serverTimeIso}
-                label="Student & Candidate Registration Window"
-                variant="card"
-                onActionClick={() => onNavigate({ page: 'login-student' })}
-              />
-              <RegistrationCountdown
-                kind="voting"
-                opensAtIso={active.votingOpensAt}
-                closesAtIso={active.votingClosesAt}
-                serverTimeIso={overview.serverTimeIso}
-                label="Electronic Voting Window"
-                variant="card"
-                ctaLabel={active.status === 'voting_open' ? 'Vote Now' : 'Go to Voter Portal'}
-                onActionClick={() => onNavigate({ page: 'login-student' })}
-              />
-            </RevealSection>
-          )}
+        {/* Live countdowns and 4-column summary strip directly below hero */}
+        <div className="bg-white border-t border-nuesa-border">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-8">
+            {active && (
+              <RevealSection delay={0.08} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <RegistrationCountdown
+                  kind="registration"
+                  opensAtIso={active.accreditationOpensAt || active.candidateRegOpensAt}
+                  closesAtIso={active.accreditationClosesAt || active.candidateRegClosesAt}
+                  serverTimeIso={overview.serverTimeIso}
+                  label="Student & Candidate Registration Window"
+                  variant="card"
+                  ctaLabel={sessionUser ? 'Open My Portal' : undefined}
+                  onActionClick={() => onNavigate(portalTarget)}
+                />
+                <RegistrationCountdown
+                  kind="voting"
+                  opensAtIso={active.votingOpensAt}
+                  closesAtIso={active.votingClosesAt}
+                  serverTimeIso={overview.serverTimeIso}
+                  label="Electronic Voting Window"
+                  variant="card"
+                  ctaLabel={
+                    sessionUser
+                      ? active.status === 'voting_open'
+                        ? 'Vote Now'
+                        : 'Open My Portal'
+                      : active.status === 'voting_open'
+                        ? 'Vote Now'
+                        : 'Voter Login'
+                  }
+                  onActionClick={() => onNavigate(portalTarget)}
+                />
+              </RevealSection>
+            )}
 
-          {/* Modular 4-column summary strip */}
-          <StaggerGroup className="mt-10 grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-            {[
-              {
-                label: 'Registered Eligible Voters',
-                value: overview.summary.eligibleStudentsCount,
-                sub: 'Official faculty student register',
-              },
-              {
-                label: 'Participating Departments',
-                value: overview.summary.participatingDepartmentsCount,
-                sub: overview.departments.map((d) => d.code).join(' · '),
-              },
-              {
-                label: 'Approved Candidates',
-                value: overview.summary.approvedCandidatesCount,
-                sub: 'Cleared for public review',
-              },
-              {
-                label: 'Active Ballot Positions',
-                value: overview.summary.positionsCount,
-                sub: 'Contested & uncontested races',
-              },
-            ].map((stat) => (
-              <StaggerItem key={stat.label}>
-                <div className="editorial-card p-5 sm:p-6 h-full">
-                  <p className="text-xs font-medium text-nuesa-muted">{stat.label}</p>
-                  <p className="mt-2 font-mono text-3xl sm:text-[2.1rem] font-semibold tracking-tight text-nuesa-charcoal tabular-nums">
-                    {stat.value}
-                  </p>
-                  <p className="mt-1 text-xs text-nuesa-muted leading-snug">{stat.sub}</p>
-                </div>
-              </StaggerItem>
-            ))}
-          </StaggerGroup>
+            <StaggerGroup className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+              {[
+                {
+                  label: 'Registered Eligible Voters',
+                  value: overview.summary.eligibleStudentsCount,
+                  sub: 'Official faculty student register',
+                },
+                {
+                  label: 'Participating Departments',
+                  value: overview.summary.participatingDepartmentsCount,
+                  sub: overview.departments.map((d) => d.code).join(' · '),
+                },
+                {
+                  label: 'Approved Candidates',
+                  value: overview.summary.approvedCandidatesCount,
+                  sub: 'Cleared for public review',
+                },
+                {
+                  label: 'Active Ballot Positions',
+                  value: overview.summary.positionsCount,
+                  sub: 'Contested & uncontested races',
+                },
+              ].map((stat) => (
+                <StaggerItem key={stat.label}>
+                  <div className="editorial-card p-5 sm:p-6 h-full">
+                    <p className="text-xs font-medium text-nuesa-muted">{stat.label}</p>
+                    <p className="mt-2 font-mono text-3xl sm:text-[2.1rem] font-semibold tracking-tight text-nuesa-charcoal tabular-nums">
+                      {stat.value}
+                    </p>
+                    <p className="mt-1 text-xs text-nuesa-muted leading-snug">{stat.sub}</p>
+                  </div>
+                </StaggerItem>
+              ))}
+            </StaggerGroup>
+          </div>
         </div>
       </section>
 
@@ -244,8 +268,7 @@ export function HomePage({
                   </h3>
                   <p className="mt-2.5 text-sm sm:text-base text-nuesa-muted leading-relaxed max-w-lg">
                     Browse official photographs, biographies, leadership records, and full
-                    manifestos without creating an account. Compare candidates side by side within
-                    the same position.
+                    manifestos without creating an account.
                   </p>
                 </div>
                 <div className="mt-6 pt-5 border-t border-nuesa-border/80 flex items-center justify-between">
@@ -336,35 +359,39 @@ export function HomePage({
         </div>
       </section>
 
-      {/* Key Deadlines & Portal Entry */}
+      {/* Official Election Schedule */}
       {active && (
         <section className="py-20 sm:py-24 border-b border-nuesa-border bg-white">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-            <RevealSection className="lg:col-span-7">
-              <div className="editorial-card p-6 sm:p-8">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-mono uppercase tracking-[0.12em] text-nuesa-orange font-semibold">
-                      Timeline
-                    </p>
-                    <h2 className="mt-1 text-2xl sm:text-3xl font-bold tracking-[-0.02em] text-nuesa-charcoal">
-                      Official Election Schedule
-                    </h2>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ page: 'election-info' })}
-                    className="group inline-flex items-center gap-1 text-sm font-semibold text-nuesa-orange hover:text-nuesa-orange-hover cursor-pointer whitespace-nowrap min-h-[44px]"
-                  >
-                    Full details
-                    <ArrowUpRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                  </button>
-                </div>
-                <p className="mt-2 text-xs text-nuesa-muted font-mono tabular-nums">
-                  Trusted server time: {formatDateTime(overview.serverTimeIso)}
-                </p>
+            <RevealSection className="lg:col-span-5 space-y-4">
+              <p className="text-xs font-mono uppercase tracking-[0.12em] text-nuesa-orange font-semibold">
+                Timeline
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-[-0.02em] text-nuesa-charcoal">
+                Official Election Schedule
+              </h2>
+              <p className="text-sm text-nuesa-muted leading-relaxed">
+                All nomination, screening, accreditation, and electronic voting windows follow
+                authoritative server time.
+              </p>
+              <p className="text-xs text-nuesa-muted font-mono tabular-nums">
+                Trusted server time: {formatDateTime(overview.serverTimeIso)}
+              </p>
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigate({ page: 'election-info' })}
+                  className="group inline-flex items-center gap-1 text-sm font-semibold text-nuesa-orange hover:text-nuesa-orange-hover cursor-pointer whitespace-nowrap min-h-[44px]"
+                >
+                  Full election details
+                  <ArrowUpRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                </button>
+              </div>
+            </RevealSection>
 
-                <dl className="mt-6 divide-y divide-nuesa-border border-t border-nuesa-border">
+            <RevealSection delay={0.08} className="lg:col-span-7">
+              <div className="editorial-card px-6 sm:px-8 py-2">
+                <dl className="divide-y divide-nuesa-border">
                   {[
                     [
                       'Candidate Nominations',
@@ -385,7 +412,7 @@ export function HomePage({
                   ].map(([label, range]) => (
                     <div
                       key={label}
-                      className="py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5"
+                      className="py-4 sm:py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5"
                     >
                       <dt className="text-sm font-medium text-nuesa-charcoal">{label}</dt>
                       <dd className="text-xs sm:text-sm font-mono text-nuesa-muted tabular-nums">
@@ -394,66 +421,6 @@ export function HomePage({
                     </div>
                   ))}
                 </dl>
-              </div>
-            </RevealSection>
-
-            <RevealSection delay={0.1} className="lg:col-span-5 space-y-4">
-              <div>
-                <p className="text-xs font-mono uppercase tracking-[0.12em] text-nuesa-muted font-semibold">
-                  Role Portals
-                </p>
-                <h2 className="mt-1 text-2xl sm:text-3xl font-bold tracking-[-0.02em] text-nuesa-charcoal">
-                  Direct Portal Access
-                </h2>
-                <p className="mt-2 text-sm text-nuesa-muted leading-relaxed">
-                  Select the portal matching your role. Candidate registration and voter
-                  accreditation are independent processes.
-                </p>
-              </div>
-              <div className="space-y-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ page: 'login-student' })}
-                  className="group editorial-card editorial-card-interactive w-full text-left p-5 min-h-[76px] hover:border-nuesa-orange flex items-center justify-between gap-4 cursor-pointer"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-nuesa-charcoal group-hover:text-nuesa-orange transition-colors">
-                      Student / Voter Portal
-                    </p>
-                    <p className="text-xs text-nuesa-muted mt-1">
-                      Approval status, contact OTP & anonymous ballot booth
-                    </p>
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-nuesa-orange shrink-0 transition-transform duration-150 group-hover:translate-x-1" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ page: 'login-candidate' })}
-                  className="group editorial-card editorial-card-interactive w-full text-left p-5 min-h-[76px] hover:border-nuesa-charcoal flex items-center justify-between gap-4 cursor-pointer"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-nuesa-charcoal">Candidate Portal</p>
-                    <p className="text-xs text-nuesa-muted mt-1">
-                      Submit nomination, portrait & manifesto
-                    </p>
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-nuesa-muted group-hover:text-nuesa-charcoal shrink-0 transition-transform duration-150 group-hover:translate-x-1" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ page: 'login-admin' })}
-                  className="group editorial-card editorial-card-interactive w-full text-left p-5 min-h-[76px] hover:border-nuesa-charcoal flex items-center justify-between gap-4 cursor-pointer"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-nuesa-charcoal">
-                      Election Committee Portal
-                    </p>
-                    <p className="text-xs text-nuesa-muted mt-1">
-                      Role-scoped administration, audit logs & publication
-                    </p>
-                  </div>
-                  <Lock className="w-4 h-4 text-nuesa-muted group-hover:text-nuesa-charcoal shrink-0 transition-colors" />
-                </button>
               </div>
             </RevealSection>
           </div>
@@ -667,13 +634,16 @@ export function AboutPage({ onNavigate }: { onNavigate: (next: AppRoute) => void
 
 export function ElectionInfoPage({
   overview,
+  sessionUser,
   onNavigate,
 }: {
   overview: PublicOverviewData;
+  sessionUser?: AuthSessionUser | null;
   onNavigate: (next: AppRoute) => void;
 }) {
   const active = overview.activeElection;
   if (!active) return null;
+  const portalTarget = portalTargetFor(sessionUser);
 
   return (
     <div>
@@ -700,25 +670,6 @@ export function ElectionInfoPage({
               {active.description}
             </p>
           </HeroEntrance>
-          <HeroEntrance delay={0.18} y={12}>
-            <div className="mt-6 flex flex-wrap gap-2.5">
-              {[
-                ['Faculty Overview', { page: 'faculty' }],
-                ['Participating Departments', { page: 'departments' }],
-                ['Live Voter Turnout', { page: 'turnout' }],
-                ['Verify Ballot Receipt', { page: 'verify-receipt' }],
-              ].map(([label, target]) => (
-                <button
-                  key={label as string}
-                  type="button"
-                  onClick={() => onNavigate(target as AppRoute)}
-                  className="px-4 min-h-[44px] text-sm font-medium bg-white border border-nuesa-border rounded-[var(--radius-control)] hover:border-nuesa-charcoal hover:bg-nuesa-surface transition-colors cursor-pointer"
-                >
-                  {label as string}
-                </button>
-              ))}
-            </div>
-          </HeroEntrance>
         </div>
       </header>
 
@@ -731,7 +682,8 @@ export function ElectionInfoPage({
             serverTimeIso={overview.serverTimeIso}
             label="Student & Candidate Registration Deadline"
             variant="card"
-            onActionClick={() => onNavigate({ page: 'login-student' })}
+            ctaLabel={sessionUser ? 'Open My Portal' : undefined}
+            onActionClick={() => onNavigate(portalTarget)}
           />
           <RegistrationCountdown
             kind="voting"
@@ -740,8 +692,16 @@ export function ElectionInfoPage({
             serverTimeIso={overview.serverTimeIso}
             label="Electronic Voting Window"
             variant="card"
-            ctaLabel={active.status === 'voting_open' ? 'Vote Now' : 'Go to Voter Portal'}
-            onActionClick={() => onNavigate({ page: 'login-student' })}
+            ctaLabel={
+              sessionUser
+                ? active.status === 'voting_open'
+                  ? 'Vote Now'
+                  : 'Open My Portal'
+                : active.status === 'voting_open'
+                  ? 'Vote Now'
+                  : 'Voter Login'
+            }
+            onActionClick={() => onNavigate(portalTarget)}
           />
         </RevealSection>
 

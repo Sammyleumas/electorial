@@ -1252,12 +1252,18 @@ export function AdminPortal({
                               <>
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    downloadAuthenticatedCsv(
+                                  onClick={() => {
+                                    void downloadAuthenticatedCsv(
                                       `/api/admin/results/${encodeURIComponent(selectedElectionId)}/export-csv`,
                                       `dept-vote-results-${selectedElectionId}.csv`
-                                    )
-                                  }
+                                    ).catch((err: unknown) => {
+                                      setError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Unable to export election results CSV.'
+                                      );
+                                    });
+                                  }}
                                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
                                 >
                                   <Download className="w-3.5 h-3.5" />

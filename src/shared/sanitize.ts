@@ -4,7 +4,7 @@
  */
 
 const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
-export const MAX_CANDIDATE_PHOTO_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_CANDIDATE_PHOTO_BYTES = 10 * 1024 * 1024; // 10 MB
 
 /**
  * Strips HTML tags, script/style blocks, inline event handlers, and dangerous URL protocols.
@@ -54,6 +54,62 @@ export interface ValidatedPhotoDataUri {
 }
 
 /**
+ * Validates raw image bytes by size limit and binary magic numbers (JPG/PNG/WebP).
+ * If declaredMimeType is given, requires the binary header to match it strictly.
+ */
+export function validatePhotoBuffer(
+  buffer: Buffer,
+  declaredMimeType?: 'image/jpeg' | 'image/png' | 'image/webp',
+  maxBytes = MAX_CANDIDATE_PHOTO_BYTES
+): ValidatedPhotoDataUri {
+  if (buffer.length === 0) {
+    throw new Error('Uploaded photograph is empty.');
+  }
+  if (buffer.length > maxBytes) {
+    const mb = (maxBytes / (1024 * 1024)).toFixed(1);
+    throw new Error(`Photograph exceeds the maximum allowed size of ${mb} MB.`);
+  }
+
+  const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isPng =
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a;
+  const isWebp =
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
+  const detectedMime: 'image/jpeg' | 'image/png' | 'image/webp' | null = isJpeg
+    ? 'image/jpeg'
+    : isPng
+      ? 'image/png'
+      : isWebp
+        ? 'image/webp'
+        : null;
+
+  if (!detectedMime) {
+    throw new Error(
+      'File contents do not match the declared image format. Upload a genuine JPG, PNG, or WebP file.'
+    );
+  }
+  if (declaredMimeType && detectedMime !== declaredMimeType) {
+    throw new Error(
+      'File contents do not match the declared image format. Upload a genuine JPG, PNG, or WebP file.'
+    );
+  }
+
+  const extension = detectedMime === 'image/jpeg' ? 'jpg' : detectedMime === 'image/png' ? 'png' : 'webp';
+  return { mimeType: detectedMime, buffer, extension, sizeBytes: buffer.length };
+}
+
+/**
  * Validates a base64 image data URI by MIME allowlist, size limit, and binary magic bytes.
  * Rejects executable files or disguised HTML/SVG payloads.
  */
@@ -73,38 +129,7 @@ export function validatePhotoDataUri(
 
   const base64Clean = match[2].replace(/\s+/g, '');
   const buffer = Buffer.from(base64Clean, 'base64');
-
-  if (buffer.length === 0) {
-    throw new Error('Uploaded photograph is empty.');
-  }
-  if (buffer.length > maxBytes) {
-    const mb = (maxBytes / (1024 * 1024)).toFixed(1);
-    throw new Error(`Photograph exceeds the maximum allowed size of ${mb} MB.`);
-  }
-
-  // Verify binary magic numbers so spoofed file extensions/MIME headers are rejected
-  const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-  const isPng =
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47 &&
-    buffer[4] === 0x0d &&
-    buffer[5] === 0x0a &&
-    buffer[6] === 0x1a &&
-    buffer[7] === 0x0a;
-  const isWebp =
-    buffer.length >= 12 &&
-    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
-
-  if ((mimeType === 'image/jpeg' && !isJpeg) || (mimeType === 'image/png' && !isPng) || (mimeType === 'image/webp' && !isWebp)) {
-    throw new Error('File contents do not match the declared image format. Upload a genuine JPG, PNG, or WebP file.');
-  }
-
-  const extension = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/png' ? 'png' : 'webp';
-  return { mimeType, buffer, extension, sizeBytes: buffer.length };
+  return validatePhotoBuffer(buffer, mimeType, maxBytes);
 }
 
 /**

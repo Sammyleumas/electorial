@@ -1424,4 +1424,41 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       else process.env.ADMIN_BOOTSTRAP_PASSCODE = prevPass;
     }
   });
+
+  // 30. Candidate passport photo limit is 10 MB (upgraded from legacy 2 MB snapshots) with strict magic-byte validation
+  it('enforces 10 MB candidate photo limit, upgrades legacy 2 MB snapshots, and rejects spoofed binaries', async () => {
+    const { MAX_CANDIDATE_PHOTO_BYTES, validatePhotoBuffer } = await import('../src/shared/sanitize.ts');
+    expect(MAX_CANDIDATE_PHOTO_BYTES).toBe(10 * 1024 * 1024);
+
+    // Valid JPEG magic header near 10 MB is accepted
+    const largeJpeg = Buffer.alloc(9 * 1024 * 1024, 0);
+    largeJpeg[0] = 0xff;
+    largeJpeg[1] = 0xd8;
+    largeJpeg[2] = 0xff;
+    const ok = validatePhotoBuffer(largeJpeg, 'image/jpeg');
+    expect(ok.extension).toBe('jpg');
+    expect(ok.sizeBytes).toBe(9 * 1024 * 1024);
+
+    // > 10 MB is rejected clearly
+    const oversized = Buffer.alloc(10 * 1024 * 1024 + 1, 0);
+    oversized[0] = 0xff;
+    oversized[1] = 0xd8;
+    oversized[2] = 0xff;
+    expect(() => validatePhotoBuffer(oversized, 'image/jpeg')).toThrow(/10\.0 MB/i);
+
+    // Spoofed executable/text masquerading as JPEG is rejected
+    expect(() => validatePhotoBuffer(Buffer.from('MZ<script>alert(1)</script>'), 'image/jpeg')).toThrow(
+      /genuine JPG, PNG, or WebP/i
+    );
+
+    // Legacy 2048 KB snapshot upgrades cleanly to 10240 KB (10 MB) on importSnapshot
+    const { engine } = setupClaimedEngine();
+    const snap = engine.exportSnapshot();
+    const elections = snap.state.elections as Array<{ settings: { maxCandidatePhotoKb?: number } }>;
+    elections[0].settings.maxCandidatePhotoKb = 2048;
+
+    const restored = new ElectionEngine();
+    restored.importSnapshot(snap);
+    expect(restored.getPublicOverview().activeElection?.settings.maxCandidatePhotoKb).toBe(10240);
+  });
 });

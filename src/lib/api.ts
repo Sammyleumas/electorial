@@ -64,10 +64,22 @@ export async function downloadAuthenticatedCsv(url: string, filename: string): P
   if (inMemoryToken) {
     headers['Authorization'] = `Bearer ${inMemoryToken}`;
   }
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers,
+  });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || `Download failed (${res.status})`);
+    let message = `Download failed (${res.status})`;
+    const text = await res.text().catch(() => '');
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        message = parsed?.error || text;
+      } catch {
+        message = text;
+      }
+    }
+    throw new Error(message);
   }
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);

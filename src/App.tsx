@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useState } from 'react';
 import { PublicLayout, type AppRoute } from './components/PublicLayout.tsx';
 import { apiFetch, setSessionToken } from './lib/api.ts';
 import { AdminPortal } from './pages/AdminPortal.tsx';
@@ -22,13 +22,65 @@ import { ReceiptVerifierPage } from './pages/ReceiptVerifierPage.tsx';
 import { StudentPortal } from './pages/StudentPortal.tsx';
 import type { AuthSessionUser, PublicCandidateProfile } from './shared/types.ts';
 
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return {
+      hasError: true,
+      message: error?.message || 'An unexpected rendering error occurred.',
+    };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[DEPT-VOTE UI ErrorBoundary]', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center p-6 bg-white text-[#242424]">
+          <div className="max-w-md border border-[#E5E5E2] rounded-xl p-6 text-center space-y-3">
+            <h1 className="text-lg font-bold">Something went wrong</h1>
+            <p className="text-sm text-[#5C5C58]">{this.state.message}</p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => window.location.assign('/')}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#E7742B] rounded-md cursor-pointer"
+              >
+                Return Home
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 text-xs font-medium border border-[#E5E5E2] rounded-md cursor-pointer"
+              >
+                Reload Page
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function parseAppRoute(): {
   route: AppRoute;
   adminInitialSection?: 'overview' | 'candidates' | 'verification';
 } {
   const pathClean = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  const hasExplicitHash = window.location.hash.startsWith('#');
   const hashClean = window.location.hash.replace(/^#\/?/, '').replace(/\/+$/, '');
-  const raw = hashClean || pathClean;
+  const raw = hasExplicitHash ? hashClean : pathClean;
   if (!raw || raw === 'home') return { route: { page: 'home' } };
   if (raw === 'candidate-portal') return { route: { page: 'portal-candidate' } };
   if (raw === 'student-portal') return { route: { page: 'portal-student' } };
@@ -97,6 +149,14 @@ function toHash(route: AppRoute): string {
 }
 
 export default function App() {
+  return (
+    <AppErrorBoundary>
+      <AppInner />
+    </AppErrorBoundary>
+  );
+}
+
+function AppInner() {
   const [initialParsed] = useState(() => parseAppRoute());
   const [route, setRoute] = useState<AppRoute>(initialParsed.route);
   const [adminInitialSection, setAdminInitialSection] = useState<
@@ -201,7 +261,12 @@ export default function App() {
   if (route.page === 'portal-student') {
     if (!sessionUser || sessionUser.kind !== 'student') {
       return (
-        <PublicLayout route={{ page: 'login-student' }} onNavigate={navigate} sessionUser={sessionUser}>
+        <PublicLayout
+          route={{ page: 'login-student' }}
+          onNavigate={navigate}
+          sessionUser={sessionUser}
+          onLogout={handleLogout}
+        >
           <StudentOrCandidateLoginPage
             mode="student"
             onNavigate={navigate}
@@ -219,7 +284,12 @@ export default function App() {
   if (route.page === 'student-verification' || route.page === 'vote-authenticate') {
     if (!sessionUser || sessionUser.kind !== 'student') {
       return (
-        <PublicLayout route={{ page: 'login-student' }} onNavigate={navigate} sessionUser={sessionUser}>
+        <PublicLayout
+          route={{ page: 'login-student' }}
+          onNavigate={navigate}
+          sessionUser={sessionUser}
+          onLogout={handleLogout}
+        >
           <StudentOrCandidateLoginPage
             mode="student"
             onNavigate={navigate}
@@ -237,7 +307,12 @@ export default function App() {
   if (route.page === 'portal-candidate') {
     if (!sessionUser || sessionUser.kind !== 'candidate') {
       return (
-        <PublicLayout route={{ page: 'login-candidate' }} onNavigate={navigate} sessionUser={sessionUser}>
+        <PublicLayout
+          route={{ page: 'login-candidate' }}
+          onNavigate={navigate}
+          sessionUser={sessionUser}
+          onLogout={handleLogout}
+        >
           <StudentOrCandidateLoginPage
             mode="candidate"
             onNavigate={navigate}
@@ -249,10 +324,28 @@ export default function App() {
         </PublicLayout>
       );
     }
+    const activeForCandidate = overview.activeElection ?? overview.elections[0];
+    if (!activeForCandidate) {
+      return (
+        <PublicLayout
+          route={{ page: 'home' }}
+          onNavigate={navigate}
+          sessionUser={sessionUser}
+          onLogout={handleLogout}
+        >
+          <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-3">
+            <h1 className="text-xl font-bold text-[#242424]">No Active Election Configured</h1>
+            <p className="text-sm text-[#5C5C58]">
+              There is currently no active election window open for candidate nominations.
+            </p>
+          </div>
+        </PublicLayout>
+      );
+    }
     return (
       <CandidatePortal
         user={sessionUser}
-        activeElection={overview.activeElection ?? overview.elections[0]}
+        activeElection={activeForCandidate}
         positions={overview.positions}
         announcements={overview.announcements}
         onLogout={handleLogout}
@@ -264,7 +357,12 @@ export default function App() {
   if (route.page === 'portal-admin') {
     if (!sessionUser || sessionUser.kind !== 'admin') {
       return (
-        <PublicLayout route={{ page: 'login-admin' }} onNavigate={navigate} sessionUser={sessionUser}>
+        <PublicLayout
+          route={{ page: 'login-admin' }}
+          onNavigate={navigate}
+          sessionUser={sessionUser}
+          onLogout={handleLogout}
+        >
           <AdminLoginPage
             onNavigate={navigate}
             onSuccess={(u) => {
@@ -286,32 +384,85 @@ export default function App() {
     );
   }
 
-  // Public website (all 14 unauthenticated views)
   const activeElection = overview.activeElection ?? overview.elections[0];
+
+  // If already signed in, prevent rendering login screens again and open their active portal
+  if (
+    sessionUser &&
+    (route.page === 'login-student' ||
+      route.page === 'login-candidate' ||
+      route.page === 'login-admin')
+  ) {
+    if (sessionUser.kind === 'student') {
+      return <StudentPortal user={sessionUser} onLogout={handleLogout} onNavigate={navigate} />;
+    }
+    if (sessionUser.kind === 'candidate') {
+      return (
+        <CandidatePortal
+          user={sessionUser}
+          activeElection={activeElection}
+          positions={overview.positions}
+          announcements={overview.announcements}
+          onLogout={handleLogout}
+          onNavigate={navigate}
+        />
+      );
+    }
+    return (
+      <AdminPortal
+        user={sessionUser}
+        initialSection={adminInitialSection}
+        onLogout={handleLogout}
+        onNavigate={navigate}
+        onDataChanged={loadPublicData}
+      />
+    );
+  }
+
+  // Public website (all unauthenticated / public views)
   return (
-    <PublicLayout route={route} onNavigate={navigate} sessionUser={sessionUser}>
+    <PublicLayout
+      route={route}
+      onNavigate={navigate}
+      sessionUser={sessionUser}
+      onLogout={handleLogout}
+    >
       {route.page === 'home' && (
         <HomePage
           overview={overview}
           featuredCandidates={featuredCandidates}
+          sessionUser={sessionUser}
           onNavigate={navigate}
         />
       )}
       {route.page === 'about' && <AboutPage onNavigate={navigate} />}
       {route.page === 'election-info' && (
-        <ElectionInfoPage overview={overview} onNavigate={navigate} />
-      )}
-      {route.page === 'faculty' && <FacultyPage overview={overview} onNavigate={navigate} />}
-      {route.page === 'departments' && <DepartmentsPage overview={overview} />}
-      {route.page === 'candidates' && activeElection && (
-        <CandidatesDirectoryPage
-          positions={overview.positions}
-          departments={overview.departments}
-          electionId={activeElection.id}
-          electionTitle={activeElection.title}
+        <ElectionInfoPage
+          overview={overview}
+          sessionUser={sessionUser}
           onNavigate={navigate}
         />
       )}
+      {route.page === 'faculty' && <FacultyPage overview={overview} onNavigate={navigate} />}
+      {route.page === 'departments' && <DepartmentsPage overview={overview} />}
+      {route.page === 'candidates' &&
+        (activeElection ? (
+          <CandidatesDirectoryPage
+            positions={overview.positions}
+            departments={overview.departments}
+            electionId={activeElection.id}
+            electionTitle={activeElection.title}
+            onNavigate={navigate}
+          />
+        ) : (
+          <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-3">
+            <h1 className="text-2xl font-bold text-nuesa-charcoal">Candidates Directory</h1>
+            <p className="text-sm text-nuesa-muted">
+              No active election is configured yet. Check back once the Electoral Committee opens
+              the next session.
+            </p>
+          </div>
+        ))}
       {route.page === 'candidate-detail' && (
         <CandidateDetailPage candidateId={route.candidateId} onNavigate={navigate} />
       )}
@@ -320,7 +471,11 @@ export default function App() {
       {route.page === 'contact' && <ContactPage />}
       {route.page === 'results' && <PublicResultsPage elections={overview.elections} />}
       {route.page === 'turnout' && (
-        <PublicTurnoutPage elections={overview.elections} onNavigate={navigate} />
+        <PublicTurnoutPage
+          elections={overview.elections}
+          sessionUser={sessionUser}
+          onNavigate={navigate}
+        />
       )}
       {route.page === 'verify-receipt' && (
         <ReceiptVerifierPage
