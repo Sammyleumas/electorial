@@ -1004,8 +1004,8 @@ export function AdminVerificationModule({
                     </p>
                     <p>Match: <strong>{selectedRow.matchLabel}</strong></p>
                     <p className="font-mono text-[11px]">
-                      Email: {selectedRow.registeredEmailMasked}{' '}
-                      {selectedRow.emailVerified ? '(Verified)' : '(Unverified)'}
+                      Email: {selectedRow.registeredEmailMasked}
+                      {selectedRow.emailVerified ? ' (Verified)' : ''}
                     </p>
                     <p className="font-mono text-[11px]">
                       Phone: {selectedRow.registeredPhoneMasked || '—'}{' '}

@@ -5216,7 +5216,6 @@ export class ElectionEngine {
       case 'revoked':
         return 'Your student account access has been revoked by the Election Committee.';
       case 'pending_verification':
-        return 'Please verify your registered email or phone number with the OTP code sent to you. Afterwards, your account awaits Election Committee approval.';
       case 'registered':
       case 'pending_admin_approval':
         return 'Your account is awaiting verification by the Election Committee.';
@@ -5424,9 +5423,7 @@ export class ElectionEngine {
 
     const { hash, salt } = hashPasswordWithSalt(input.password);
     const nowIso = this.now().toISOString();
-    const otpRequired = process.env.STUDENT_AUTH_REQUIRE_OTP?.trim().toLowerCase() === 'true';
-    const initialStatus: StudentAccountStatus =
-      otpRequired && isResendConfigured() ? 'pending_verification' : 'pending_admin_approval';
+    const initialStatus: StudentAccountStatus = 'pending_admin_approval';
 
     const account: StudentAccountInternal = {
       id: `sacc_${crypto.randomBytes(6).toString('hex')}`,

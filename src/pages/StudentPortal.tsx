@@ -5,7 +5,6 @@ import {
   FileWarning,
   History,
   LogOut,
-  Mail,
   Printer,
   RefreshCw,
   ShieldCheck,
@@ -65,12 +64,6 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // OTP contact verification state
-  const [otpChannel, setOtpChannel] = useState<'email' | 'sms'>('email');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpBusy, setOtpBusy] = useState(false);
-
   // Correction request state
   const [corrField, setCorrField] =
     useState<StudentCorrectionRequest['fieldName']>('academic_level');
@@ -107,69 +100,6 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
   useEffect(() => {
     void loadState();
   }, [loadState]);
-
-  const handleRequestContactOtp = async () => {
-    if (!state) return;
-    if (otpChannel === 'sms' && !state.otpChannels.smsAvailable) {
-      setError('SMS delivery is not configured on this server. Please verify via Email instead.');
-      return;
-    }
-    setError(null);
-    setNotice(null);
-    setOtpBusy(true);
-    try {
-      const res = await apiFetch<{ sent: boolean; message: string }>(
-        '/api/auth/student/otp/request',
-        {
-          method: 'POST',
-          body: {
-            email: state.account.email,
-            channel: otpChannel,
-            purpose: 'verify_contact',
-          },
-        }
-      );
-      if (!res.sent) {
-        setError(res.message || 'Verification code delivery was not confirmed.');
-        return;
-      }
-      setOtpSent(true);
-      setNotice(res.message);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to request OTP.');
-    } finally {
-      setOtpBusy(false);
-    }
-  };
-
-  const handleVerifyContactOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!state) return;
-    setError(null);
-    setNotice(null);
-    setOtpBusy(true);
-    try {
-      const res = await apiFetch<{ verified: boolean; message: string }>(
-        '/api/auth/student/otp/verify',
-        {
-          method: 'POST',
-          body: {
-            email: state.account.email,
-            purpose: 'verify_contact',
-            otpCode: otpCode.trim(),
-          },
-        }
-      );
-      setOtpCode('');
-      setOtpSent(false);
-      setNotice(res.message || 'Contact channel verified.');
-      await loadState();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid verification code.');
-    } finally {
-      setOtpBusy(false);
-    }
-  };
 
   const handleSubmitCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -399,7 +329,7 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
             <div className="flex flex-wrap gap-1 border-b border-[#E5E5E2]">
               {(
                 [
-                  ['overview', 'Profile & Contact OTP', ShieldCheck],
+                  ['overview', 'Profile & Register Record', ShieldCheck],
                   ['ballot', 'Anonymous Ballot Booth', Vote],
                   ['corrections', `Correction Requests (${state.correctionRequests.length})`, FileWarning],
                   ['history', `Approval History (${state.approvalHistory.length})`, History],
@@ -423,7 +353,13 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
 
             {/* TAB: OVERVIEW */}
             {tab === 'overview' && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div
+                className={
+                  state.account.discrepancies.length > 0
+                    ? 'grid grid-cols-1 lg:grid-cols-2 gap-6 items-start'
+                    : 'max-w-3xl'
+                }
+              >
                 {/* Read-Only Official Register Details */}
                 <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-4">
                   <div className="flex items-start justify-between gap-2">
@@ -465,111 +401,17 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                   </button>
                 </div>
 
-                {/* Contact OTP Verification */}
-                <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-4">
-                  <div>
-                    <h2 className="text-sm font-bold text-[#242424] flex items-center gap-1.5">
-                      <Mail className="w-4 h-4 text-[#E7742B]" />
-                      Contact Channel OTP Verification
-                    </h2>
-                    <p className="text-[11px] text-[#5C5C58] mt-0.5">
-                      Verify your registered email or phone number with a one-time 6-digit code for account security and OTP sign-in.
-                    </p>
+                {state.account.discrepancies.length > 0 && (
+                  <div className="p-5 bg-[#FFFBEB] border border-[#D97706]/40 rounded-lg text-xs space-y-2">
+                    <p className="font-bold text-[#92400E]">Flagged Registration Differences</p>
+                    {state.account.discrepancies.map((d, idx) => (
+                      <p key={idx} className="text-[#92400E]">
+                        • <strong className="uppercase">{d.field.replace(/_/g, ' ')}</strong>:{' '}
+                        {d.note}
+                      </p>
+                    ))}
                   </div>
-
-                  <div className="grid grid-cols-2 gap-3 text-xs">
-                    <div className="p-3 border border-[#E5E5E2] rounded bg-[#F7F7F5]">
-                      <p className="text-[#5C5C58]">Email Status</p>
-                      <p
-                        className={`font-semibold mt-0.5 ${
-                          state.account.emailVerified ? 'text-[#1E822C]' : 'text-[#92400E]'
-                        }`}
-                      >
-                        {state.account.emailVerified ? 'Verified' : 'Unverified'}
-                      </p>
-                    </div>
-                    <div className="p-3 border border-[#E5E5E2] rounded bg-[#F7F7F5]">
-                      <p className="text-[#5C5C58]">Phone Status</p>
-                      <p
-                        className={`font-semibold mt-0.5 ${
-                          state.account.phoneVerified ? 'text-[#1E822C]' : 'text-[#5C5C58]'
-                        }`}
-                      >
-                        {state.account.phoneVerified
-                          ? 'Verified'
-                          : state.account.phone
-                            ? 'Unverified'
-                            : 'Not Added'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <form onSubmit={handleVerifyContactOtp} className="space-y-3">
-                    <div className="flex flex-wrap gap-2">
-                      <select
-                        value={otpChannel}
-                        onChange={(e) => setOtpChannel(e.target.value as 'email' | 'sms')}
-                        className="px-2.5 py-2 text-xs border border-[#E5E5E2] rounded-md bg-white"
-                      >
-                        <option value="email">Verify Email ({state.account.email})</option>
-                        {state.account.phone && (
-                          <option value="sms">
-                            Verify Phone ({state.account.phone})
-                            {state.otpChannels.smsAvailable ? '' : ' — SMS Not Configured'}
-                          </option>
-                        )}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={otpBusy || (otpChannel === 'sms' && !state.otpChannels.smsAvailable)}
-                        onClick={() => void handleRequestContactOtp()}
-                        className="px-3.5 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed rounded-md cursor-pointer"
-                      >
-                        {otpSent ? 'Resend 6-Digit Code' : 'Send 6-Digit Code'}
-                      </button>
-                    </div>
-                    {otpChannel === 'sms' && !state.otpChannels.smsAvailable && (
-                      <p className="text-[11px] text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 rounded px-3 py-2">
-                        SMS delivery is not configured on this server. Phone verification is optional and does not block your account or voting — use <strong>Email</strong> verification instead.
-                      </p>
-                    )}
-
-                    {otpSent && (
-                      <div className="flex gap-2">
-                        <input
-                          required
-                          maxLength={6}
-                          pattern="\d{6}"
-                          value={otpCode}
-                          onChange={(e) =>
-                            setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                          }
-                          placeholder="Enter 6-digit code"
-                          className="flex-1 px-3 py-2 text-sm font-mono tracking-widest border border-[#E5E5E2] rounded-md"
-                        />
-                        <button
-                          type="submit"
-                          disabled={otpBusy}
-                          className="px-4 py-2 text-xs font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md cursor-pointer"
-                        >
-                          Verify
-                        </button>
-                      </div>
-                    )}
-                  </form>
-
-                  {state.account.discrepancies.length > 0 && (
-                    <div className="p-3 bg-[#FFFBEB] border border-[#D97706]/40 rounded-md text-xs space-y-1">
-                      <p className="font-bold text-[#92400E]">Flagged Registration Differences</p>
-                      {state.account.discrepancies.map((d, idx) => (
-                        <p key={idx} className="text-[#92400E]">
-                          • <strong className="uppercase">{d.field.replace(/_/g, ' ')}</strong>:{' '}
-                          {d.note}
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                )}
               </div>
             )}
 
