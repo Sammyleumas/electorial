@@ -1,4 +1,4 @@
-import { ArrowRight, BarChart3, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowRight, BarChart3, Lock, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { StatusText } from '../components/Brand.tsx';
 import {
@@ -235,16 +235,8 @@ export function PublicTurnoutPage({ elections, sessionUser, onNavigate }: Public
                   <Lock className="w-4 h-4 text-nuesa-charcoal shrink-0 mt-0.5" />
                   <span>{report.talliesNote}</span>
                 </p>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ page: 'verify-receipt' })}
-                    className="px-4 min-h-[40px] font-semibold text-nuesa-charcoal bg-white border border-nuesa-border hover:border-nuesa-charcoal rounded-[var(--radius-control)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    Verify Receipt
-                  </button>
-                  {report.electionStatus === 'published' && (
+                {report.electionStatus === 'published' && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => onNavigate({ page: 'results' })}
@@ -253,8 +245,8 @@ export function PublicTurnoutPage({ elections, sessionUser, onNavigate }: Public
                       View Official Results
                       <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             </RevealSection>
 

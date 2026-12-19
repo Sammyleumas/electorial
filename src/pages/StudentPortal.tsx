@@ -350,31 +350,14 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                         View Candidates
                       </button>
                       {state.voting.hasVoted || state.voting.receipt ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => window.print()}
-                            className="px-3.5 min-h-[40px] text-xs font-semibold text-[#242424] border border-[#E5E5E2] hover:border-[#242424] rounded-md cursor-pointer inline-flex items-center gap-1.5"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            Print Receipt
-                          </button>
-                          {state.voting.receipt && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onNavigate({
-                                  page: 'verify-receipt',
-                                  initialCode: state.voting.receipt!.receiptCode,
-                                })
-                              }
-                              className="px-3.5 min-h-[40px] text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer inline-flex items-center gap-1.5"
-                            >
-                              <ShieldCheck className="w-3.5 h-3.5" />
-                              Verify Receipt
-                            </button>
-                          )}
-                        </>
+                        <button
+                          type="button"
+                          onClick={() => window.print()}
+                          className="px-3.5 min-h-[40px] text-xs font-semibold text-[#242424] border border-[#E5E5E2] hover:border-[#242424] rounded-md cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Print Receipt
+                        </button>
                       ) : state.accessCheck.allowed ? (
                         <button
                           type="button"

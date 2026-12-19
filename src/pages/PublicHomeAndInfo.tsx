@@ -369,14 +369,6 @@ export function HomePage({
                   <span className="text-xs text-nuesa-muted">
                     Identity separated from ballot selections
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ page: 'verify-receipt' })}
-                    className="group inline-flex items-center gap-1 text-xs font-semibold text-nuesa-green cursor-pointer"
-                  >
-                    Verify a receipt
-                    <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
-                  </button>
                 </div>
               </div>
             </StaggerItem>

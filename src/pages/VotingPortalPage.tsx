@@ -6,7 +6,6 @@ import {
   Lock,
   LogOut,
   Printer,
-  ShieldCheck,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -627,18 +626,6 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
                 <Printer className="w-4 h-4" />
                 Print Receipt
               </button>
-              {receipt && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onNavigate({ page: 'verify-receipt', initialCode: receipt.receiptCode })
-                  }
-                  className="px-5 min-h-[44px] text-sm font-semibold text-white bg-[#242424] hover:bg-black rounded-lg inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  Verify Receipt
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => onNavigate({ page: 'portal-student' })}

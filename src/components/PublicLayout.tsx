@@ -18,7 +18,6 @@ export type AppRoute =
   | { page: 'contact' }
   | { page: 'results' }
   | { page: 'turnout' }
-  | { page: 'verify-receipt'; initialCode?: string }
   | { page: 'login-student' }
   | { page: 'login-candidate' }
   | { page: 'login-admin' }
@@ -43,7 +42,7 @@ const PRIMARY_NAV: Array<{ label: string; target: AppRoute; match: AppRoute['pag
   { label: 'Candidates', target: { page: 'candidates' }, match: ['candidates', 'candidate-detail'] },
   { label: 'Guidelines', target: { page: 'guidelines' }, match: ['guidelines', 'about'] },
   { label: 'Announcements', target: { page: 'announcements' }, match: ['announcements'] },
-  { label: 'Results', target: { page: 'results' }, match: ['results', 'turnout', 'verify-receipt'] },
+  { label: 'Results', target: { page: 'results' }, match: ['results', 'turnout'] },
 ];
 
 export function PublicLayout({
@@ -320,7 +319,6 @@ export function PublicLayout({
               </h3>
               <ul className="space-y-2.5 text-sm text-nuesa-muted">
                 {[
-                  ['Verify Ballot Receipt', { page: 'verify-receipt' }],
                   ['Contact & Help Desk', { page: 'contact' }],
                 ].map(([label, target]) => (
                   <li key={label as string}>

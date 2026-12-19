@@ -19,7 +19,6 @@ import {
 } from './pages/PublicHomeAndInfo.tsx';
 import { PublicResultsPage } from './pages/PublicResultsPage.tsx';
 import { PublicTurnoutPage } from './pages/PublicTurnoutPage.tsx';
-import { ReceiptVerifierPage } from './pages/ReceiptVerifierPage.tsx';
 import { StudentPortal } from './pages/StudentPortal.tsx';
 import { VotingPortalPage } from './pages/VotingPortalPage.tsx';
 import type { AuthSessionUser, PublicCandidateProfile } from './shared/types.ts';
@@ -104,13 +103,6 @@ function parseAppRoute(): {
     const id = decodeURIComponent(raw.slice('candidates/'.length));
     if (id) return { route: { page: 'candidate-detail', candidateId: id } };
   }
-  if (raw === 'verify-receipt') {
-    return { route: { page: 'verify-receipt' } };
-  }
-  if (raw.startsWith('verify-receipt/')) {
-    const initialCode = decodeURIComponent(raw.slice('verify-receipt/'.length));
-    return { route: { page: 'verify-receipt', initialCode: initialCode || undefined } };
-  }
   const simplePages: AppRoute['page'][] = [
     'about',
     'election-info',
@@ -122,7 +114,6 @@ function parseAppRoute(): {
     'contact',
     'results',
     'turnout',
-    'verify-receipt',
     'login-student',
     'login-candidate',
     'login-admin',
@@ -146,11 +137,6 @@ function toHash(route: AppRoute): string {
   if (route.page === 'vote' || route.page === 'vote-authenticate') return '#/vote';
   if (route.page === 'candidate-detail') {
     return `#/candidates/${encodeURIComponent(route.candidateId)}`;
-  }
-  if (route.page === 'verify-receipt') {
-    return route.initialCode
-      ? `#/verify-receipt/${encodeURIComponent(route.initialCode)}`
-      : '#/verify-receipt';
   }
   return `#/${route.page}`;
 }
@@ -552,12 +538,6 @@ function AppInner() {
           elections={overview.elections}
           sessionUser={sessionUser}
           onNavigate={navigate}
-        />
-      )}
-      {route.page === 'verify-receipt' && (
-        <ReceiptVerifierPage
-          elections={overview.elections}
-          initialCode={route.initialCode}
         />
       )}
       {route.page === 'login-student' && (
