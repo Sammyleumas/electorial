@@ -26,7 +26,8 @@ export type AppRoute =
   | { page: 'student-verification' }
   | { page: 'vote-authenticate' }
   | { page: 'portal-candidate' }
-  | { page: 'portal-admin' };
+  | { page: 'portal-admin' }
+  | { page: 'admin-student-register-import' };
 
 interface PublicLayoutProps {
   route: AppRoute;

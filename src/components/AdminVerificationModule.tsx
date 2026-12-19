@@ -33,7 +33,7 @@ interface Props {
   onNotice: (msg: string | null) => void;
 }
 
-type SubTab = 'all' | 'exceptions' | 'batch' | 'corrections' | 'history';
+type SubTab = 'all' | 'reports' | 'exceptions' | 'batch' | 'corrections' | 'history';
 
 const STATUS_STYLE: Record<StudentAccountStatus, string> = {
   unregistered: 'text-[#5C5C58] bg-[#F7F7F5] border-[#E5E5E2]',
@@ -311,9 +311,9 @@ export function AdminVerificationModule({
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-[#242424]">Student Verification &amp; Approval</h2>
+          <h2 className="text-xl font-bold text-[#242424]">Student Accounts &amp; Register Statistics</h2>
           <p className="text-xs text-[#5C5C58] mt-1">
-            Official register matching, controlled batch approval, exception review, and immutable committee approval history. Contact details are masked by default.
+            Students matching the official register activate automatically with zero routine approval. Use this console to monitor registration coverage, suspend/restore accounts, review failure logs, and inspect duplicate matriculation reports.
           </p>
         </div>
         <button
@@ -332,13 +332,21 @@ export function AdminVerificationModule({
         <>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {[
-              ['Official Register', m.totalOfficialStudents, 'text-[#242424]'],
-              ['Registered Accounts', m.totalRegisteredAccounts, 'text-[#242424]'],
-              ['Approved Students', m.totalApproved, 'text-[#1E822C]'],
-              ['Pending Approval', m.totalPendingApproval, 'text-[#E7742B]'],
-              ['Rejected', m.totalRejected, 'text-[#B91C1C]'],
+              ['Official Students', m.totalOfficialStudents, 'text-[#242424]'],
+              ['Registered Accounts', m.totalRegisteredAccounts, 'text-[#25A937]'],
+              ['Unregistered Students', m.totalUnregistered, 'text-[#5C5C58]'],
+              ['Active / Approved', m.totalApproved, 'text-[#1E822C]'],
               ['Suspended / Revoked', m.totalSuspended + m.totalRevoked, 'text-[#92400E]'],
-              ['Discrepancies (Review)', m.totalRequiringReview, 'text-[#C2410C]'],
+              [
+                'Registration Failures',
+                payload?.registrationFailureStats?.totalFailures ?? 0,
+                'text-[#B91C1C]',
+              ],
+              [
+                'Duplicate Matric Reports',
+                payload?.duplicateMatricReports?.length ?? 0,
+                'text-[#E7742B]',
+              ],
               ['Pending Corrections', m.pendingCorrectionRequests, 'text-[#242424]'],
             ].map(([label, val, tone]) => (
               <div key={label as string} className="bg-white border border-[#E5E5E2] rounded-lg p-4">
@@ -379,10 +387,15 @@ export function AdminVerificationModule({
         {(
           [
             ['all', `All Students (${payload?.records.length ?? 0})`, Users],
-            ['exceptions', `Exception Queue (${payload?.exceptionQueue.length ?? 0})`, AlertTriangle],
-            ['batch', `Batch Approval (${m?.exactMatchPending ?? 0})`, ClipboardCheck],
+            [
+              'reports',
+              `Failures & Duplicates (${(payload?.registrationFailureStats?.totalFailures ?? 0) + (payload?.duplicateMatricReports?.length ?? 0)})`,
+              ShieldAlert,
+            ],
+            ['exceptions', `Flagged (${payload?.exceptionQueue.length ?? 0})`, AlertTriangle],
             ['corrections', `Corrections (${m?.pendingCorrectionRequests ?? 0})`, FileWarning],
-            ['history', `Approval History (${payload?.approvalHistory.length ?? 0})`, History],
+            ['history', `Audit History (${payload?.approvalHistory.length ?? 0})`, History],
+            ['batch', `Legacy Batch (${m?.exactMatchPending ?? 0})`, ClipboardCheck],
           ] as Array<[SubTab, string, typeof Users]>
         ).map(([id, label, Icon]) => (
           <button
@@ -558,12 +571,12 @@ export function AdminVerificationModule({
             </table>
           </div>
 
-          {/* Department Breakdown */}
+          {/* Department Registration Statistics */}
           {payload && payload.byDepartment.length > 0 && subTab === 'all' && (
             <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
               <div className="px-4 py-3 border-b border-[#E5E5E2]">
                 <h3 className="text-xs font-bold text-[#242424] uppercase tracking-wide">
-                  Department Verification Breakdown
+                  Registration Statistics by Department
                 </h3>
               </div>
               <table className="w-full text-xs text-left">
@@ -572,9 +585,8 @@ export function AdminVerificationModule({
                     <th className="py-2 px-3">Department</th>
                     <th className="py-2 px-3 text-right">Official</th>
                     <th className="py-2 px-3 text-right">Registered</th>
-                    <th className="py-2 px-3 text-right">Approved</th>
-                    <th className="py-2 px-3 text-right">Pending</th>
-                    <th className="py-2 px-3 text-right">Discrepancies</th>
+                    <th className="py-2 px-3 text-right">Unregistered</th>
+                    <th className="py-2 px-3 text-right">Eligible</th>
                     <th className="py-2 px-3 text-right">Voted</th>
                   </tr>
                 </thead>
@@ -585,10 +597,11 @@ export function AdminVerificationModule({
                         {d.code} — {d.name}
                       </td>
                       <td className="py-2 px-3 text-right">{d.official}</td>
-                      <td className="py-2 px-3 text-right">{d.registered}</td>
-                      <td className="py-2 px-3 text-right text-[#1E822C]">{d.approved}</td>
-                      <td className="py-2 px-3 text-right text-[#E7742B]">{d.pending}</td>
-                      <td className="py-2 px-3 text-right text-[#92400E]">{d.discrepancies}</td>
+                      <td className="py-2 px-3 text-right text-[#1E822C]">{d.registered}</td>
+                      <td className="py-2 px-3 text-right text-[#5C5C58]">
+                        {Math.max(0, d.official - d.registered)}
+                      </td>
+                      <td className="py-2 px-3 text-right">{d.eligible}</td>
                       <td className="py-2 px-3 text-right">{d.voted}</td>
                     </tr>
                   ))}
@@ -596,6 +609,110 @@ export function AdminVerificationModule({
               </table>
             </div>
           )}
+        </div>
+      )}
+
+      {/* REGISTRATION FAILURES & DUPLICATE MATRIC REPORTS */}
+      {subTab === 'reports' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E5E5E2] flex items-center justify-between">
+              <h3 className="text-xs font-bold text-[#242424] uppercase tracking-wide">
+                Registration Failure Statistics
+              </h3>
+              <span className="text-xs font-mono font-bold text-[#B91C1C]">
+                {payload?.registrationFailureStats?.totalFailures ?? 0} total
+              </span>
+            </div>
+            <div className="p-4 space-y-4">
+              {Object.keys(payload?.registrationFailureStats?.byReason ?? {}).length === 0 ? (
+                <p className="text-xs text-[#5C5C58]">No failed registration attempts recorded.</p>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  {Object.entries(payload?.registrationFailureStats?.byReason ?? {}).map(
+                    ([reason, count]) => (
+                      <div
+                        key={reason}
+                        className="p-2.5 bg-[#F7F7F5] border border-[#E5E5E2] rounded flex items-center justify-between gap-2"
+                      >
+                        <span className="capitalize text-[#5C5C58]">
+                          {reason.replace(/_/g, ' ')}
+                        </span>
+                        <span className="font-mono font-bold text-[#242424]">{count}</span>
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
+
+              {(payload?.registrationFailureStats?.recent ?? []).length > 0 && (
+                <div className="border border-[#E5E5E2] rounded overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
+                      <tr>
+                        <th className="py-1.5 px-3">Time</th>
+                        <th className="py-1.5 px-3">Masked Matric</th>
+                        <th className="py-1.5 px-3">Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E5E2] font-mono text-[11px]">
+                      {(payload?.registrationFailureStats?.recent ?? []).slice(0, 25).map((entry) => (
+                        <tr key={entry.id}>
+                          <td className="py-1.5 px-3 text-[#5C5C58]">{fmtDate(entry.createdAt)}</td>
+                          <td className="py-1.5 px-3">{entry.maskedMatric}</td>
+                          <td className="py-1.5 px-3 font-sans capitalize">
+                            {entry.reason.replace(/_/g, ' ')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E5E5E2] flex items-center justify-between">
+              <h3 className="text-xs font-bold text-[#242424] uppercase tracking-wide">
+                Duplicate Matriculation Number Reports
+              </h3>
+              <span className="text-xs font-mono font-bold text-[#E7742B]">
+                {payload?.duplicateMatricReports?.length ?? 0} reports
+              </span>
+            </div>
+            <div className="p-4">
+              {(payload?.duplicateMatricReports ?? []).length === 0 ? (
+                <p className="text-xs text-[#5C5C58]">
+                  No duplicate matriculation numbers detected during register imports.
+                </p>
+              ) : (
+                <div className="border border-[#E5E5E2] rounded overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
+                      <tr>
+                        <th className="py-1.5 px-3">Matric</th>
+                        <th className="py-1.5 px-3">Source</th>
+                        <th className="py-1.5 px-3">Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E5E2]">
+                      {(payload?.duplicateMatricReports ?? []).slice(0, 30).map((rep) => (
+                        <tr key={rep.id}>
+                          <td className="py-1.5 px-3 font-mono text-[11px]">{rep.matricNumber}</td>
+                          <td className="py-1.5 px-3 text-[11px] capitalize">
+                            {rep.source.replace(/_/g, ' ')}
+                            {rep.rowNumber ? ` (Row ${rep.rowNumber})` : ''}
+                          </td>
+                          <td className="py-1.5 px-3 text-[11px] text-[#5C5C58]">{rep.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

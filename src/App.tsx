@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useS
 import { PublicLayout, type AppRoute } from './components/PublicLayout.tsx';
 import { apiFetch, setSessionToken } from './lib/api.ts';
 import { AdminPortal } from './pages/AdminPortal.tsx';
+import { AdminStudentRegisterImportPage } from './pages/AdminStudentRegisterImportPage.tsx';
 import { CandidatePortal } from './pages/CandidatePortal.tsx';
 import { CandidateDetailPage, CandidatesDirectoryPage } from './pages/CandidatesDirectory.tsx';
 import { AdminLoginPage, StudentOrCandidateLoginPage } from './pages/LoginPages.tsx';
@@ -95,6 +96,9 @@ function parseAppRoute(): {
   if (raw === 'admin/student-verification' || raw === 'admin/verification') {
     return { route: { page: 'portal-admin' }, adminInitialSection: 'verification' };
   }
+  if (raw === 'admin/student-register/import') {
+    return { route: { page: 'admin-student-register-import' } };
+  }
   if (raw.startsWith('candidates/')) {
     const id = decodeURIComponent(raw.slice('candidates/'.length));
     if (id) return { route: { page: 'candidate-detail', candidateId: id } };
@@ -136,6 +140,7 @@ function parseAppRoute(): {
 function toHash(route: AppRoute): string {
   if (route.page === 'home') return '#/';
   if (route.page === 'student-verification') return '#/student-portal/verification';
+  if (route.page === 'admin-student-register-import') return '#/admin/student-register/import';
   if (route.page === 'vote-authenticate') return '#/vote/authenticate';
   if (route.page === 'candidate-detail') {
     return `#/candidates/${encodeURIComponent(route.candidateId)}`;
@@ -205,6 +210,12 @@ function AppInner() {
   useEffect(() => {
     loadPublicData();
   }, [loadPublicData]);
+
+  useEffect(() => {
+    if (route.page === 'candidates' || route.page === 'home' || route.page === 'candidate-detail') {
+      void loadPublicData();
+    }
+  }, [route.page, loadPublicData]);
 
   // Restore existing HttpOnly cookie session on page reload so users stay signed in
   useEffect(() => {
@@ -377,6 +388,35 @@ function AppInner() {
       <AdminPortal
         user={sessionUser}
         initialSection={adminInitialSection}
+        onLogout={handleLogout}
+        onNavigate={navigate}
+        onDataChanged={loadPublicData}
+      />
+    );
+  }
+
+  if (route.page === 'admin-student-register-import') {
+    if (!sessionUser || sessionUser.kind !== 'admin') {
+      return (
+        <PublicLayout
+          route={{ page: 'login-admin' }}
+          onNavigate={navigate}
+          sessionUser={sessionUser}
+          onLogout={handleLogout}
+        >
+          <AdminLoginPage
+            onNavigate={navigate}
+            onSuccess={(u) => {
+              setSessionUser(u);
+              navigate({ page: 'admin-student-register-import' });
+            }}
+          />
+        </PublicLayout>
+      );
+    }
+    return (
+      <AdminStudentRegisterImportPage
+        user={sessionUser}
         onLogout={handleLogout}
         onNavigate={navigate}
         onDataChanged={loadPublicData}

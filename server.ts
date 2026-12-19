@@ -24,6 +24,11 @@ import { isResendConfigured, isTermiiConfigured } from './src/server/providers/n
 import { resolveDefaultStateFilePath } from './src/server/providers/stateStore.ts';
 import { isSupabaseConfigured } from './src/server/providers/supabase.ts';
 import {
+  buildInvalidRowsCsv,
+  buildStudentRegisterImportPreview,
+  parseRegisterFileToMatrix,
+} from './src/server/studentRegisterImport.ts';
+import {
   SupabaseNormalizedVotingStore,
   isNormalizedDbEnabled,
 } from './src/server/providers/votingStore.ts';
@@ -59,6 +64,7 @@ import {
   studentOtpVerifySchema,
   studentPasswordLoginSchema,
   studentRegisterSchema,
+  studentVerifyIdentitySchema,
 } from './src/shared/validation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -464,20 +470,36 @@ export function createApp() {
   // ==========================================================================
   // AUTHENTICATION & STUDENT ACCOUNT REGISTRATION ROUTES
   // ==========================================================================
-  app.get('/api/auth/register/lookup', rateLimit(40, 5 * 60 * 1000), (req, res) => {
-    try {
-      const matric = typeof req.query.matricNumber === 'string' ? req.query.matricNumber.trim() : '';
-      if (matric.length < 12 || matric.length > 32) {
-        res.status(400).json({
-          error:
-            'Use format ENG/DEPT/YEAR/NUMBER (e.g. ENG/COE/2023/001, ENG/CHE/2023/010, ENG/AGE/2023/028, ENG/CIE/2023/009, ENG/MEE/2023/008).',
-        });
-        return;
+  app.post(
+    '/api/auth/register/verify-student',
+    rateLimit(25, 10 * 60 * 1000),
+    rateLimitByAccount(12, 10 * 60 * 1000),
+    (req, res) => {
+      try {
+        const parsed = studentVerifyIdentitySchema.safeParse(req.body);
+        res.setHeader('Cache-Control', 'no-store');
+        if (!parsed.success) {
+          res.status(400).json({
+            error:
+              'Student details could not be verified. Please check your full name and matriculation number.',
+          });
+          return;
+        }
+        const result = electionEngine.verifyStudentForRegistration(parsed.data);
+        res.json(result);
+      } catch (err) {
+        handleError(res, err);
       }
-      res.json(electionEngine.lookupRegisterForRegistration(matric));
-    } catch (err) {
-      handleError(res, err);
     }
+  );
+
+  // Legacy lookup route hardened so unauthorized callers cannot enumerate student names or records
+  app.get('/api/auth/register/lookup', rateLimit(20, 10 * 60 * 1000), (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(410).json({
+      error:
+        'Please enter your full name and matriculation number together and click "Verify Student Details".',
+    });
   });
 
   const handleStudentRegister =
@@ -505,23 +527,15 @@ export function createApp() {
 
   const handleStudentLogin = (kind: 'student' | 'candidate') => (req: Request, res: Response) => {
     try {
-      // Strictly reject matriculation-number-only login attempts
-      if (req.body && !req.body.password && req.body.matricNumber) {
-        res.status(400).json({
-          error:
-            'Sign in with your registered email address and password (or request an OTP). Matriculation-number-only login is disabled.',
-        });
-        return;
-      }
       const parsed = studentPasswordLoginSchema.safeParse(req.body);
+      res.setHeader('Cache-Control', 'no-store');
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid email or password.' });
+        res.status(400).json({ error: 'Invalid matriculation number or password.' });
         return;
       }
       const user = electionEngine.loginStudentWithPassword(kind, parsed.data);
       const token = signSessionToken(user);
       emitSessionCookie(req, res, token);
-      res.setHeader('Cache-Control', 'no-store');
       res.json({ token, user });
     } catch (err) {
       handleError(res, err);
@@ -1000,6 +1014,162 @@ export function createApp() {
       handleError(res, err);
     }
   });
+
+  // ==========================================================================
+  // OFFICIAL STUDENT REGISTER IMPORT (.xlsx / .csv -> public.dv_students)
+  // ==========================================================================
+  app.get(
+    '/api/admin/student-register/departments',
+    requireAuth(['admin']),
+    (req: AuthedRequest, res) => {
+      try {
+        const departments = electionEngine.getRegisterDepartments(req.sessionUser!);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          departments,
+          supabaseConfigured: isSupabaseConfigured(),
+          normalizedDbReady: Boolean(electionEngine.getNormalizedVotingBackend()),
+        });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/student-register/import/preview',
+    requireAuth(['admin']),
+    rateLimit(20, 10 * 60 * 1000),
+    async (req: AuthedRequest, res) => {
+      try {
+        if (!assertSameOriginIfCookieAuth(req, res)) return;
+        const departments = electionEngine.getRegisterDepartments(req.sessionUser!);
+        const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : 'register.csv';
+        const fileBase64 = typeof req.body?.fileBase64 === 'string' ? req.body.fileBase64 : undefined;
+        const csvText = typeof req.body?.csvText === 'string' ? req.body.csvText : undefined;
+
+        const { fileType, matrix } = await parseRegisterFileToMatrix({
+          fileName,
+          fileBase64,
+          csvText,
+        });
+
+        // Merge in-memory register + live Supabase dv_students matric numbers for duplicate detection
+        const existingMatrics = electionEngine.getExistingStudentMatricsNormalized();
+        let supabaseChecked = false;
+        const store = electionEngine.getNormalizedVotingBackend();
+        if (store) {
+          const remoteMatrics = await store.listExistingStudentMatrics();
+          for (const m of remoteMatrics) existingMatrics.add(m);
+          supabaseChecked = true;
+        }
+
+        const preview = buildStudentRegisterImportPreview({
+          fileName,
+          fileType,
+          matrix,
+          departments,
+          existingMatrics,
+          scopedDepartmentId: req.sessionUser!.departmentId,
+          supabaseChecked,
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(preview);
+      } catch (err) {
+        if (err instanceof DomainError) {
+          handleError(res, err);
+          return;
+        }
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to parse uploaded student register file.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/student-register/import/commit',
+    requireAuth(['admin']),
+    rateLimit(10, 10 * 60 * 1000),
+    async (req: AuthedRequest, res) => {
+      try {
+        if (!assertSameOriginIfCookieAuth(req, res)) return;
+        const departments = electionEngine.getRegisterDepartments(req.sessionUser!);
+        if (req.body?.confirmImport !== true) {
+          res.status(400).json({
+            error: 'Please confirm that you have reviewed the preview before importing records.',
+          });
+          return;
+        }
+
+        const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : 'register.csv';
+        const fileBase64 = typeof req.body?.fileBase64 === 'string' ? req.body.fileBase64 : undefined;
+        const csvText = typeof req.body?.csvText === 'string' ? req.body.csvText : undefined;
+        const sampleLimitRaw = Number(req.body?.sampleLimit);
+        const sampleLimit =
+          Number.isFinite(sampleLimitRaw) && sampleLimitRaw > 0
+            ? Math.min(50, Math.floor(sampleLimitRaw))
+            : null;
+
+        // Always re-parse and re-validate on the server — never trust client preview payloads
+        const { fileType, matrix } = await parseRegisterFileToMatrix({
+          fileName,
+          fileBase64,
+          csvText,
+        });
+
+        const existingMatrics = electionEngine.getExistingStudentMatricsNormalized();
+        let supabaseChecked = false;
+        const store = electionEngine.getNormalizedVotingBackend();
+        if (store) {
+          const remoteMatrics = await store.listExistingStudentMatrics();
+          for (const m of remoteMatrics) existingMatrics.add(m);
+          supabaseChecked = true;
+        }
+
+        const preview = buildStudentRegisterImportPreview({
+          fileName,
+          fileType,
+          matrix,
+          departments,
+          existingMatrics,
+          scopedDepartmentId: req.sessionUser!.departmentId,
+          supabaseChecked,
+        });
+
+        if (preview.missingRequiredColumns.length > 0) {
+          res.status(400).json({
+            error: `Missing required columns: ${preview.missingRequiredColumns.join(', ')}`,
+          });
+          return;
+        }
+
+        const outcome = await electionEngine.commitOfficialRegisterImport(req.sessionUser!, {
+          fileName,
+          rows: preview.rows,
+          sampleLimit,
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(201).json({
+          fileName,
+          ...outcome,
+          sampleLimitApplied: sampleLimit,
+          importedBy: req.sessionUser!.fullName,
+          invalidReportCsv: buildInvalidRowsCsv(preview.rows),
+        });
+      } catch (err) {
+        if (err instanceof DomainError) {
+          handleError(res, err);
+          return;
+        }
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Official student register import failed.',
+        });
+      }
+    }
+  );
 
   app.get('/api/admin/applications', requireAuth(['admin']), (req: AuthedRequest, res) => {
     try {

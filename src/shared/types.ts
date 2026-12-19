@@ -833,8 +833,45 @@ export interface StudentApprovalPortalState {
     hasVoted: boolean;
     receipt: VotingReceipt | null;
   };
+  availableElections?: Array<{
+    id: string;
+    title: string;
+    academicSession: string;
+    status: ElectionStatus;
+    votingOpensAt: string;
+    votingClosesAt: string;
+    allowed: boolean;
+    hasVoted: boolean;
+    eligibilityStatus: ElectionEligibilityStatus;
+    candidateCount: number;
+  }>;
   correctionRequests: StudentCorrectionRequest[];
   approvalHistory: StudentApprovalHistoryEntry[];
+}
+
+export type RegistrationFailureReason =
+  | 'not_found'
+  | 'name_mismatch'
+  | 'inactive_record'
+  | 'ineligible_record'
+  | 'already_registered'
+  | 'invalid_format'
+  | 'rate_limited';
+
+export interface RegistrationFailureEntry {
+  id: string;
+  maskedMatric: string;
+  reason: RegistrationFailureReason;
+  createdAt: string;
+}
+
+export interface DuplicateMatricReportEntry {
+  id: string;
+  matricNumber: string;
+  source: 'csv_import_existing' | 'csv_import_in_file' | 'register_audit';
+  rowNumber: number | null;
+  detail: string;
+  createdAt: string;
 }
 
 export interface AdminStudentVerificationDashboardPayload {
@@ -868,6 +905,12 @@ export interface AdminStudentVerificationDashboardPayload {
     votedCount: number;
     notVotedCount: number;
   };
+  registrationFailureStats: {
+    totalFailures: number;
+    byReason: Record<string, number>;
+    recent: RegistrationFailureEntry[];
+  };
+  duplicateMatricReports: DuplicateMatricReportEntry[];
   byDepartment: Array<{
     departmentId: string;
     code: string;
@@ -894,4 +937,71 @@ export interface AdminStudentVerificationDashboardPayload {
   correctionRequests: StudentCorrectionRequest[];
   batchHistory: StudentBatchApprovalRecord[];
   approvalHistory: StudentApprovalHistoryEntry[];
+}
+
+export type StudentRegisterImportRowStatus =
+  | 'valid'
+  | 'duplicate_existing'
+  | 'duplicate_in_file'
+  | 'invalid';
+
+export interface StudentRegisterImportDepartmentMapping {
+  uploadedName: string;
+  count: number;
+  mapped: boolean;
+  departmentId: string | null;
+  departmentCode: string | null;
+  departmentName: string | null;
+  note: string | null;
+}
+
+export interface StudentRegisterImportPreviewRow {
+  rowNumber: number;
+  rawDepartment: string;
+  rawLevel: string;
+  matricNumber: string;
+  fullName: string;
+  departmentId: string | null;
+  departmentCode: string | null;
+  departmentName: string | null;
+  academicLevel: number | null;
+  verifiedEmail: string | null;
+  verifiedPhone: string | null;
+  studentStatus: 'active' | 'deferred' | 'graduated' | 'withdrawn' | 'suspended';
+  isEligible: boolean;
+  status: StudentRegisterImportRowStatus;
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface StudentRegisterImportPreview {
+  fileName: string;
+  fileType: 'csv' | 'xlsx';
+  detectedHeaders: string[];
+  missingRequiredColumns: string[];
+  departmentMappings: StudentRegisterImportDepartmentMapping[];
+  totalRows: number;
+  validCount: number;
+  duplicateExistingCount: number;
+  duplicateInFileCount: number;
+  rejectedCount: number;
+  invalidCount: number;
+  rows: StudentRegisterImportPreviewRow[];
+  supabaseChecked: boolean;
+  schemaNote: string | null;
+}
+
+export interface StudentRegisterImportCommitResult {
+  fileName: string;
+  importedCount: number;
+  skippedDuplicatesCount: number;
+  rejectedCount: number;
+  sampleLimitApplied: number | null;
+  supabaseSynced: boolean;
+  supabaseMessage: string;
+  auditLogId: string;
+  importedAt: string;
+  importedBy: string;
+  invalidReportCsv: string;
 }

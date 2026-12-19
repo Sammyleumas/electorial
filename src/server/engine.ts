@@ -14,7 +14,12 @@ import {
   scrubSensitiveText,
   verifyPasswordWithSalt,
 } from './crypto.ts';
-import { evaluateOfficialRegisterMatch } from './approvalHelpers.ts';
+import {
+  evaluateOfficialRegisterMatch,
+  maskMatricNumber,
+  normalizeMatricNumber,
+  normalizeName,
+} from './approvalHelpers.ts';
 import { canTransitionStatus, hasPermission, ROLE_PERMISSIONS } from './rbac.ts';
 import {
   buildDeptVoteEmailHtml,
@@ -61,6 +66,7 @@ import type {
   CandidateReviewAction,
   CandidateReviewRecord,
   Department,
+  DuplicateMatricReportEntry,
   Election,
   ElectionAccessCheckResult,
   ElectionEligibilityStatus,
@@ -78,6 +84,8 @@ import type {
   PublicTurnoutReport,
   RegisterMatchDiscrepancy,
   RegisterMatchStatus,
+  RegistrationFailureEntry,
+  RegistrationFailureReason,
   ResultPublicationReport,
   StudentAccountStatus,
   StudentApprovalActionType,
@@ -324,6 +332,8 @@ export class ElectionEngine {
   private otpChallenges: StudentOtpChallengeInternal[] = [];
   private anonymousBallotAuths: AnonymousBallotAuthInternal[] = [];
   private loginFailedBuckets = new Map<string, { attempts: number; lockedUntilMs: number | null }>();
+  private registrationFailures: RegistrationFailureEntry[] = [];
+  private duplicateMatricReports: DuplicateMatricReportEntry[] = [];
 
   // Reconciled reports & publications
   private publications = new Map<string, ResultPublicationReport>();
@@ -332,8 +342,9 @@ export class ElectionEngine {
   private notifications: NotificationItem[] = [];
   private securityAlerts: SecurityAlert[] = [];
 
-  // In-flight ballot mutex to serialize simultaneous concurrent hits
+  // In-flight mutexes to serialize simultaneous concurrent hits
   private activeBallotLocks = new Set<string>();
+  private activeRegistrationLocks = new Set<string>();
 
   // First-run admin passcode claim hash (used only when ADMIN_BOOTSTRAP_PASSCODE env var is unset)
   private claimedAdminPasscode: { hash: string; salt: string } | null = null;
@@ -503,7 +514,7 @@ export class ElectionEngine {
         accounts.map((a) => ({
           id: a.id,
           student_id: a.studentId,
-          email: a.email,
+          email: a.email.trim() ? a.email.trim().toLowerCase() : null,
           phone: a.phone ?? null,
           password_hash: a.passwordHash,
           password_salt: a.passwordSalt,
@@ -684,6 +695,8 @@ export class ElectionEngine {
         otpChallenges: this.otpChallenges,
         anonymousBallotAuths: this.anonymousBallotAuths,
         loginFailedBuckets: Array.from(this.loginFailedBuckets.entries()),
+        registrationFailures: this.registrationFailures.slice(0, 200),
+        duplicateMatricReports: this.duplicateMatricReports.slice(0, 200),
         publications: Array.from(this.publications.entries()),
         auditLogs: this.auditLogs,
         notifications: this.notifications,
@@ -707,6 +720,7 @@ export class ElectionEngine {
         ...el,
         settings: {
           ...el.settings,
+          autoPublishApprovedCandidates: true,
           maxCandidatePhotoKb: Math.max(el.settings?.maxCandidatePhotoKb ?? 10240, 10240),
         },
       }));
@@ -760,6 +774,12 @@ export class ElectionEngine {
       this.loginFailedBuckets = new Map(
         s.loginFailedBuckets as Array<[string, { attempts: number; lockedUntilMs: number | null }]>
       );
+    }
+    if (Array.isArray(s.registrationFailures)) {
+      this.registrationFailures = s.registrationFailures as RegistrationFailureEntry[];
+    }
+    if (Array.isArray(s.duplicateMatricReports)) {
+      this.duplicateMatricReports = s.duplicateMatricReports as DuplicateMatricReportEntry[];
     }
     if (Array.isArray(s.publications)) {
       this.publications = new Map(s.publications as Array<[string, ResultPublicationReport]>);
@@ -1182,7 +1202,7 @@ export class ElectionEngine {
         maxCodeAttempts: 5,
         maxBiometricRetries: 3,
         biometricRetentionDays: 30,
-        autoPublishApprovedCandidates: false,
+        autoPublishApprovedCandidates: true,
         maxCandidatePhotoKb: 10240,
       },
     });
@@ -3935,8 +3955,24 @@ export class ElectionEngine {
       const errors: string[] = [];
       if (fullName.length < 3) errors.push('Full name is required');
       if (!/^[A-Z0-9/\-_]{5,32}$/.test(matricNumber)) errors.push('Invalid matriculation number format');
-      if (existingMatrics.has(matricNumber)) errors.push('Duplicate matriculation number (already in register)');
-      if (seenInFile.has(matricNumber)) errors.push('Duplicate matriculation number inside uploaded CSV');
+      if (existingMatrics.has(matricNumber)) {
+        errors.push('Duplicate matriculation number (already in register)');
+        this.recordDuplicateMatricReport(
+          matricNumber,
+          'csv_import_existing',
+          i + 1,
+          'Matriculation number already exists in the official register.'
+        );
+      }
+      if (seenInFile.has(matricNumber)) {
+        errors.push('Duplicate matriculation number inside uploaded CSV');
+        this.recordDuplicateMatricReport(
+          matricNumber,
+          'csv_import_in_file',
+          i + 1,
+          'Duplicate matriculation number appeared multiple times in the uploaded CSV.'
+        );
+      }
       if (!validDeptCodes.has(departmentCode)) errors.push(`Unknown department code "${departmentCode}"`);
       if (actor.departmentId) {
         const d = validDeptCodes.get(departmentCode);
@@ -4000,6 +4036,202 @@ export class ElectionEngine {
     });
 
     return { imported, skipped: preview.invalidCount };
+  }
+
+  getRegisterDepartments(actor: AuthSessionUser): Department[] {
+    this.assertAdminPerm(actor, 'import_students');
+    return this.departments.map((d) => ({ ...d }));
+  }
+
+  getExistingStudentMatricsNormalized(): Set<string> {
+    return new Set(this.students.map((s) => s.matricNumber.trim().toUpperCase().replace(/\s+/g, '')));
+  }
+
+  async commitOfficialRegisterImport(
+    actor: AuthSessionUser,
+    params: {
+      fileName: string;
+      rows: Array<{
+        rowNumber: number;
+        matricNumber: string;
+        fullName: string;
+        departmentId: string | null;
+        departmentCode: string | null;
+        departmentName: string | null;
+        academicLevel: number | null;
+        verifiedEmail: string | null;
+        verifiedPhone: string | null;
+        studentStatus: 'active' | 'deferred' | 'graduated' | 'withdrawn' | 'suspended';
+        isEligible: boolean;
+        status: 'valid' | 'duplicate_existing' | 'duplicate_in_file' | 'invalid';
+        errors: string[];
+      }>;
+      sampleLimit?: number | null;
+    }
+  ): Promise<{
+    importedCount: number;
+    skippedDuplicatesCount: number;
+    rejectedCount: number;
+    supabaseSynced: boolean;
+    supabaseMessage: string;
+    auditLogId: string;
+    importedAt: string;
+  }> {
+    this.assertAdminPerm(actor, 'import_students');
+
+    const deptById = new Map(this.departments.map((d) => [d.id, d]));
+    const existingMatrics = this.getExistingStudentMatricsNormalized();
+    const seenBatch = new Set<string>();
+
+    const validCandidates: StudentRecord[] = [];
+    let skippedDuplicatesCount = 0;
+    let rejectedCount = 0;
+
+    for (const row of params.rows) {
+      if (row.status === 'duplicate_existing') {
+        skippedDuplicatesCount++;
+        this.recordDuplicateMatricReport(
+          row.matricNumber,
+          'csv_import_existing',
+          row.rowNumber,
+          `Skipped existing matriculation number during official register import (${params.fileName}).`
+        );
+        continue;
+      }
+      if (row.status === 'duplicate_in_file') {
+        skippedDuplicatesCount++;
+        this.recordDuplicateMatricReport(
+          row.matricNumber,
+          'csv_import_in_file',
+          row.rowNumber,
+          `Skipped duplicate matriculation number within uploaded file (${params.fileName}).`
+        );
+        continue;
+      }
+      if (row.status !== 'valid' || !row.departmentId || !row.academicLevel) {
+        rejectedCount++;
+        continue;
+      }
+
+      const normMatric = row.matricNumber.trim().toUpperCase().replace(/\s+/g, '');
+      if (existingMatrics.has(normMatric) || seenBatch.has(normMatric)) {
+        skippedDuplicatesCount++;
+        continue;
+      }
+      const dept = deptById.get(row.departmentId);
+      if (!dept) {
+        rejectedCount++;
+        continue;
+      }
+      if (actor.departmentId && dept.id !== actor.departmentId) {
+        rejectedCount++;
+        continue;
+      }
+
+      seenBatch.add(normMatric);
+      validCandidates.push({
+        id: `stu_${crypto.randomUUID().slice(0, 8)}`,
+        facultyId: dept.facultyId,
+        departmentId: dept.id,
+        departmentCode: dept.code,
+        departmentName: dept.name,
+        matricNumber: normMatric,
+        fullName: row.fullName.trim().replace(/\s+/g, ' '),
+        academicLevel: row.academicLevel,
+        verifiedEmail: row.verifiedEmail || null,
+        verifiedPhone: row.verifiedPhone || null,
+        studentStatus: row.studentStatus || 'active',
+        isEligible: row.isEligible,
+      });
+    }
+
+    const toInsert =
+      params.sampleLimit && params.sampleLimit > 0
+        ? validCandidates.slice(0, params.sampleLimit)
+        : validCandidates;
+
+    let supabaseSynced = false;
+    let supabaseMessage = 'Saved to application register. Supabase dv_students sync is not active in this environment.';
+    let finalInsertedRecords: StudentRecord[] = [];
+
+    if (this.normalizedVotingStore && toInsert.length > 0) {
+      const normalizedRows = toInsert.map((s) => ({
+        id: s.id,
+        matric_number: s.matricNumber,
+        full_name: s.fullName,
+        department_id: s.departmentId,
+        department_code: s.departmentCode,
+        department_name: s.departmentName,
+        academic_level: s.academicLevel,
+        verified_email: s.verifiedEmail,
+        verified_phone: s.verifiedPhone,
+        student_status: s.studentStatus ?? 'active',
+        is_eligible: s.isEligible,
+      }));
+      const dbResult = await this.normalizedVotingStore.insertStudentsSkipDuplicates(normalizedRows);
+      supabaseSynced = true;
+      if (dbResult.skipped > 0) {
+        skippedDuplicatesCount += dbResult.skipped;
+      }
+      supabaseMessage = `Synced ${dbResult.inserted} new student(s) to public.dv_students (skipped ${dbResult.skipped} existing duplicate(s)).`;
+      const existingAfterCheck = await this.normalizedVotingStore.listExistingStudentMatrics();
+      finalInsertedRecords = toInsert.filter((s) =>
+        existingAfterCheck.has(s.matricNumber.trim().toUpperCase())
+      );
+      // Only push records that aren't already in memory
+      for (const s of finalInsertedRecords) {
+        if (!this.students.some((curr) => curr.matricNumber.toUpperCase() === s.matricNumber.toUpperCase())) {
+          this.students.push(s);
+        }
+      }
+      // Adjust count if DB skipped any concurrent duplicates
+      const insertedCount = dbResult.inserted;
+      const importedAt = this.now().toISOString();
+      const sampleLabel = params.sampleLimit ? ` [SAMPLE LIMIT: ${params.sampleLimit}]` : '';
+      this.recordAudit({
+        actorName: actor.fullName,
+        actorRole: actor.role!,
+        action: 'students.official_register_import',
+        targetType: 'dv_students',
+        details: `Official register import (${params.fileName})${sampleLabel}: imported ${insertedCount}, skipped ${skippedDuplicatesCount} duplicate(s), rejected ${rejectedCount}. ${supabaseMessage}`,
+      });
+      const auditLogId = this.auditLogs[0]?.id ?? 'aud_import';
+      return {
+        importedCount: insertedCount,
+        skippedDuplicatesCount,
+        rejectedCount,
+        supabaseSynced,
+        supabaseMessage,
+        auditLogId,
+        importedAt,
+      };
+    }
+
+    for (const s of toInsert) {
+      this.students.push(s);
+      finalInsertedRecords.push(s);
+    }
+
+    const importedAt = this.now().toISOString();
+    const sampleLabel = params.sampleLimit ? ` [SAMPLE LIMIT: ${params.sampleLimit}]` : '';
+    this.recordAudit({
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'students.official_register_import',
+      targetType: 'dv_students',
+      details: `Official register import (${params.fileName})${sampleLabel}: imported ${finalInsertedRecords.length}, skipped ${skippedDuplicatesCount} duplicate(s), rejected ${rejectedCount}.`,
+    });
+    const auditLogId = this.auditLogs[0]?.id ?? 'aud_import';
+
+    return {
+      importedCount: finalInsertedRecords.length,
+      skippedDuplicatesCount,
+      rejectedCount,
+      supabaseSynced,
+      supabaseMessage,
+      auditLogId,
+      importedAt,
+    };
   }
 
   getAdminApplications(
@@ -4298,29 +4530,42 @@ export class ElectionEngine {
     }
 
     if (input.action === 'approved') {
-      const autoPublish = Boolean(election.settings.autoPublishApprovedCandidates);
-      const existing = this.candidates.find((c) => c.applicationId === app.id);
-      if (!existing) {
+      const autoPublish = election.settings.autoPublishApprovedCandidates !== false;
+      let cand = this.candidates.find((c) => c.applicationId === app.id);
+      if (!cand) {
         const order =
           this.candidates.filter((c) => c.electionId === app.electionId && c.positionId === app.positionId).length + 1;
-        const candId = `cand_${crypto.randomUUID().slice(0, 8)}`;
-        this.candidates.push({
-          id: candId,
+        cand = {
+          id: `cand_${crypto.randomUUID().slice(0, 8)}`,
           electionId: app.electionId,
           positionId: app.positionId,
           applicationId: app.id,
           studentId: app.studentId,
           ballotOrder: order,
-          // Separate operation: approved candidates stay unpublished until explicitly published unless policy enables auto-publish
           isPublished: autoPublish,
           approvedAt: nowIso,
-        });
-        app.isPublished = autoPublish;
-        app.publishedCandidateId = candId;
-      } else {
-        app.isPublished = existing.isPublished;
-        app.publishedCandidateId = existing.id;
+        };
+        this.candidates.push(cand);
+      } else if (autoPublish) {
+        cand.isPublished = true;
       }
+
+      if (cand.isPublished && app.photoUrl) {
+        try {
+          const promotedUrl = await promoteDraftPhotoToPublicPortrait({
+            candidateId: cand.id,
+            photoUrl: app.photoUrl,
+          });
+          if (promotedUrl) {
+            app.photoUrl = promotedUrl;
+          }
+        } catch (err) {
+          console.warn('[DEPT-VOTE] Unable to promote candidate portrait on approval:', err);
+        }
+      }
+
+      app.isPublished = cand.isPublished;
+      app.publishedCandidateId = cand.id;
     } else {
       app.isPublished = false;
       app.publishedCandidateId = null;
@@ -5258,9 +5503,122 @@ export class ElectionEngine {
     return entry;
   }
 
+  private recordRegistrationFailure(matric: string, reason: RegistrationFailureReason): void {
+    this.registrationFailures.unshift({
+      id: `regfail_${crypto.randomBytes(5).toString('hex')}`,
+      maskedMatric: maskMatricNumber(matric || 'UNKNOWN'),
+      reason,
+      createdAt: this.now().toISOString(),
+    });
+    if (this.registrationFailures.length > 200) {
+      this.registrationFailures.length = 200;
+    }
+  }
+
+  private recordDuplicateMatricReport(
+    matricNumber: string,
+    source: DuplicateMatricReportEntry['source'],
+    rowNumber: number | null,
+    detail: string
+  ): void {
+    const cleanMatric = normalizeMatricNumber(matricNumber);
+    // Avoid spamming identical report rows during preview retries in the same minute
+    const recent = this.duplicateMatricReports.find(
+      (r) => r.matricNumber === cleanMatric && r.source === source && r.rowNumber === rowNumber
+    );
+    if (recent && this.now().getTime() - new Date(recent.createdAt).getTime() < 60_000) {
+      return;
+    }
+    this.duplicateMatricReports.unshift({
+      id: `duprep_${crypto.randomBytes(5).toString('hex')}`,
+      matricNumber: cleanMatric,
+      source,
+      rowNumber,
+      detail: sanitizePlainText(detail, 240),
+      createdAt: this.now().toISOString(),
+    });
+    if (this.duplicateMatricReports.length > 200) {
+      this.duplicateMatricReports.length = 200;
+    }
+  }
+
   /**
-   * Look up non-PII official register match preview for registration (anti-enumeration safe:
-   * only confirms faculty/department/level format when exact matric exists without revealing emails/phones).
+   * Simplified Step 1 Identity Verification against the Official Student Register.
+   * - Normalizes matriculation number and full name.
+   * - Anti-enumeration: returns the exact generic failure message if matric is not found,
+   *   name does not match, or record is inactive/ineligible.
+   * - Only reveals duplicate account status after BOTH matric number and full name match.
+   */
+  verifyStudentForRegistration(input: {
+    fullName: string;
+    matricNumber: string;
+  }): {
+    verified: boolean;
+    alreadyRegistered: boolean;
+    student: {
+      fullName: string;
+      matricNumber: string;
+      departmentCode: string;
+      departmentName: string;
+      academicLevel: number;
+    };
+  } {
+    const GENERIC_VERIFY_ERROR =
+      'Student details could not be verified. Please check your full name and matriculation number.';
+    const normMatric = normalizeMatricNumber(input.matricNumber);
+    const normSubmittedName = normalizeName(input.fullName);
+
+    const engFaculty = this.faculties[0];
+    const stu = this.students.find((s) => normalizeMatricNumber(s.matricNumber) === normMatric);
+    if (!stu) {
+      this.recordRegistrationFailure(normMatric, 'not_found');
+      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+    }
+
+    if (normalizeName(stu.fullName) !== normSubmittedName) {
+      this.recordRegistrationFailure(normMatric, 'name_mismatch');
+      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+    }
+
+    if (engFaculty && stu.facultyId !== engFaculty.id) {
+      this.recordRegistrationFailure(normMatric, 'ineligible_record');
+      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+    }
+
+    if ((stu.studentStatus ?? 'active') !== 'active') {
+      this.recordRegistrationFailure(normMatric, 'inactive_record');
+      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+    }
+
+    if (!stu.isEligible) {
+      this.recordRegistrationFailure(normMatric, 'ineligible_record');
+      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+    }
+
+    const existingAcc = this.studentAccounts.find((a) => a.studentId === stu.id);
+    if (existingAcc) {
+      this.recordRegistrationFailure(normMatric, 'already_registered');
+      throw new DomainError(
+        'An account already exists for this matriculation number. Please sign in or use password recovery.',
+        409
+      );
+    }
+
+    return {
+      verified: true,
+      alreadyRegistered: false,
+      student: {
+        fullName: stu.fullName,
+        matricNumber: stu.matricNumber,
+        departmentCode: stu.departmentCode,
+        departmentName: stu.departmentName,
+        academicLevel: stu.academicLevel,
+      },
+    };
+  }
+
+  /**
+   * Look up non-PII official register match preview for registration (anti-enumeration safe).
    */
   lookupRegisterForRegistration(matricNumber: string): {
     found: boolean;
@@ -5276,8 +5634,8 @@ export class ElectionEngine {
       studentStatus: string;
     } | null;
   } {
-    const norm = matricNumber.trim().toUpperCase();
-    const stu = this.students.find((s) => s.matricNumber.toUpperCase() === norm);
+    const norm = normalizeMatricNumber(matricNumber);
+    const stu = this.students.find((s) => normalizeMatricNumber(s.matricNumber) === norm);
     if (!stu) {
       return { found: false, alreadyRegistered: false, official: null };
     }
@@ -5299,22 +5657,22 @@ export class ElectionEngine {
   }
 
   /**
-   * Student Account Registration (Section 3 & 5).
-   * - Validates matriculation number against the authoritative official student register.
-   * - NEVER trusts browser-submitted fullName / department / level to overwrite the official register.
-   * - Accepts ANY valid email address (Gmail, Yahoo, Outlook, university email).
-   * - Prevents duplicate accounts per matriculation number AND per email address.
-   * - Runs Smart Register Matching (`exact_match` vs `discrepancy_flagged`).
-   * - NEVER automatically approves the student! Always places account in `pending_admin_approval`.
+   * Simplified Official-Register Student Account Registration.
+   * - REQUIRES an existing, active, eligible record in the official student register.
+   * - Verifies normalized matriculation number AND normalized full name.
+   * - NEVER creates or modifies official student register records from public input.
+   * - Enforces minimum 10-character password and salted scrypt hashing.
+   * - Serializes concurrent requests with a per-matric lock to prevent duplicate accounts.
+   * - Automatically activates (`approved`) the account upon successful verification.
    */
   async registerStudentAccount(
     kind: 'student' | 'candidate',
     input: {
       matricNumber: string;
-      email: string;
       password: string;
-      phone?: string | null;
       fullName?: string;
+      email?: string;
+      phone?: string | null;
       departmentId?: string;
       academicLevel?: number;
     }
@@ -5326,211 +5684,201 @@ export class ElectionEngine {
     discrepancies: RegisterMatchDiscrepancy[];
     statusMessage: string;
   }> {
-    const normMatric = input.matricNumber.trim().toUpperCase();
-    const normEmail = input.email.trim().toLowerCase();
+    const GENERIC_VERIFY_ERROR =
+      'Student details could not be verified. Please check your full name and matriculation number.';
+    const normMatric = normalizeMatricNumber(input.matricNumber);
+    const normEmail = (input.email ?? '').trim().toLowerCase();
     const cleanPhone = input.phone?.trim() || null;
 
-    if (!input.password || input.password.length < 8) {
-      throw new DomainError('Password must be at least 8 characters long.', 400);
+    if (!input.password || input.password.length < 10) {
+      throw new DomainError('Password must be at least 10 characters long.', 400);
     }
 
-    // Prevent duplicate accounts for the same email address before creating any record
-    const existingByEmail = this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail);
-    if (existingByEmail) {
-      throw new DomainError(
-        'An account with this email address already exists. Please sign in or use Account Recovery.',
-        409
+    if (this.activeRegistrationLocks.has(normMatric)) {
+      throw new DomainError('A registration request is already in progress for this matriculation number.', 409);
+    }
+
+    this.activeRegistrationLocks.add(normMatric);
+    try {
+      const engFaculty = this.faculties[0];
+      const official = this.students.find(
+        (s) => normalizeMatricNumber(s.matricNumber) === normMatric
       );
-    }
+      if (!official) {
+        this.recordRegistrationFailure(normMatric, 'not_found');
+        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+      }
 
-    const engFaculty = this.faculties[0];
-    let official = this.students.find((s) => s.matricNumber.toUpperCase() === normMatric);
-    let isSelfRegistered = false;
-
-    if (official) {
-      // Strict Faculty boundary check (single Engineering Faculty)
       if (engFaculty && official.facultyId !== engFaculty.id) {
-        throw new DomainError(
-          'Only students belonging to the official Faculty of Engineering register may register on DEPT-VOTE.',
-          403
-        );
+        this.recordRegistrationFailure(normMatric, 'ineligible_record');
+        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
       }
 
       if ((official.studentStatus ?? 'active') !== 'active') {
-        throw new DomainError(
-          `Your official student register status is "${official.studentStatus}". Only active students may register an account.`,
-          403
-        );
+        this.recordRegistrationFailure(normMatric, 'inactive_record');
+        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
       }
 
-      // Prevent duplicate accounts for the same matriculation number
-      const existingByStudent = this.studentAccounts.find((a) => a.studentId === official!.id);
+      if (!official.isEligible) {
+        this.recordRegistrationFailure(normMatric, 'ineligible_record');
+        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+      }
+
+      // Verify full name matches the official student register record
+      if (!input.fullName || normalizeName(input.fullName) !== normalizeName(official.fullName)) {
+        this.recordRegistrationFailure(normMatric, 'name_mismatch');
+        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+      }
+
+      // Prevent duplicate account for this official student record
+      const existingByStudent = this.studentAccounts.find((a) => a.studentId === official.id);
       if (existingByStudent) {
+        this.recordRegistrationFailure(normMatric, 'already_registered');
         throw new DomainError(
-          'An account already exists for this matriculation number. Please sign in or use Account Recovery instead of creating a duplicate account.',
+          'An account already exists for this matriculation number. Please sign in or use password recovery.',
           409
         );
       }
-    } else {
-      // Student not yet pre-loaded in the official register: allow registration first
-      // and place account in pending_admin_approval / manual_review until an admin approves.
-      const matricDeptCode = normMatric.split('/')[1] ?? '';
-      const dept =
-        (input.departmentId ? this.departments.find((d) => d.id === input.departmentId) : undefined) ??
-        this.departments.find((d) => d.code.toUpperCase() === matricDeptCode) ??
-        this.departments[0];
-      if (!dept) {
-        throw new DomainError('Unable to resolve Engineering department for registration.', 400);
-      }
-      const submittedName = input.fullName?.trim();
-      const submittedLevel =
-        input.academicLevel && [100, 200, 300, 400, 500, 600].includes(input.academicLevel)
-          ? input.academicLevel
-          : 100;
-      official = {
-        id: `stu_${crypto.randomBytes(6).toString('hex')}`,
-        facultyId: dept.facultyId,
-        departmentId: dept.id,
-        departmentCode: dept.code,
-        departmentName: dept.name,
-        matricNumber: normMatric,
-        fullName: submittedName && submittedName.length >= 2 ? submittedName : normMatric,
-        academicLevel: submittedLevel,
-        academicSession: '2025/2026',
-        studentStatus: 'active',
-        verifiedEmail: normEmail,
-        verifiedPhone: cleanPhone,
-        isEligible: false,
-      };
-      this.students.push(official);
-      isSelfRegistered = true;
-    }
 
-    // Smart Register Matching against authoritative official record (browser values never overwrite pre-loaded records)
-    const match = isSelfRegistered
-      ? {
-          matchStatus: 'manual_review' as RegisterMatchStatus,
-          matchLabel: 'Self-Registered — Awaiting Admin Verification & Approval',
-          discrepancies: [] as RegisterMatchDiscrepancy[],
+      // If student provided an email address for recovery, enforce uniqueness across accounts
+      const accountEmail = normEmail || official.verifiedEmail?.trim().toLowerCase() || '';
+      if (accountEmail) {
+        const existingByEmail = this.studentAccounts.find(
+          (a) => a.email && a.email.toLowerCase() === accountEmail
+        );
+        if (existingByEmail) {
+          throw new DomainError(
+            'An account with this email address already exists. Please sign in or use password recovery.',
+            409
+          );
         }
-      : evaluateOfficialRegisterMatch(official, {
-          fullName: input.fullName,
-          departmentId: input.departmentId,
-          academicLevel: input.academicLevel,
-          email: normEmail,
+      }
+
+      const { hash, salt } = hashPasswordWithSalt(input.password);
+      const nowIso = this.now().toISOString();
+
+      const account: StudentAccountInternal = {
+        id: `sacc_${crypto.randomBytes(6).toString('hex')}`,
+        studentId: official.id,
+        email: accountEmail,
+        phone: cleanPhone ?? official.verifiedPhone,
+        emailVerified: false,
+        phoneVerified: false,
+        passwordHash: hash,
+        passwordSalt: salt,
+        accountStatus: 'approved',
+        registerMatchStatus: 'exact_match',
+        matchLabel: 'Verified against Official Student Register',
+        submittedSnapshot: {
+          fullName: official.fullName,
+          departmentId: official.departmentId,
+          academicLevel: official.academicLevel,
+          email: accountEmail || undefined,
           phone: cleanPhone,
+        },
+        discrepancies: [],
+        assignedReviewerId: null,
+        assignedReviewerName: 'Automatic Official Register Verification',
+        latestDecisionReason: 'Automatically activated after official register name and matriculation match.',
+        approvedById: 'auto_register_verified',
+        approvedByName: 'Automatic Official Register Verification',
+        approvedAt: nowIso,
+        recommendation: null,
+        registeredAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.studentAccounts.push(account);
+
+      // Ensure election eligibility is synchronized across active elections for this verified student
+      for (const election of this.elections) {
+        if (election.participatingDepartmentIds.includes(official.departmentId)) {
+          this.syncAccreditationAndEligibilityOnApproval(
+            official,
+            election,
+            'Automatic Official Register Verification',
+            nowIso
+          );
+        }
+      }
+
+      if (this.normalizedVotingStore) {
+        await this.syncNormalizedIdentityAndEligibility(official.id);
+      }
+
+      this.appendApprovalHistory({
+        studentAccountId: account.id,
+        student: official,
+        officerId: null,
+        officerName: 'Automatic Official Register Verification',
+        officerRole: 'system',
+        action: 'registered',
+        previousStatus: 'unregistered',
+        newStatus: 'approved',
+        reason: 'Student identity verified against official register (full name + matriculation number). Account activated automatically.',
+      });
+
+      this.recordAudit({
+        actorName: official.fullName,
+        actorRole: kind,
+        action: 'student_account.auto_registered',
+        targetType: 'student_account',
+        targetId: account.id,
+        details: `Verified and auto-activated account for ${official.matricNumber} (${official.departmentCode}, ${official.academicLevel}L).`,
+      });
+
+      if (accountEmail) {
+        void this.dispatchNotification({
+          eventType: 'student_registered',
+          recipientLabel: official.matricNumber,
+          email: accountEmail,
+          title: 'Your DEPT-VOTE Student Account Is Active',
+          body: `Hello ${official.fullName}, your student account (${official.matricNumber}) has been verified against the official register and is now active.`,
         });
+      }
 
-    const { hash, salt } = hashPasswordWithSalt(input.password);
-    const nowIso = this.now().toISOString();
-    const initialStatus: StudentAccountStatus = 'pending_admin_approval';
+      const user: AuthSessionUser = {
+        kind,
+        id: official.id,
+        accountId: account.id,
+        fullName: official.fullName,
+        email: account.email,
+        matricNumber: official.matricNumber,
+        departmentId: official.departmentId,
+        departmentCode: official.departmentCode,
+        departmentName: official.departmentName,
+        academicLevel: official.academicLevel,
+        accountStatus: account.accountStatus,
+      };
 
-    const account: StudentAccountInternal = {
-      id: `sacc_${crypto.randomBytes(6).toString('hex')}`,
-      studentId: official.id,
-      email: normEmail,
-      phone: cleanPhone ?? official.verifiedPhone,
-      emailVerified: false,
-      phoneVerified: false,
-      passwordHash: hash,
-      passwordSalt: salt,
-      accountStatus: initialStatus,
-      registerMatchStatus: match.matchStatus,
-      matchLabel: match.matchLabel,
-      submittedSnapshot: {
-        fullName: input.fullName?.trim() || undefined,
-        departmentId: input.departmentId?.trim() || undefined,
-        academicLevel: input.academicLevel,
-        email: normEmail,
-        phone: cleanPhone,
-      },
-      discrepancies: match.discrepancies,
-      assignedReviewerId: null,
-      assignedReviewerName: null,
-      latestDecisionReason: null,
-      approvedById: null,
-      approvedByName: null,
-      approvedAt: null,
-      recommendation: null,
-      registeredAt: nowIso,
-      updatedAt: nowIso,
-    };
-    this.studentAccounts.push(account);
-
-    this.appendApprovalHistory({
-      studentAccountId: account.id,
-      student: official,
-      officerId: null,
-      officerName: official.fullName,
-      officerRole: kind,
-      action: 'registered',
-      previousStatus: 'unregistered',
-      newStatus: initialStatus,
-      reason: isSelfRegistered
-        ? 'Self-registered student account queued for official verification and admin approval.'
-        : match.matchStatus === 'exact_match'
-          ? 'Student account registered with exact official register match (awaiting admin approval).'
-          : `Student account registered with ${match.discrepancies.length} discrepancy flag(s) queued for manual review.`,
-    });
-
-    this.recordAudit({
-      actorName: official.fullName,
-      actorRole: kind,
-      action: 'student_account.registered',
-      targetType: 'student_account',
-      targetId: account.id,
-      details: `Registered ${official.matricNumber} (${official.departmentCode}, ${official.academicLevel}L). Match: ${match.matchStatus}. Status: ${initialStatus}.`,
-    });
-
-    await this.dispatchNotification({
-      eventType: 'student_registered',
-      recipientLabel: official.matricNumber,
-      email: normEmail,
-      title: 'DEPT-VOTE Account Registration Received',
-      body: `Hello ${official.fullName}, your student account registration (${official.matricNumber}) has been received and is awaiting verification by the Election Committee.`,
-    });
-
-    const user: AuthSessionUser = {
-      kind,
-      id: official.id,
-      accountId: account.id,
-      fullName: official.fullName, // Always authoritative from official register
-      email: account.email,
-      matricNumber: official.matricNumber,
-      departmentId: official.departmentId,
-      departmentCode: official.departmentCode,
-      departmentName: official.departmentName,
-      academicLevel: official.academicLevel,
-      accountStatus: account.accountStatus,
-    };
-
-    return {
-      user,
-      accountStatus: account.accountStatus,
-      registerMatchStatus: account.registerMatchStatus,
-      matchLabel: account.matchLabel,
-      discrepancies: account.discrepancies,
-      statusMessage: this.getStudentStatusBannerMessage(account.accountStatus),
-    };
+      return {
+        user,
+        accountStatus: account.accountStatus,
+        registerMatchStatus: account.registerMatchStatus,
+        matchLabel: account.matchLabel,
+        discrepancies: [],
+        statusMessage: 'Your account has been created and activated. You can now access eligible elections.',
+      };
+    } finally {
+      this.activeRegistrationLocks.delete(normMatric);
+    }
   }
 
   /**
-   * Secure Student/Candidate Password Login (Section 6).
-   * - Requires email + password (NEVER allows login with matriculation number alone).
-   * - Generic anti-enumeration error messages.
+   * Secure Student/Candidate Login.
+   * - Accepts matriculation number + password (and supports email + password for recovery compatibility).
+   * - Returns generic "Invalid matriculation number or password." on invalid credentials.
+   * - Verifies linked official student record remains active.
    * - Rate-limits brute-force attempts (5 consecutive failures -> 15 min lockout).
-   * - Enforces OTP code when STUDENT_AUTH_REQUIRE_OTP=true and Resend/Termii is configured.
    */
   loginStudentWithPassword(
     kind: 'student' | 'candidate',
     input: { matricNumber?: string; email?: string; password: string; otpCode?: string }
   ): AuthSessionUser {
-    const GENERIC_ERR =
-      'Invalid matriculation number, email address, or password. Check your details or use Account Recovery.';
-    const normMatric = input.matricNumber?.trim().toUpperCase() || '';
+    const GENERIC_ERR = 'Invalid matriculation number or password.';
+    const normMatric = input.matricNumber ? normalizeMatricNumber(input.matricNumber) : '';
     const normEmail = input.email?.trim().toLowerCase() || '';
     const bucketKey = normMatric || normEmail;
-    if (!bucketKey) {
+    if (!bucketKey || !input.password) {
       throw new DomainError(GENERIC_ERR, 400);
     }
     const nowMs = this.now().getTime();
@@ -5539,20 +5887,34 @@ export class ElectionEngine {
     if (bucket?.lockedUntilMs && bucket.lockedUntilMs > nowMs) {
       const waitSec = Math.ceil((bucket.lockedUntilMs - nowMs) / 1000);
       throw new DomainError(
-        `Too many failed sign-in attempts. Please wait ${waitSec}s or use Account Recovery.`,
+        `Too many failed sign-in attempts. Please wait ${waitSec}s or use password recovery.`,
         429
       );
     }
 
-    let account = normEmail
-      ? this.studentAccounts.find((a) => a.email.toLowerCase() === normEmail)
-      : undefined;
-    if (!account && normMatric) {
+    let account: StudentAccountInternal | undefined;
+    if (normMatric) {
       const matchedStudent = this.students.find(
-        (s) => s.matricNumber.toUpperCase() === normMatric
+        (s) => normalizeMatricNumber(s.matricNumber) === normMatric
       );
       if (matchedStudent) {
         account = this.studentAccounts.find((a) => a.studentId === matchedStudent.id);
+      }
+    } else if (normEmail) {
+      account = this.studentAccounts.find(
+        (a) => a.email && a.email.toLowerCase() === normEmail
+      );
+    }
+
+    const accountKey = account ? `acct:${account.id}` : '';
+    if (accountKey) {
+      const acctBucket = this.loginFailedBuckets.get(accountKey);
+      if (acctBucket?.lockedUntilMs && acctBucket.lockedUntilMs > nowMs) {
+        const waitSec = Math.ceil((acctBucket.lockedUntilMs - nowMs) / 1000);
+        throw new DomainError(
+          `Too many failed sign-in attempts. Please wait ${waitSec}s or use password recovery.`,
+          429
+        );
       }
     }
 
@@ -5564,28 +5926,30 @@ export class ElectionEngine {
     const valid = verifyPasswordWithSalt(input.password, account.passwordHash, account.passwordSalt);
     if (!valid) {
       this.recordFailedStudentLogin(bucketKey, nowMs);
+      if (accountKey) this.recordFailedStudentLogin(accountKey, nowMs);
       throw new DomainError(GENERIC_ERR, 401);
     }
 
-    // Optional OTP second factor when policy requires it and a delivery provider is live
-    const otpRequired =
-      process.env.STUDENT_AUTH_REQUIRE_OTP?.trim().toLowerCase() === 'true' &&
-      (isResendConfigured() || isTermiiConfigured());
-    if (otpRequired) {
-      if (!input.otpCode) {
-        throw new DomainError(
-          'OTP verification is required. Request a 6-digit verification code and submit it to complete sign-in.',
-          401
-        );
-      }
-      this.consumeOtpChallenge(account, 'login', input.otpCode);
+    this.loginFailedBuckets.delete(bucketKey);
+    if (accountKey) this.loginFailedBuckets.delete(accountKey);
+
+    const official = this.students.find((s) => s.id === account!.studentId);
+    if (!official) {
+      throw new DomainError('Invalid matriculation number or password.', 401);
     }
 
-    this.loginFailedBuckets.delete(bucketKey);
+    if ((official.studentStatus ?? 'active') !== 'active') {
+      throw new DomainError(
+        'Your official student record is not currently active. Contact the Election Committee for assistance.',
+        403
+      );
+    }
 
-    const official = this.students.find((s) => s.id === account.studentId);
-    if (!official) {
-      throw new DomainError('Official student register record could not be located.', 403);
+    if (account.accountStatus === 'revoked') {
+      throw new DomainError(
+        'Your student account has been revoked by the Election Committee.',
+        403
+      );
     }
 
     return {
@@ -6085,6 +6449,23 @@ export class ElectionEngine {
         hasVoted: Boolean(participation),
         receipt,
       },
+      availableElections: this.elections
+        .filter((e) => e.status !== 'draft')
+        .map((e) => {
+          const acc = this.evaluateElectionAccess(student.id, e.id);
+          return {
+            id: e.id,
+            title: e.title,
+            academicSession: e.academicSession,
+            status: e.status,
+            votingOpensAt: e.votingOpensAt,
+            votingClosesAt: e.votingClosesAt,
+            allowed: acc.allowed,
+            hasVoted: acc.hasVoted,
+            eligibilityStatus: acc.eligibilityStatus,
+            candidateCount: this.candidates.filter((c) => c.electionId === e.id && c.isPublished).length,
+          };
+        }),
       correctionRequests: this.correctionRequests
         .filter((r) => r.studentId === student.id)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -6529,6 +6910,18 @@ export class ElectionEngine {
         votedCount,
         notVotedCount,
       },
+      registrationFailureStats: (() => {
+        const byReason: Record<string, number> = {};
+        for (const f of this.registrationFailures) {
+          byReason[f.reason] = (byReason[f.reason] ?? 0) + 1;
+        }
+        return {
+          totalFailures: this.registrationFailures.length,
+          byReason,
+          recent: this.registrationFailures.slice(0, 30),
+        };
+      })(),
+      duplicateMatricReports: this.duplicateMatricReports.slice(0, 50),
       byDepartment,
       byLevel,
       records: filtered,

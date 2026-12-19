@@ -332,37 +332,66 @@ export const recoveryActionSchema = z.object({
 });
 
 // ============================================================================
-// ADMINISTRATOR-CONTROLLED STUDENT APPROVAL & PASSWORD/OTP AUTH SCHEMAS
+// SIMPLIFIED OFFICIAL-REGISTER STUDENT REGISTRATION & LOGIN SCHEMAS
 // ============================================================================
 
-export const studentRegisterSchema = z.object({
+export const studentVerifyIdentitySchema = z.object({
+  fullName: z
+    .string()
+    .trim()
+    .min(2, 'Enter your full name as listed in the official student register')
+    .max(120, 'Full name is too long'),
   matricNumber: matricNumberSchema,
-  email: z
-    .string()
-    .trim()
-    .email('Enter a valid email address')
-    .max(160, 'Email address is too long')
-    .transform((val) => val.toLowerCase()),
-  password: z
-    .string()
-    .min(8, 'Password must be at least 8 characters')
-    .max(128, 'Password is too long'),
-  phone: z
-    .string()
-    .trim()
-    .max(32, 'Phone number is too long')
-    .optional()
-    .transform((val) => (val && val.length > 0 ? val : null)),
-  // Optional self-reported values ONLY used for smart register discrepancy comparison.
-  // Authoritative values are ALWAYS loaded from the official student register on the server.
-  fullName: z.string().trim().max(120).optional(),
-  departmentId: z.string().trim().max(64).optional(),
-  academicLevel: z.coerce.number().int().optional(),
 });
+
+export const studentRegisterSchema = z
+  .object({
+    matricNumber: matricNumberSchema,
+    fullName: z
+      .string()
+      .trim()
+      .min(2, 'Enter your full name as listed in the official student register')
+      .max(120, 'Full name is too long')
+      .optional(),
+    email: z
+      .string()
+      .trim()
+      .email('Enter a valid email address')
+      .max(160, 'Email address is too long')
+      .transform((val) => val.toLowerCase())
+      .optional()
+      .or(z.literal('')),
+    password: z
+      .string()
+      .min(10, 'Password must be at least 10 characters long.')
+      .max(128, 'Password is too long'),
+    confirmPassword: z.string().max(128).optional(),
+    phone: z
+      .string()
+      .trim()
+      .max(32, 'Phone number is too long')
+      .optional()
+      .transform((val) => (val && val.length > 0 ? val : null)),
+    departmentId: z.string().trim().max(64).optional(),
+    academicLevel: z.coerce.number().int().optional(),
+  })
+  .refine(
+    (d) => d.confirmPassword === undefined || d.password === d.confirmPassword,
+    {
+      message: 'Passwords do not match.',
+      path: ['confirmPassword'],
+    }
+  );
 
 export const studentPasswordLoginSchema = z
   .object({
-    matricNumber: matricNumberSchema.optional(),
+    matricNumber: z
+      .string()
+      .trim()
+      .min(3, 'Enter your matriculation number.')
+      .max(32, 'Matriculation number is too long')
+      .transform((val) => val.toUpperCase().replace(/\s+/g, ''))
+      .optional(),
     email: z
       .string()
       .trim()
@@ -377,7 +406,7 @@ export const studentPasswordLoginSchema = z
       .optional(),
   })
   .refine((d) => Boolean(d.matricNumber || d.email), {
-    message: 'Enter your matriculation number (e.g. ENG/COE/2023/001) or registered email address.',
+    message: 'Enter your matriculation number and password.',
     path: ['matricNumber'],
   });
 
@@ -404,7 +433,7 @@ export const studentOtpVerifySchema = z.object({
     .regex(/^\d{6}$/, 'Enter the 6-digit verification code'),
   newPassword: z
     .string()
-    .min(8, 'New password must be at least 8 characters')
+    .min(10, 'New password must be at least 10 characters long.')
     .max(128)
     .optional(),
 });

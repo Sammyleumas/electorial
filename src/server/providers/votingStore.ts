@@ -34,7 +34,7 @@ export interface NormalizedStudentRow {
 export interface NormalizedStudentAccountRow {
   id: string;
   student_id: string;
-  email: string;
+  email: string | null;
   phone: string | null;
   password_hash: string | null;
   password_salt: string | null;
@@ -127,6 +127,10 @@ export class NormalizedStoreError extends Error {
 
 export interface NormalizedVotingBackend {
   upsertStudents(rows: NormalizedStudentRow[]): Promise<void>;
+  listExistingStudentMatrics(): Promise<Set<string>>;
+  insertStudentsSkipDuplicates(
+    rows: NormalizedStudentRow[]
+  ): Promise<{ inserted: number; skipped: number }>;
   upsertStudentAccounts(rows: NormalizedStudentAccountRow[]): Promise<void>;
   upsertEligibilities(rows: NormalizedEligibilityRow[]): Promise<void>;
   saveBallotAuthorization(input: {
@@ -282,6 +286,67 @@ export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
       }
       throw mapRpcError(error);
     }
+  }
+
+  async listExistingStudentMatrics(): Promise<Set<string>> {
+    const existing = new Set<string>();
+    const client = getSupabaseAdminClient();
+    if (!client) return existing;
+
+    const pageSize = 1000;
+    let from = 0;
+    while (true) {
+      const { data, error } = await client
+        .from('dv_students')
+        .select('matric_number')
+        .range(from, from + pageSize - 1);
+      if (error) {
+        if (isSchemaMissingError(error)) {
+          this.schemaAvailable = false;
+          return existing;
+        }
+        throw mapRpcError(error);
+      }
+      if (!data || data.length === 0) break;
+      for (const row of data) {
+        const m = typeof row.matric_number === 'string' ? row.matric_number.trim().toUpperCase() : '';
+        if (m) existing.add(m);
+      }
+      if (data.length < pageSize) break;
+      from += pageSize;
+    }
+    return existing;
+  }
+
+  async insertStudentsSkipDuplicates(
+    rows: NormalizedStudentRow[]
+  ): Promise<{ inserted: number; skipped: number }> {
+    if (!rows.length) return { inserted: 0, skipped: 0 };
+    const client = getSupabaseAdminClient();
+    if (!client) return { inserted: 0, skipped: rows.length };
+
+    const existing = await this.listExistingStudentMatrics();
+    const toInsert = rows.filter((r) => !existing.has(r.matric_number.trim().toUpperCase()));
+    const skipped = rows.length - toInsert.length;
+
+    let inserted = 0;
+    const batchSize = 100;
+    for (let i = 0; i < toInsert.length; i += batchSize) {
+      const batch = toInsert.slice(i, i + batchSize);
+      const { data, error } = await client
+        .from('dv_students')
+        .upsert(batch, { onConflict: 'matric_number', ignoreDuplicates: true })
+        .select('id');
+      if (error) {
+        if (isSchemaMissingError(error)) {
+          this.schemaAvailable = false;
+          return { inserted, skipped: rows.length - inserted };
+        }
+        throw mapRpcError(error);
+      }
+      inserted += data ? data.length : batch.length;
+    }
+    return { inserted, skipped: rows.length - inserted };
   }
 
   async upsertStudentAccounts(rows: NormalizedStudentAccountRow[]): Promise<void> {
@@ -516,6 +581,33 @@ export class InMemoryTransactionalVotingStore implements NormalizedVotingBackend
 
   async upsertStudents(rows: NormalizedStudentRow[]): Promise<void> {
     for (const r of rows) this.students.set(r.id, { ...r });
+  }
+
+  async listExistingStudentMatrics(): Promise<Set<string>> {
+    const out = new Set<string>();
+    for (const s of this.students.values()) {
+      out.add(s.matric_number.trim().toUpperCase());
+    }
+    return out;
+  }
+
+  async insertStudentsSkipDuplicates(
+    rows: NormalizedStudentRow[]
+  ): Promise<{ inserted: number; skipped: number }> {
+    const existing = await this.listExistingStudentMatrics();
+    let inserted = 0;
+    let skipped = 0;
+    for (const r of rows) {
+      const m = r.matric_number.trim().toUpperCase();
+      if (existing.has(m)) {
+        skipped++;
+        continue;
+      }
+      this.students.set(r.id, { ...r });
+      existing.add(m);
+      inserted++;
+    }
+    return { inserted, skipped };
   }
 
   async upsertStudentAccounts(rows: NormalizedStudentAccountRow[]): Promise<void> {

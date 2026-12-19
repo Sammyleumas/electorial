@@ -242,7 +242,7 @@ export function AdminPortal({
     { id: 'overview', label: 'Overview & Turnout', icon: LayoutDashboard },
     { id: 'students', label: 'Student Register', icon: Users },
     ...(can('view_student_verification')
-      ? [{ id: 'verification' as const, label: 'Student Approval', icon: ShieldCheck }]
+      ? [{ id: 'verification' as const, label: 'Student Accounts', icon: ShieldCheck }]
       : []),
     { id: 'candidates', label: 'Candidates Review', icon: UserCheck },
     { id: 'positions', label: 'Electoral Positions', icon: ListChecks },
@@ -758,10 +758,19 @@ export function AdminPortal({
                             Validates department codes, levels, emails, and blocks duplicate matriculation numbers before commit.
                           </p>
                         </div>
-                        <label className="px-3 py-1.5 text-xs font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer">
-                          Upload .CSV File
-                          <input type="file" accept=".csv,text/csv" onChange={handleCsvFileUpload} className="hidden" />
-                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onNavigate({ page: 'admin-student-register-import' })}
+                            className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md cursor-pointer"
+                          >
+                            Open Excel / CSV Importer →
+                          </button>
+                          <label className="px-3 py-1.5 text-xs font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer">
+                            Upload .CSV File
+                            <input type="file" accept=".csv,text/csv" onChange={handleCsvFileUpload} className="hidden" />
+                          </label>
+                        </div>
                       </div>
 
                       <textarea

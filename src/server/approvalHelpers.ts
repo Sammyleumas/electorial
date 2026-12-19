@@ -1,11 +1,25 @@
 import type { RegisterMatchDiscrepancy, RegisterMatchStatus, StudentRecord } from '../shared/types.ts';
 
-function normalizeName(name: string): string {
+export function normalizeName(name: string): string {
   return name
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, '')
     .replace(/\s+/g, ' ');
+}
+
+export function normalizeMatricNumber(matric: string): string {
+  return matric.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export function maskMatricNumber(matric: string): string {
+  const clean = normalizeMatricNumber(matric);
+  if (clean.length <= 6) return '***';
+  const parts = clean.split('/');
+  if (parts.length === 4) {
+    return `${parts[0]}/${parts[1]}/****/***${parts[3].slice(-2)}`;
+  }
+  return `${clean.slice(0, 4)}***${clean.slice(-2)}`;
 }
 
 function normalizePhone(phone: string): string {

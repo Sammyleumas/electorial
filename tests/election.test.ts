@@ -103,63 +103,114 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(found.alreadyRegistered).toBe(false);
     expect(found.official?.departmentCode).toBe('CIE');
 
-    // Students not yet pre-loaded can register first, queued as pending_admin_approval / manual_review
-    const selfReg = await engine.registerStudentAccount('student', {
-      matricNumber: 'ENG/COE/2099/999',
-      fullName: 'New Engineering Student',
-      academicLevel: 200,
-      email: 'newstudent@gmail.com',
+    // Non-existent matric numbers are strictly rejected with the generic anti-enumeration message
+    expect(() =>
+      engine.verifyStudentForRegistration({
+        fullName: 'New Engineering Student',
+        matricNumber: 'ENG/COE/2099/999',
+      })
+    ).toThrow('Student details could not be verified. Please check your full name and matriculation number.');
+
+    await expect(
+      engine.registerStudentAccount('student', {
+        matricNumber: 'ENG/COE/2099/999',
+        fullName: 'New Engineering Student',
+        password: 'StrongPassword#1',
+      })
+    ).rejects.toThrow('Student details could not be verified. Please check your full name and matriculation number.');
+
+    // Mismatched name for an existing matric returns the EXACT same generic error
+    expect(() =>
+      engine.verifyStudentForRegistration({
+        fullName: 'Totally Wrong Name',
+        matricNumber: 'ENG/CIE/2023/009',
+      })
+    ).toThrow('Student details could not be verified. Please check your full name and matriculation number.');
+
+    // Matching name & matric with extra spaces and mixed capitalization verifies & activates automatically
+    const verified = engine.verifyStudentForRegistration({
+      fullName: '  zainab   lawal ',
+      matricNumber: '  eng/cie/2023/009 ',
+    });
+    expect(verified.verified).toBe(true);
+    expect(verified.alreadyRegistered).toBe(false);
+    expect(verified.student.departmentCode).toBe('CIE');
+
+    const reg = await engine.registerStudentAccount('student', {
+      matricNumber: 'eng/cie/2023/009',
+      fullName: 'ZAINAB   LAWAL',
       password: 'StrongPassword#1',
     });
-    expect(selfReg.accountStatus).toBe('pending_admin_approval');
-    expect(selfReg.registerMatchStatus).toBe('manual_review');
-    expect(selfReg.user.departmentCode).toBe('COE');
+    expect(reg.accountStatus).toBe('approved');
+    expect(reg.registerMatchStatus).toBe('exact_match');
+    expect(reg.user.departmentCode).toBe('CIE');
 
-    // Cannot vote until an admin explicitly approves the account
-    const beforeApproval = engine.evaluateElectionAccess(selfReg.user.id, 'elec_2026');
-    expect(beforeApproval.allowed).toBe(false);
-
-    // Explicit admin approval activates the self-registered account
-    await engine.adminReviewStudentAccount(chair, selfReg.user.id, {
-      action: 'approve',
-      reason: 'Verified student ID card and department enrollment.',
-    });
-    const afterApproval = engine.evaluateElectionAccess(selfReg.user.id, 'elec_2026');
-    expect(afterApproval.accountStatus).toBe('approved');
-    expect(afterApproval.eligibilityStatus).toBe('eligible');
+    const afterAutoReg = engine.evaluateElectionAccess(reg.user.id, 'elec_2026');
+    expect(afterAutoReg.accountStatus).toBe('approved');
+    expect(afterAutoReg.eligibilityStatus).toBe('eligible');
     transitionToVotingOpen(engine, chair);
-    expect(engine.evaluateElectionAccess(selfReg.user.id, 'elec_2026').allowed).toBe(true);
+    expect(engine.evaluateElectionAccess(reg.user.id, 'elec_2026').allowed).toBe(true);
   });
 
-  // 3. Any valid email domain allowed & NEVER auto-approved
-  it('allows registration with any valid email domain (e.g. Gmail) and NEVER auto-approves', async () => {
+  // 3. Optional recovery email with any domain & automatic activation (no routine admin approval)
+  it('activates matching official register student automatically with optional email or any domain', async () => {
     const { engine } = setupClaimedEngine();
     const res = await engine.registerStudentAccount('student', {
       matricNumber: 'ENG/AGE/2023/028',
+      fullName: 'Ridwan Akinola',
       email: 'ridwan.personal@gmail.com',
       password: 'StrongPassword#1',
       phone: '+2348099988877',
     });
     expect(res.user.email).toBe('ridwan.personal@gmail.com');
     expect(res.user.matricNumber).toBe('ENG/AGE/2023/028');
-    expect(res.accountStatus).not.toBe('approved');
-    expect(['pending_admin_approval', 'pending_verification', 'registered']).toContain(
-      res.accountStatus
-    );
+    expect(res.accountStatus).toBe('approved');
+
+    // Password shorter than 10 characters must be rejected
+    await expect(
+      engine.registerStudentAccount('student', {
+        matricNumber: 'ENG/COE/2025/020',
+        fullName: 'David Ogunbiyi',
+        password: 'Short#1',
+      })
+    ).rejects.toThrow(/10 characters/i);
+
+    // Registration without email also succeeds automatically without colliding
+    const noEmail = await engine.registerStudentAccount('student', {
+      matricNumber: 'ENG/COE/2025/020',
+      fullName: 'David Ogunbiyi',
+      password: 'ValidTenCharPassword!',
+    });
+    expect(noEmail.accountStatus).toBe('approved');
+    expect(noEmail.user.email).toBe('david.ogunbiyi@nuesa.edu.ng');
   });
 
-  // 4. Duplicate account prevention (matric & email)
-  it('prevents duplicate student accounts by matriculation number or email address', async () => {
+  // 4. Duplicate account prevention (matric, email, and concurrent requests)
+  it('prevents duplicate student accounts by matriculation number, email address, or concurrent requests', async () => {
     const { engine } = setupClaimedEngine();
-    await engine.registerStudentAccount('student', {
-      matricNumber: 'ENG/CIE/2023/009',
-      email: 'unique.zainab@yahoo.com',
-      password: 'StrongPassword#1',
-    });
+    const [r1, r2] = await Promise.allSettled([
+      engine.registerStudentAccount('student', {
+        matricNumber: 'ENG/CIE/2023/009',
+        fullName: 'Zainab Lawal',
+        email: 'unique.zainab@yahoo.com',
+        password: 'StrongPassword#1',
+      }),
+      engine.registerStudentAccount('student', {
+        matricNumber: 'eng/cie/2023/009',
+        fullName: 'Zainab Lawal',
+        email: 'second.zainab@yahoo.com',
+        password: 'StrongPassword#1',
+      }),
+    ]);
+    const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+    const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+    expect(fulfilled.length).toBe(1);
+    expect(rejected.length).toBe(1);
 
     await expect(
       engine.registerStudentAccount('student', {
         matricNumber: 'ENG/CIE/2023/009',
+        fullName: 'Zainab Lawal',
         email: 'another.email@outlook.com',
         password: 'StrongPassword#1',
       })
@@ -168,28 +219,35 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     await expect(
       engine.registerStudentAccount('student', {
         matricNumber: 'ENG/CHE/2023/010',
+        fullName: 'Emeka Nwankwo',
         email: 'unique.zainab@yahoo.com',
         password: 'StrongPassword#1',
       })
     ).rejects.toThrow(/already|in use/i);
   });
 
-  // 5. Smart register matching (exact_match vs discrepancy_flagged)
-  it('flags discrepancies when self-reported registration details differ from official register without overwriting it', async () => {
+  // 5. Public registration strictly rejects mismatched names and cannot modify official records
+  it('rejects mismatched full names on registration and never overwrites official register records', async () => {
     const { engine } = setupClaimedEngine();
+    await expect(
+      engine.registerStudentAccount('student', {
+        matricNumber: 'ENG/CIE/2023/009',
+        fullName: 'Different Name Entirely',
+        email: 'zainab.personal@gmail.com',
+        password: 'StrongPassword#1',
+        academicLevel: 500,
+      })
+    ).rejects.toThrow('Student details could not be verified. Please check your full name and matriculation number.');
+
+    // Register with matching official name — level stays official 300
     const res = await engine.registerStudentAccount('student', {
       matricNumber: 'ENG/CIE/2023/009',
-      email: 'zainab.personal@gmail.com',
+      fullName: 'Zainab Lawal',
       password: 'StrongPassword#1',
-      fullName: 'Different Name Entirely',
       academicLevel: 500,
     });
-    expect(res.registerMatchStatus).toBe('discrepancy_flagged');
-    expect(res.discrepancies.length).toBeGreaterThanOrEqual(2);
-
-    // Confirm official register remains untouched
     const portal = engine.getStudentPortalState(res.user.id, 'elec_2026');
-    expect(portal.student.fullName).not.toBe('Different Name Entirely');
+    expect(portal.student.fullName).toBe('Zainab Lawal');
     expect(portal.student.academicLevel).toBe(300);
   });
 
@@ -198,6 +256,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     const { engine, chair } = setupClaimedEngine();
     const reg = await engine.registerStudentAccount('student', {
       matricNumber: 'ENG/CIE/2023/009',
+      fullName: 'Zainab Lawal',
       email: 'zainab.corr@gmail.com',
       password: 'StrongPassword#1',
     });
@@ -252,13 +311,13 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
 
     const reg = await engine.registerStudentAccount('student', {
       matricNumber: 'ENG/CIE/2023/009',
+      fullName: 'Zainab Lawal',
       email: 'zainab.flow@gmail.com',
       password: 'StrongPassword#1',
     });
 
-    // Pending student blocked
-    expect(engine.evaluateElectionAccess(reg.user.id, 'elec_2026').allowed).toBe(false);
-    expect(() => engine.issueAnonymousBallotAuthorization(reg.user.id, 'elec_2026')).toThrow();
+    // Auto-activated student can vote immediately when voting is open
+    expect(engine.evaluateElectionAccess(reg.user.id, 'elec_2026').allowed).toBe(true);
 
     // Reject without reason blocked
     await expect(
@@ -338,6 +397,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     const { engine } = setupClaimedEngine();
     await engine.registerStudentAccount('student', {
       matricNumber: 'ENG/CIE/2023/009',
+      fullName: 'Zainab Lawal',
       email: 'zainab.auth@gmail.com',
       password: 'CorrectPassword#2026',
     });
@@ -349,7 +409,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(ok.matricNumber).toBe('ENG/CIE/2023/009');
 
     const okByMatric = engine.loginStudentWithPassword('student', {
-      matricNumber: 'ENG/CIE/2023/009',
+      matricNumber: '  eng/cie/2023/009 ',
       password: 'CorrectPassword#2026',
     });
     expect(okByMatric.email).toBe('zainab.auth@gmail.com');
@@ -357,10 +417,10 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     for (let i = 0; i < 5; i++) {
       expect(() =>
         engine.loginStudentWithPassword('student', {
-          email: 'zainab.auth@gmail.com',
+          matricNumber: 'ENG/CIE/2023/009',
           password: 'WrongPassword!',
         })
-      ).toThrow(/invalid matriculation number, email address, or password/i);
+      ).toThrow('Invalid matriculation number or password.');
     }
 
     // 6th attempt returns rate-limit lockout (429) even with correct password
@@ -377,6 +437,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     const { engine } = setupClaimedEngine();
     const reg = await engine.registerStudentAccount('student', {
       matricNumber: 'ENG/CHE/2023/010',
+      fullName: 'Emeka Nwankwo',
       email: 'owner.test@gmail.com',
       password: 'InitialPassword#1',
     });
@@ -1035,22 +1096,15 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
         })
       ).rejects.toMatchObject({ statusCode: 503 });
 
-      // Core registration, approval, and login still succeed without Termii
+      // Core registration and login succeed automatically without Termii SMS
       const reg = await engine.registerStudentAccount('student', {
-        matricNumber: 'ENG/COE/2023/0077',
+        matricNumber: 'ENG/CIE/2021/021',
+        fullName: 'Babatunde Ajayi',
         email: 'nosms.student@gmail.com',
         password: 'StrongPassword#2026',
         phone: '+2348055544433',
-        fullName: 'No SMS Student',
-        departmentId: 'dept_coe',
-        academicLevel: 300,
       });
-      expect(reg.accountStatus).toBe('pending_admin_approval');
-
-      await engine.adminReviewStudentAccount(chair, reg.user.id, {
-        action: 'approve',
-        reason: 'Verified against official departmental list.',
-      });
+      expect(reg.accountStatus).toBe('approved');
       await new Promise((r) => setTimeout(r, 20));
 
       const notes = engine.getNotifications(chair);
@@ -1058,7 +1112,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       expect(anySentSms.length).toBe(0);
 
       const session = engine.loginStudentWithPassword('student', {
-        email: 'nosms.student@gmail.com',
+        matricNumber: 'ENG/CIE/2021/021',
         password: 'StrongPassword#2026',
       });
       expect(session.accountStatus).toBe('approved');
@@ -1460,5 +1514,251 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     const restored = new ElectionEngine();
     restored.importSnapshot(snap);
     expect(restored.getPublicOverview().activeElection?.settings.maxCandidatePhotoKb).toBe(10240);
+  });
+
+  // 31. Admin approving a candidate immediately publishes their profile to the public Candidates page
+  it('immediately publishes approved candidate profiles to the public Candidates directory', async () => {
+    const { engine, chair } = setupClaimedEngine();
+    const stu = await engine.registerStudentAccount('student', {
+      matricNumber: 'ENG/MEE/2021/022',
+      fullName: 'Chidinma Umeh',
+      email: 'chidinma.umeh.test@gmail.com',
+      password: 'CandidatePass#2026',
+    });
+
+    const positions = engine.getPublicOverview().positions;
+    const targetPos = positions[0];
+    expect(targetPos).toBeDefined();
+
+    const app = await engine.upsertCandidateApplication(stu.user.id, {
+      electionId: 'elec_2026',
+      positionId: targetPos.id,
+      matricNumber: 'ENG/MEE/2021/022',
+      phone: '+2348031000022',
+      email: 'chidinma.umeh.test@gmail.com',
+      biography: 'Mechanical Engineering final-year student focused on lab access, mentorship, and transparent representation.',
+      manifestoSummary: 'Expand workshop hours, modernize student feedback loops, and publish transparent budgets.',
+      manifestoFull: 'I will advocate for improved engineering workshop resources, timely exam feedback, transparent departmental budgets, and cross-level academic mentorship across all participating departments.',
+      proposedPlans: ['Improve workshop access', 'Transparent student budget', 'Academic mentorship'],
+      leadershipExperience: 'Class representative (300L & 400L) and faculty laboratory committee member.',
+      declarationAccepted: true,
+      submitNow: true,
+    });
+
+    // Not visible publicly before approval
+    expect(engine.getPublicCandidates({ electionId: 'elec_2026' }).some((c) => c.displayName === 'Chidinma Umeh')).toBe(false);
+
+    // Approve candidate -> immediately visible on public Candidates directory
+    await engine.reviewCandidateApplication(chair, app.id, {
+      action: 'approved',
+      reason: 'Cleared by electoral committee.',
+      overrideLock: false,
+    });
+
+    const pubAfter = engine.getPublicCandidates({ electionId: 'elec_2026' });
+    const published = pubAfter.find((c) => c.displayName === 'Chidinma Umeh');
+    expect(published).toBeDefined();
+    expect(published?.positionId).toBe(targetPos.id);
+  });
+
+  // 32. Registration failure statistics & duplicate matriculation CSV reports
+  it('records registration failure statistics (masked) and duplicate matriculation CSV reports without exposing PII', () => {
+    const { engine, chair, regOfficer } = setupClaimedEngine();
+
+    expect(() =>
+      engine.verifyStudentForRegistration({
+        fullName: 'Ghost Student',
+        matricNumber: 'ENG/COE/2099/888',
+      })
+    ).toThrow('Student details could not be verified. Please check your full name and matriculation number.');
+
+    expect(() =>
+      engine.verifyStudentForRegistration({
+        fullName: 'Wrong Name',
+        matricNumber: 'ENG/CIE/2023/009',
+      })
+    ).toThrow('Student details could not be verified. Please check your full name and matriculation number.');
+
+    const csv = [
+      'full_name,matric_number,department_code,academic_level',
+      'Zainab Lawal,ENG/CIE/2023/009,CIE,300',
+      'Dup A,ENG/COE/2025/777,COE,200',
+      'Dup B,ENG/COE/2025/777,COE,200',
+    ].join('\n');
+    const preview = engine.previewStudentCsv(regOfficer, csv);
+    expect(preview.invalidCount).toBeGreaterThanOrEqual(2);
+
+    const dash = engine.getAdminStudentVerificationDashboard(chair, 'elec_2026');
+    expect(dash.registrationFailureStats.totalFailures).toBeGreaterThanOrEqual(2);
+    expect(dash.registrationFailureStats.byReason.not_found).toBeGreaterThanOrEqual(1);
+    expect(dash.registrationFailureStats.byReason.name_mismatch).toBeGreaterThanOrEqual(1);
+    expect(dash.duplicateMatricReports.length).toBeGreaterThanOrEqual(2);
+    // Ensure raw matric is masked in failure log
+    expect(
+      dash.registrationFailureStats.recent.every((r) => r.maskedMatric.includes('*'))
+    ).toBe(true);
+    // Ensure dashboard never exposes password hashes
+    expect(JSON.stringify(dash)).not.toContain('passwordHash');
+  });
+
+  // 33. Official student register import against the real attached 275-row CSV
+  it('validates all 275 rows of the attached Engineering CSV, maps existing departments, supports sample-batch import, and skips duplicates without overwriting', async () => {
+    const fsMod = await import('node:fs');
+    const pathMod = await import('node:path');
+    const {
+      buildInvalidRowsCsv,
+      buildStudentRegisterImportPreview,
+      parseRegisterFileToMatrix,
+    } = await import('../src/server/studentRegisterImport.ts');
+    const { InMemoryTransactionalVotingStore } = await import(
+      '../src/server/providers/votingStore.ts'
+    );
+
+    const { engine, superAdmin, regOfficer, candidateOfficer, techOfficer, resultsOfficer } =
+      setupClaimedEngine();
+    const db = new InMemoryTransactionalVotingStore();
+    engine.setNormalizedVotingBackend(db);
+
+    // RBAC: unauthorized officers cannot access register departments or commit imports
+    for (const officer of [candidateOfficer, techOfficer, resultsOfficer]) {
+      expect(() => engine.getRegisterDepartments(officer)).toThrow(/forbidden/i);
+    }
+
+    const csvPath = pathMod.resolve(
+      process.cwd(),
+      'public/assets/aistudio/faculty_of_engineering_students__1__fee9f374.csv'
+    );
+    const csvText = fsMod.readFileSync(csvPath, 'utf8');
+    const { fileType, matrix } = await parseRegisterFileToMatrix({
+      fileName: 'faculty_of_engineering_students__1__fee9f374.csv',
+      csvText,
+    });
+    expect(fileType).toBe('csv');
+    expect(matrix.length).toBe(276); // header + 275 rows
+
+    const departments = engine.getRegisterDepartments(superAdmin);
+    const preview = buildStudentRegisterImportPreview({
+      fileName: 'faculty_of_engineering_students__1__fee9f374.csv',
+      fileType,
+      matrix,
+      departments,
+      existingMatrics: engine.getExistingStudentMatricsNormalized(),
+      supabaseChecked: true,
+    });
+
+    expect(preview.missingRequiredColumns).toEqual([]);
+    expect(preview.totalRows).toBe(275);
+    expect(preview.validCount).toBe(275);
+    expect(preview.rejectedCount).toBe(0);
+
+    // Every uploaded department maps strictly to an existing DEPT-VOTE department ID
+    expect(preview.departmentMappings.length).toBe(5);
+    expect(preview.departmentMappings.every((m) => m.mapped && m.departmentId !== null)).toBe(true);
+    const mechMap = preview.departmentMappings.find((m) => m.uploadedName === 'Mechanical Engineering');
+    const civilMap = preview.departmentMappings.find((m) => m.uploadedName === 'Civil Engineering');
+    expect(mechMap?.departmentId).toBe('dept_mee');
+    expect(mechMap?.departmentCode).toBe('MEE');
+    expect(mechMap?.note).toContain('MCE');
+    expect(civilMap?.departmentId).toBe('dept_cve');
+    expect(civilMap?.departmentCode).toBe('CIE');
+    expect(civilMap?.note).toContain('CVE');
+
+    // Department-scoped officer (dept_cpe) cannot import non-CPE rows (e.g. Agricultural Engineering)
+    const ageOnlyRow = preview.rows.find((r) => r.departmentId === 'dept_age')!;
+    const scopedAttempt = await engine.commitOfficialRegisterImport(regOfficer, {
+      fileName: 'faculty_of_engineering_students__1__fee9f374.csv',
+      rows: [ageOnlyRow],
+    });
+    expect(scopedAttempt.importedCount).toBe(0);
+    expect(scopedAttempt.rejectedCount).toBe(1);
+
+    // Step 1: Test sample import (first 5 valid rows) as faculty-wide Super Admin
+    const sampleRes = await engine.commitOfficialRegisterImport(superAdmin, {
+      fileName: 'faculty_of_engineering_students__1__fee9f374.csv',
+      rows: preview.rows,
+      sampleLimit: 5,
+    });
+    expect(sampleRes.importedCount).toBe(5);
+    expect(sampleRes.supabaseSynced).toBe(true);
+    expect(sampleRes.auditLogId).toBeTruthy();
+
+    // Verify re-preview detects the 5 imported rows as existing duplicates (no silent overwrite)
+    const existingAfterSample = engine.getExistingStudentMatricsNormalized();
+    for (const m of await db.listExistingStudentMatrics()) existingAfterSample.add(m);
+    const rePreview = buildStudentRegisterImportPreview({
+      fileName: 'faculty_of_engineering_students__1__fee9f374.csv',
+      fileType,
+      matrix,
+      departments,
+      existingMatrics: existingAfterSample,
+      supabaseChecked: true,
+    });
+    expect(rePreview.duplicateExistingCount).toBe(5);
+    expect(rePreview.validCount).toBe(270);
+
+    // Step 2: Confirm full import of remaining 270 rows
+    const fullRes = await engine.commitOfficialRegisterImport(superAdmin, {
+      fileName: 'faculty_of_engineering_students__1__fee9f374.csv',
+      rows: rePreview.rows,
+      sampleLimit: null,
+    });
+    expect(fullRes.importedCount).toBe(270);
+    expect(fullRes.skippedDuplicatesCount).toBe(5);
+    expect(fullRes.rejectedCount).toBe(0);
+    expect(buildInvalidRowsCsv(rePreview.rows)).toContain('ENG/AGE/25/001');
+  });
+
+  // 34. Excel (.xlsx) parsing, invalid row rejection, unmapped dept, level 600 check, and CSV formula protection
+  it('parses .xlsx files, flags unmapped departments/duplicates/level 600/missing fields, and neutralizes CSV formula injection', async () => {
+    const ExcelJS = (await import('exceljs')).default;
+    const {
+      buildInvalidRowsCsv,
+      buildStudentRegisterImportPreview,
+      parseRegisterFileToMatrix,
+    } = await import('../src/server/studentRegisterImport.ts');
+
+    const { engine, regOfficer } = setupClaimedEngine();
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Students');
+    sheet.addRow(['Department', 'Level', 'S/N', 'Matriculation Number', 'Student Name']);
+    sheet.addRow(['Computer Engineering', '200 Level', 1, 'ENG/COE/24/901', 'VALID, Student One']);
+    sheet.addRow(['Computer Engineering', '200 Level', 2, 'ENG/COE/24/901', 'DUPLICATE, Student One']);
+    sheet.addRow(['Unknown Engineering', '300 Level', 3, 'ENG/UNK/23/902', 'UNMAPPED, Student Two']);
+    sheet.addRow(['Civil Engineering', '600 Level', 4, 'ENG/CVE/22/903', 'BADLEVEL, Student Three']);
+    sheet.addRow(['Chemical Engineering', '100 Level', 5, '', '=CMD("calc")']);
+
+    const xlsxBuffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const parsed = await parseRegisterFileToMatrix({
+      fileName: 'sample.xlsx',
+      fileBase64: xlsxBuffer.toString('base64'),
+    });
+    expect(parsed.fileType).toBe('xlsx');
+
+    const preview = buildStudentRegisterImportPreview({
+      fileName: 'sample.xlsx',
+      fileType: 'xlsx',
+      matrix: parsed.matrix,
+      departments: engine.getRegisterDepartments(regOfficer),
+      existingMatrics: engine.getExistingStudentMatricsNormalized(),
+      supabaseChecked: false,
+    });
+    expect(preview.totalRows).toBe(5);
+    expect(preview.validCount).toBe(1);
+    expect(preview.duplicateInFileCount).toBe(1);
+    expect(preview.rejectedCount).toBe(3);
+
+    const invalidCsv = buildInvalidRowsCsv(preview.rows);
+    expect(invalidCsv).toContain("'=CMD");
+    expect(invalidCsv).toContain('could not be mapped');
+    expect(invalidCsv).toContain('dv_students schema constraint');
+    expect(invalidCsv).toContain('Missing matriculation number');
+
+    // Spoofed .xlsx binary rejected
+    await expect(
+      parseRegisterFileToMatrix({
+        fileName: 'evil.xlsx',
+        fileBase64: Buffer.from('not a real zip').toString('base64'),
+      })
+    ).rejects.toThrow(/valid \.xlsx/i);
   });
 });

@@ -207,7 +207,7 @@ export function AdminCandidatesModule({
       setInternalNoteText('');
       onFlash(
         action === 'approved'
-          ? `Approved ${res.application.applicationReference}. Use Publish to make it publicly visible.`
+          ? `Approved and published ${res.application.fullName} (${res.application.applicationReference}) to the Candidates page.`
           : `Updated ${res.application.applicationReference} -> ${action.replace(/_/g, ' ')}.`
       );
       await Promise.all([loadQueue(), onRefreshDashboard()]);
@@ -599,7 +599,7 @@ export function AdminCandidatesModule({
             <div>
               <h2 className="text-base font-bold text-[#242424]">Official Candidate Publication & Locking</h2>
               <p className="text-xs text-[#5C5C58] mt-0.5">
-                Approval and public publication are separate operations. Locking preserves an immutable SHA-256 snapshot of the final approved list.
+                Approving a candidate publishes their profile immediately to the public Candidates page. Locking preserves an immutable SHA-256 snapshot of the final approved list.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -1045,7 +1045,7 @@ export function AdminCandidatesModule({
                           onClick={() => setPendingConfirm('approved')}
                           className="px-3.5 py-2 font-semibold text-white bg-[#25A937] rounded-md cursor-pointer"
                         >
-                          Approve (Unpublished)
+                          Approve &amp; Publish
                         </button>
                         <button
                           type="button"

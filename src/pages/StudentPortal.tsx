@@ -353,24 +353,16 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
 
             {/* TAB: OVERVIEW */}
             {tab === 'overview' && (
-              <div
-                className={
-                  state.account.discrepancies.length > 0
-                    ? 'grid grid-cols-1 lg:grid-cols-2 gap-6 items-start'
-                    : 'max-w-3xl'
-                }
-              >
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
                 {/* Read-Only Official Register Details */}
                 <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h2 className="text-sm font-bold text-[#242424]">
-                        Official Student Register Record
-                      </h2>
-                      <p className="text-[11px] text-[#5C5C58] mt-0.5">
-                        Authoritative faculty data (read-only). Submit a correction request if any detail is inaccurate.
-                      </p>
-                    </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-[#242424]">
+                      Student Profile &amp; Official Register Record
+                    </h2>
+                    <p className="text-[11px] text-[#5C5C58] mt-0.5">
+                      Verified from the official faculty student register (read-only).
+                    </p>
                   </div>
                   <dl className="divide-y divide-[#E5E5E2] text-xs">
                     {[
@@ -383,8 +375,7 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                       ['Academic Level', `${state.student.academicLevel} Level`],
                       ['Academic Session', state.student.academicSession || state.election.academicSession],
                       ['Academic Standing', (state.student.studentStatus || 'active').toUpperCase()],
-                      ['Registered Email', state.account.email],
-                      ['Registered Phone', state.account.phone || 'Not provided'],
+                      ['Recovery Email', state.account.email || 'Not provided'],
                     ].map(([k, v]) => (
                       <div key={k} className="py-2.5 flex items-center justify-between gap-3">
                         <dt className="text-[#5C5C58]">{k}</dt>
@@ -397,21 +388,106 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                     onClick={() => setTab('corrections')}
                     className="text-xs font-semibold text-[#E7742B] hover:underline cursor-pointer"
                   >
-                    Spot an error? Submit an Official Register Correction Request →
+                    Spot an error? Submit a Register Correction Request →
                   </button>
                 </div>
 
-                {state.account.discrepancies.length > 0 && (
-                  <div className="p-5 bg-[#FFFBEB] border border-[#D97706]/40 rounded-lg text-xs space-y-2">
-                    <p className="font-bold text-[#92400E]">Flagged Registration Differences</p>
-                    {state.account.discrepancies.map((d, idx) => (
-                      <p key={idx} className="text-[#92400E]">
-                        • <strong className="uppercase">{d.field.replace(/_/g, ' ')}</strong>:{' '}
-                        {d.note}
-                      </p>
-                    ))}
+                <div className="space-y-4">
+                  {/* Participation / Voting Access Card */}
+                  <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-3">
+                    <h2 className="text-sm font-bold text-[#242424]">
+                      Voting Instructions &amp; Access
+                    </h2>
+                    <ol className="text-xs text-[#5C5C58] space-y-1.5 list-decimal list-inside leading-relaxed">
+                      <li>Review approved candidates and manifestos on the Candidates page.</li>
+                      <li>When an eligible election is open, open the anonymous ballot booth below.</li>
+                      <li>Select one choice per position, review carefully, and submit once.</li>
+                      <li>Keep your confirmation receipt — your ballot selections stay completely anonymous.</li>
+                    </ol>
+
+                    <div className="flex flex-wrap gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate({ page: 'candidates' })}
+                        className="px-3.5 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
+                      >
+                        View Candidates
+                      </button>
+                      {state.voting.hasVoted || submittedReceipt ? (
+                        <button
+                          type="button"
+                          onClick={() => setTab('ballot')}
+                          className="px-3.5 py-2 text-xs font-semibold text-[#1E822C] bg-[#F0FDF4] border border-[#25A937] rounded-md cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          View Participation Receipt
+                        </button>
+                      ) : state.accessCheck.allowed ? (
+                        <button
+                          type="button"
+                          onClick={() => setTab('ballot')}
+                          className="px-4 py-2 text-xs font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <Vote className="w-3.5 h-3.5" />
+                          Enter Anonymous Ballot Booth
+                        </button>
+                      ) : (
+                        <span className="px-3 py-2 text-xs text-[#5C5C58] bg-[#F7F7F5] border border-[#E5E5E2] rounded-md">
+                          Voting currently unavailable
+                        </span>
+                      )}
+                    </div>
                   </div>
-                )}
+
+                  {/* Available Elections */}
+                  {state.availableElections && state.availableElections.length > 0 && (
+                    <div className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-3">
+                      <h2 className="text-sm font-bold text-[#242424]">Available Elections</h2>
+                      <div className="space-y-2.5">
+                        {state.availableElections.map((el) => (
+                          <div
+                            key={el.id}
+                            className="p-3 border border-[#E5E5E2] rounded-md bg-[#FAFAF8] text-xs space-y-1"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="font-bold text-[#242424]">{el.title}</p>
+                              <span className="uppercase font-mono text-[10px] px-2 py-0.5 rounded border border-[#E5E5E2] bg-white text-[#5C5C58] shrink-0">
+                                {el.status.replace(/_/g, ' ')}
+                              </span>
+                            </div>
+                            <p className="text-[#5C5C58]">
+                              {el.academicSession} · {el.candidateCount} candidate(s) ·{' '}
+                              <span className="capitalize">
+                                {el.eligibilityStatus.replace(/_/g, ' ')}
+                              </span>
+                            </p>
+                            <p className="text-[11px] font-semibold">
+                              {el.hasVoted ? (
+                                <span className="text-[#1E822C]">Vote Submitted</span>
+                              ) : el.allowed ? (
+                                <span className="text-[#E7742B]">Open — Ready to Vote</span>
+                              ) : (
+                                <span className="text-[#5C5C58]">Not open for voting</span>
+                              )}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {state.account.discrepancies.length > 0 && (
+                    <div className="p-4 bg-[#FFFBEB] border border-[#D97706]/40 rounded-lg text-xs space-y-2">
+                      <p className="font-bold text-[#92400E]">Flagged Registration Differences</p>
+                      {state.account.discrepancies.map((d, idx) => (
+                        <p key={idx} className="text-[#92400E]">
+                          • <strong className="uppercase">{d.field.replace(/_/g, ' ')}</strong>:{' '}
+                          {d.note}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
