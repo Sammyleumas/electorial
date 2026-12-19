@@ -236,6 +236,20 @@ function mapRpcError(err: { code?: string; message?: string }): NormalizedStoreE
       'invalid_ballot'
     );
   }
+  if (err.code === '23502') {
+    return new NormalizedStoreError(
+      'Required account record data is missing in the database schema. Please contact the Election Committee.',
+      400,
+      'not_null_violation'
+    );
+  }
+  if (err.code === '23503') {
+    return new NormalizedStoreError(
+      'Official student record link could not be verified in the database. Please verify your matriculation number again.',
+      400,
+      'foreign_key_violation'
+    );
+  }
   if (err.code === '42501') {
     return new NormalizedStoreError(
       'Accepted ballot records are immutable and cannot be modified or deleted.',
@@ -251,6 +265,12 @@ function mapRpcError(err: { code?: string; message?: string }): NormalizedStoreE
  */
 export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
   private schemaAvailable: boolean | null = null;
+  private emailNotNullFallback = false;
+
+  private placeholderEmailFor(studentId: string): string {
+    const safeId = studentId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+    return `${safeId}@no-email.dept-vote.local`;
+  }
 
   async probeReady(): Promise<boolean> {
     if (!isSupabaseConfigured() || !isNormalizedDbEnabled()) return false;
@@ -283,6 +303,11 @@ export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
     if (error) {
       if (isSchemaMissingError(error)) {
         this.schemaAvailable = false;
+        return;
+      }
+      // Preserve existing official register records if matric_number already exists under another id
+      if (error.code === '23505') {
+        console.warn(`[DEPT-VOTE Persistence] Skipping student upsert conflict: ${error.message}`);
         return;
       }
       throw mapRpcError(error);
@@ -381,12 +406,54 @@ export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
     if (!rows.length) return;
     const client = getSupabaseAdminClient();
     if (!client) return;
-    const { error } = await client
+    const normalizeRows = (usePlaceholder: boolean): NormalizedStudentAccountRow[] =>
+      rows.map((r) => {
+        const cleaned = typeof r.email === 'string' ? r.email.trim().toLowerCase() : '';
+        return {
+          ...r,
+          email: cleaned ? cleaned : usePlaceholder ? this.placeholderEmailFor(r.student_id) : null,
+        };
+      });
+
+    let { error } = await client
       .from('dv_student_accounts')
-      .upsert(rows, { onConflict: 'id' });
+      .upsert(normalizeRows(this.emailNotNullFallback), { onConflict: 'id' });
+
+    // Migration 012 had `email TEXT NOT NULL UNIQUE` before Migration 014 made it nullable.
+    // Automatically satisfy NOT NULL + UNIQUE with an internal unique placeholder when needed.
+    if (
+      error &&
+      !this.emailNotNullFallback &&
+      error.code === '23502' &&
+      /email/i.test(error.message ?? '')
+    ) {
+      this.emailNotNullFallback = true;
+      console.warn(
+        '[DEPT-VOTE Persistence] dv_student_accounts.email is NOT NULL (migration 014 not yet applied); using internal unique placeholder for email-less accounts.'
+      );
+      const retry = await client
+        .from('dv_student_accounts')
+        .upsert(normalizeRows(true), { onConflict: 'id' });
+      error = retry.error;
+    }
+
     if (error) {
       if (isSchemaMissingError(error)) {
         this.schemaAvailable = false;
+        return;
+      }
+      // If a stale row with the same student_id already exists under a different account id,
+      // update password/status by student_id safely rather than crashing with 500/23505.
+      if (error.code === '23505' && /student_id/i.test(error.message ?? '')) {
+        const fallbackRows = normalizeRows(this.emailNotNullFallback);
+        for (const r of fallbackRows) {
+          const { id: _ignoredId, ...updatable } = r;
+          const { error: updErr } = await client
+            .from('dv_student_accounts')
+            .update(updatable)
+            .eq('student_id', r.student_id);
+          if (updErr) throw mapRpcError(updErr);
+        }
         return;
       }
       throw mapRpcError(error);

@@ -180,8 +180,16 @@ export function LiveResultsBarGraphs({
     async (isManual = false) => {
       if (isManual) setRefreshing(true);
       try {
-        const res = await apiFetch<{ report: LiveElectionResultsReport }>(endpoint);
-        setReport(res.report);
+        const res = await apiFetch<{
+          report?: LiveElectionResultsReport;
+          live?: LiveElectionResultsReport;
+        }>(endpoint);
+        const nextReport = res.report ?? res.live ?? null;
+        if (!nextReport) {
+          setError('Unable to load live voting results. Please tap Refresh Results.');
+          return;
+        }
+        setReport(nextReport);
         setError(null);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load live voting results.');

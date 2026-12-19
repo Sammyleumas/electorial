@@ -2905,9 +2905,9 @@ export class ElectionEngine {
       let receiptCode = generateReceiptCode();
 
       if (this.normalizedVotingStore) {
-        await this.syncNormalizedIdentityAndEligibility(student.id);
         let dbResult;
         try {
+          await this.syncNormalizedIdentityAndEligibility(student.id);
           dbResult = await this.normalizedVotingStore.submitBallotAtomic({
             electionId: election.id,
             studentId: student.id,
@@ -6621,6 +6621,8 @@ export class ElectionEngine {
         registeredAt: nowIso,
         updatedAt: nowIso,
       };
+      const prevEligLen = this.electionEligibilities.length;
+      const prevAccrLen = this.accreditations.length;
       this.studentAccounts.push(account);
 
       // Ensure election eligibility is synchronized across active elections for this verified student
@@ -6635,9 +6637,20 @@ export class ElectionEngine {
         }
       }
 
-      // Sync ONLY the new account and eligibility — never overwrite the official dv_students record
+      // Sync ONLY the new account and eligibility — never overwrite the official dv_students record.
+      // Roll back in-memory mutations if persistence fails so no ghost account remains.
       if (this.normalizedVotingStore) {
-        await this.syncNormalizedIdentityAndEligibility(official.id, { skipStudentUpsert: true });
+        try {
+          await this.syncNormalizedIdentityAndEligibility(official.id, { skipStudentUpsert: true });
+        } catch (err) {
+          this.studentAccounts = this.studentAccounts.filter((a) => a.id !== account.id);
+          this.electionEligibilities.length = prevEligLen;
+          this.accreditations.length = prevAccrLen;
+          if (err instanceof NormalizedStoreError) {
+            throw new DomainError(err.message, err.statusCode);
+          }
+          throw err;
+        }
       }
 
       this.appendApprovalHistory({
@@ -7512,20 +7525,35 @@ export class ElectionEngine {
     unavailablePositions: UnavailableBallotPosition[];
   }> {
     if (this.normalizedVotingStore) {
-      await this.syncNormalizedIdentityAndEligibility(studentId);
-      const alreadyVoted = await this.normalizedVotingStore.hasStudentVoted(electionId, studentId);
-      if (alreadyVoted) {
-        throw new DomainError('You have already submitted your ballot for this election.', 409);
+      try {
+        await this.syncNormalizedIdentityAndEligibility(studentId, { skipStudentUpsert: true });
+        const alreadyVoted = await this.normalizedVotingStore.hasStudentVoted(electionId, studentId);
+        if (alreadyVoted) {
+          throw new DomainError('You have already submitted your ballot for this election.', 409);
+        }
+      } catch (err) {
+        if (err instanceof DomainError) throw err;
+        if (err instanceof NormalizedStoreError) {
+          throw new DomainError(err.message, err.statusCode);
+        }
+        throw err;
       }
     }
     const issued = this.issueAnonymousBallotAuthorization(studentId, electionId);
     if (this.normalizedVotingStore) {
-      await this.normalizedVotingStore.saveBallotAuthorization({
-        tokenHash: hashOpaqueToken(issued.authorizationToken),
-        electionId,
-        studentId,
-        expiresAt: issued.expiresAt,
-      });
+      try {
+        await this.normalizedVotingStore.saveBallotAuthorization({
+          tokenHash: hashOpaqueToken(issued.authorizationToken),
+          electionId,
+          studentId,
+          expiresAt: issued.expiresAt,
+        });
+      } catch (err) {
+        if (err instanceof NormalizedStoreError) {
+          throw new DomainError(err.message, err.statusCode);
+        }
+        throw err;
+      }
     }
     return issued;
   }

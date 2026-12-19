@@ -1557,7 +1557,7 @@ export function createApp() {
           req.sessionUser!,
           electionId
         );
-        res.json({ live });
+        res.json({ report: live, live });
       } catch (err) {
         handleError(res, err);
       }
@@ -1578,7 +1578,7 @@ export function createApp() {
           req.sessionUser!,
           electionId
         );
-        res.json({ live });
+        res.json({ report: live, live });
       } catch (err) {
         handleError(res, err);
       }
