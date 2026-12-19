@@ -2248,17 +2248,14 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       selections: buildSel(auth1.ballot, 'yes', 0),
     });
 
-    // Live results are visible to BOTH authenticated students and authorized admins while voting is open
-    const studentLive1 = await engine.getStudentLiveResultsAsync(v1Acc.user, 'elec_2026');
+    // STRICT ADMIN-ONLY: students can NEVER access live results while voting is open
+    expect(() => engine.getStudentLiveResults(v1Acc.user, 'elec_2026')).toThrow(/forbidden/i);
+    await expect(engine.getStudentLiveResultsAsync(v1Acc.user, 'elec_2026')).rejects.toThrow(/forbidden/i);
+
     const adminLive1 = await engine.getAdminLiveResultsAsync(resultsOfficer, 'elec_2026');
-    expect(studentLive1.positions).toEqual(adminLive1.positions);
     expect(adminLive1.totalSubmittedBallots).toBe(1);
     expect(adminLive1.reconciliationMatched).toBe(true);
     expect(adminLive1.totalRegistered).toBeGreaterThanOrEqual(3);
-    // Student live view omits admin-only fields and exposes ZERO PII
-    expect(studentLive1.totalRegistered).toBeUndefined();
-    expect(JSON.stringify(studentLive1)).not.toContain('ENG/MEE/2023/951');
-    expect(JSON.stringify(studentLive1)).not.toContain('Voter One');
     expect(JSON.stringify(adminLive1)).not.toContain('ENG/MEE/2023/951');
 
     // Unauthorized admin (registration officer) cannot access admin live results analytics
@@ -2269,10 +2266,8 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(() => engine.issueAnonymousBallotAuthorization(v2Check.student.id, 'elec_2026')).toThrow(
       /not currently open/i
     );
-    // Student live results remain gated when closed and unpublished
-    expect(() => engine.getStudentLiveResults(v1Acc.user, 'elec_2026')).toThrow(
-      /voting has closed/i
-    );
+    // Student live results remain strictly forbidden when closed
+    expect(() => engine.getStudentLiveResults(v1Acc.user, 'elec_2026')).toThrow(/forbidden/i);
 
     // Reopen voting -> prior ballots preserved, Voter 1 blocked from voting twice, Voter 2 can vote
     const reopened = engine.openVotingWindow(chair, 'elec_2026');
@@ -2292,21 +2287,19 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       selections: buildSel(auth2.ballot, 'no', 0),
     });
 
-    // Live results reflect updated counts & percentages accurately (1 YES / 1 NO = 50% / 50%)
-    const studentLive2 = await engine.getStudentLiveResultsAsync(v1Acc.user, 'elec_2026');
+    // Admin live results reflect updated counts & percentages accurately (1 YES / 1 NO = 50% / 50%)
     const adminLive2 = await engine.getAdminLiveResultsAsync(chair, 'elec_2026');
-    expect(studentLive2.positions).toEqual(adminLive2.positions);
     expect(adminLive2.totalSubmittedBallots).toBe(2);
     expect(adminLive2.reconciliationMatched).toBe(true);
     if (uncontestedPos) {
-      const unc = studentLive2.positions.find((p) => p.positionId === uncontestedPos.positionId);
+      const unc = adminLive2.positions.find((p) => p.positionId === uncontestedPos.positionId);
       expect(unc?.candidates[0].yesCount).toBe(1);
       expect(unc?.candidates[0].noCount).toBe(1);
       expect(unc?.candidates[0].yesPercentage).toBe(50);
       expect(unc?.candidates[0].noPercentage).toBe(50);
     }
     if (contestedPos) {
-      const con = studentLive2.positions.find((p) => p.positionId === contestedPos.positionId);
+      const con = adminLive2.positions.find((p) => p.positionId === contestedPos.positionId);
       expect(con?.totalValidSelections).toBe(2);
       expect(con?.candidates[0].voteCount).toBe(2);
       expect(con?.candidates[0].percentage).toBe(100);
@@ -2327,4 +2320,148 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(voteReopenAudit?.details).toContain('voting_closed');
     expect(voteReopenAudit?.details).toContain('voting_open');
   });
+
+  it('38. election reports (CSV/PDF audit, tie flag, review), notifications centre, announcements CRUD, and push fallback', async () => {
+    const { engine, chair, regOfficer } = setupClaimedEngine();
+
+    // Seed an eligible student account while registration is open
+    engine.registerStudentForTest({
+      id: 'stu_notif_981',
+      matricNumber: 'ENG/MEE/2023/981',
+      fullName: 'Official Notif Student',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_mee',
+      departmentCode: 'MEE',
+      departmentName: 'Mechanical Engineering',
+      academicLevel: 300,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: '',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+    const stuCheck = engine.verifyStudentForRegistration({ matricNumber: 'ENG/MEE/2023/981' });
+    const stuAcc = await engine.registerStudentAccount('student', {
+      matricNumber: stuCheck.student.matricNumber,
+      fullName: 'Notif Student',
+      departmentId: stuCheck.student.departmentId,
+      password: 'StrongPassword981!',
+      confirmPassword: 'StrongPassword981!',
+      verifiedStudentId: stuCheck.student.id,
+    });
+
+    // Trigger registration close/reopen & voting open/close lifecycle events
+    engine.closeRegistrationWindow(chair, 'elec_2026');
+    engine.openRegistrationWindow(chair, 'elec_2026');
+    engine.openVotingWindow(chair, 'elec_2026');
+    engine.closeVotingWindow(chair, 'elec_2026');
+
+    const studentFeed = engine.getUserNotifications(stuAcc.user);
+    const adminFeed = engine.getUserNotifications(chair);
+
+    // Automatic voting commencement notice exists for students
+    expect(studentFeed.notifications.some((n) => n.title.includes('VOTING HAS COMMENCED'))).toBe(true);
+    expect(studentFeed.notifications.some((n) => n.title.includes('REGISTRATION WINDOW CLOSED'))).toBe(true);
+    expect(studentFeed.notifications.some((n) => n.title.includes('REGISTRATION WINDOW REOPENED'))).toBe(true);
+    expect(studentFeed.notifications.some((n) => n.title.includes('VOTING WINDOW CLOSED'))).toBe(true);
+
+    // Admin-only "Election Results Ready for Review" MUST be hidden from students!
+    expect(adminFeed.notifications.some((n) => n.eventType === 'results_ready_for_review')).toBe(true);
+    expect(studentFeed.notifications.some((n) => n.eventType === 'results_ready_for_review')).toBe(false);
+
+    // Unread counts, mark single read, mark all read preserve announcements history
+    const initialUnread = studentFeed.unreadCount;
+    expect(initialUnread).toBeGreaterThanOrEqual(4);
+    const firstId = studentFeed.notifications[0].id;
+    const afterOne = engine.markNotificationRead(stuAcc.user, firstId);
+    expect(afterOne.unreadCount).toBe(initialUnread - 1);
+    const afterAll = engine.markAllNotificationsRead(stuAcc.user);
+    expect(afterAll.unreadCount).toBe(0);
+
+    // Announcements remain accessible even after notifications are marked read
+    const publicAnns = engine.listAnnouncementsForPublic();
+    expect(publicAnns.some((a) => a.title.includes('VOTING HAS COMMENCED'))).toBe(true);
+    expect(publicAnns.every((a) => a.audience !== 'admins')).toBe(true);
+
+    // Admin announcement CRUD: create, edit, pin, withdraw with audit log
+    const manual = engine.createAnnouncement(chair, {
+      electionId: 'elec_2026',
+      title: 'Important Accreditation Reminder',
+      category: 'important',
+      audience: 'all_students',
+      body: 'Please verify your department records ahead of the next announcement.',
+      isPinned: true,
+      publishNow: true,
+      actionRoute: '/student',
+    });
+    expect(engine.listAnnouncementsForPublic()[0].id).toBe(manual.id);
+    const updated = engine.updateAnnouncement(chair, manual.id, {
+      title: 'Updated Accreditation Reminder',
+      isPinned: false,
+    });
+    expect(updated.title).toBe('Updated Accreditation Reminder');
+    engine.withdrawAnnouncement(chair, manual.id, 'Superseded by final schedule notice.');
+    expect(engine.listAnnouncementsForPublic().some((a) => a.id === manual.id)).toBe(false);
+
+    // Scheduled announcement stays hidden until published
+    const futureIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const scheduled = engine.createAnnouncement(chair, {
+      electionId: 'elec_2026',
+      title: 'Scheduled Notice Tomorrow',
+      category: 'general',
+      audience: 'public',
+      body: 'This scheduled official notice will be published tomorrow.',
+      publishNow: false,
+      scheduledFor: futureIso,
+    });
+    expect(scheduled.status).toBe('scheduled');
+    expect(engine.listAnnouncementsForPublic().some((a) => a.id === scheduled.id)).toBe(false);
+
+    // Authoritative report & CSV/PDF audit logs & administrative review (zero PII)
+    await expect(engine.getElectionReportAsync(regOfficer, 'elec_2026')).rejects.toThrow(/forbidden/i);
+    const report = await engine.getElectionReportAsync(chair, 'elec_2026');
+    expect(report.electionStatus).toBe('voting_closed');
+    expect(report.published).toBe(false);
+    expect(JSON.stringify(report)).not.toContain('ENG/MEE/2023/981');
+
+    const review = engine.saveResultReview(chair, 'elec_2026', {
+      reviewStatus: 'under_review',
+      remarks: 'Reviewing tallies prior to committee declaration.',
+    });
+    expect(review.reviewStatus).toBe('under_review');
+
+    const csv = await engine.exportResultsCsvAsync(chair, 'elec_2026');
+    expect(csv).toContain('Election Name');
+    expect(csv).toContain('Voter Turnout Percentage (%)');
+    expect(csv).not.toContain('ENG/MEE/2023/981');
+
+    engine.recordPdfReportAudit(chair, 'elec_2026');
+    const logs = engine.getAdminAuditLogs(chair);
+    expect(logs.some((l) => l.action === 'report.csv_exported')).toBe(true);
+    expect(logs.some((l) => l.action === 'report.pdf_generated')).toBe(true);
+    expect(logs.some((l) => l.action === 'results.review_recorded')).toBe(true);
+    expect(logs.some((l) => l.action === 'announcement.withdrawn')).toBe(true);
+
+    // Web Push subscription saves & unsubscribes cleanly, falling back safely without VAPID keys
+    const pushInitial = engine.getPushStatus(stuAcc.user);
+    expect(pushInitial.subscribed).toBe(false);
+    const pushSaved = engine.savePushSubscription(stuAcc.user, {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/example-test-endpoint-001',
+      keys: {
+        p256dh: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+        auth: 'tBHItJI5svbpez7KI4CCXg',
+      },
+      userAgent: 'Android Chrome Test',
+    });
+    expect(pushSaved.subscribed).toBe(true);
+    expect(pushSaved.activeDevices).toBe(1);
+    const pushRemoved = engine.removePushSubscription(
+      stuAcc.user,
+      'https://fcm.googleapis.com/fcm/send/example-test-endpoint-001'
+    );
+    expect(pushRemoved.subscribed).toBe(false);
+    // In-app history preserved even after disabling push!
+    expect(engine.getUserNotifications(stuAcc.user).notifications.length).toBeGreaterThanOrEqual(4);
+  });
 });
+

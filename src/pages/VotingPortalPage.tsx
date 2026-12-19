@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CandidatePortrait, NuesaLogo } from '../components/Brand.tsx';
-import { LiveResultsBarGraphs } from '../components/LiveResultsBarGraphs.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch, formatDateTime } from '../lib/api.ts';
 import {
@@ -51,7 +50,6 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
   const submitGuardRef = useRef(false);
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const [receipt, setReceipt] = useState<VotingReceipt | null>(null);
-  const [resultsRefreshKey, setResultsRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const initializeVoting = useCallback(async () => {
@@ -160,7 +158,6 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
       setBallot([]);
       setSelections({});
       setShowFinalConfirm(false);
-      setResultsRefreshKey((k) => k + 1);
       setPhase('receipt');
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     } catch (err) {
@@ -657,20 +654,6 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
             </div>
           </div>
         )}
-
-        {/* LIVE VOTING RESULTS (visible to authenticated students while voting is open or published) */}
-        {portalState &&
-          (portalState.election.status === 'voting_open' ||
-            portalState.election.status === 'published') && (
-            <div className="pt-4 border-t border-[#E5E5E2]">
-              <LiveResultsBarGraphs
-                electionId={portalState.election.id}
-                mode="student"
-                refreshKey={resultsRefreshKey}
-                compact
-              />
-            </div>
-          )}
       </main>
 
       {/* FIRST CONFIRMATION DIALOG (Selection) */}

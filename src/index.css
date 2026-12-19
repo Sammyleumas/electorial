@@ -502,8 +502,24 @@ hr {
   .no-print {
     display: none !important;
   }
-  body {
+  body,
+  html {
     background: #FFFFFF !important;
-    color: #000000 !important;
+    color: #111111 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .print-exact {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .print-page-break {
+    break-before: page;
+    page-break-before: always;
   }
 }
+

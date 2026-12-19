@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { AdminAnnouncementsModule } from '../components/AdminAnnouncementsModule.tsx';
 import { AdminCandidatesModule } from '../components/AdminCandidatesModule.tsx';
 import { AdminCountdownControls } from '../components/AdminCountdownControls.tsx';
 import {
@@ -32,7 +33,9 @@ import { AdminRegistrationWindowControls } from '../components/AdminRegistration
 import { AdminVerificationModule } from '../components/AdminVerificationModule.tsx';
 import { AdminVotingWindowControls } from '../components/AdminVotingWindowControls.tsx';
 import { NuesaLogo, StatusText } from '../components/Brand.tsx';
+import { ElectionReportsModule } from '../components/ElectionReportsModule.tsx';
 import { LiveResultsBarGraphs } from '../components/LiveResultsBarGraphs.tsx';
+import { NotificationBell } from '../components/NotificationBell.tsx';
 import { OfficialResultCertificate } from '../components/OfficialResultCertificate.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch, downloadAuthenticatedCsv, formatDateTime } from '../lib/api.ts';
@@ -261,7 +264,7 @@ export function AdminPortal({
     { id: 'schedule', label: 'Election & Schedule', icon: CalendarClock },
     { id: 'announcements', label: 'Announcements', icon: Megaphone },
     { id: 'departments', label: 'Faculty & Depts', icon: Building2 },
-    { id: 'results', label: 'Results & Reports', icon: BarChart3 },
+    { id: 'results', label: 'Election Reports', icon: BarChart3 },
     { id: 'audit', label: 'Audit Logs & Roles', icon: ScrollText },
   ];
 
@@ -583,20 +586,23 @@ export function AdminPortal({
             </span>
           </div>
 
-          {dashboard && (
-            <select
-              aria-label="Active election"
-              value={selectedElectionId}
-              onChange={(e) => setSelectedElectionId(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-[#E5E5E2] rounded-md bg-white max-w-[240px] truncate"
-            >
-              {dashboard.allElections.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.academicSession} · {ELECTION_STATUS_LABELS[e.status]}
-                </option>
-              ))}
-            </select>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            <NotificationBell onNavigate={onNavigate} />
+            {dashboard && (
+              <select
+                aria-label="Active election"
+                value={selectedElectionId}
+                onChange={(e) => setSelectedElectionId(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-[#E5E5E2] rounded-md bg-white max-w-[240px] truncate"
+              >
+                {dashboard.allElections.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.academicSession} · {ELECTION_STATUS_LABELS[e.status]}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
@@ -1210,53 +1216,9 @@ export function AdminPortal({
                 </div>
               )}
 
-              {/* ANNOUNCEMENTS */}
+              {/* ANNOUNCEMENTS MANAGEMENT */}
               {section === 'announcements' && (
-                <form onSubmit={handlePublishAnnouncement} className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-4 max-w-2xl">
-                  <h2 className="text-lg font-bold text-[#242424]">Publish Official Election Announcement</h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-medium mb-1">Title</label>
-                      <input
-                        required
-                        value={annTitle}
-                        onChange={(e) => setAnnTitle(e.target.value)}
-                        className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium mb-1">Category</label>
-                      <select
-                        value={annCat}
-                        onChange={(e) => setAnnCat(e.target.value)}
-                        className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md bg-white"
-                      >
-                        <option>Official Notice</option>
-                        <option>Accreditation</option>
-                        <option>Candidates</option>
-                        <option>Voting Day</option>
-                        <option>Results</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Announcement Body</label>
-                    <textarea
-                      required
-                      rows={4}
-                      value={annBody}
-                      onChange={(e) => setAnnBody(e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={!can('manage_announcements')}
-                    className="px-5 py-2.5 text-xs font-semibold text-white bg-[#E7742B] disabled:opacity-50 rounded-md cursor-pointer"
-                  >
-                    Publish Notice
-                  </button>
-                </form>
+                <AdminAnnouncementsModule electionId={selectedElectionId} />
               )}
 
               {/* DEPARTMENTS */}
@@ -1323,171 +1285,27 @@ export function AdminPortal({
                 </div>
               )}
 
-              {/* LIVE RESULTS BAR GRAPHS DASHBOARD */}
+              {/* LIVE RESULTS BAR GRAPHS DASHBOARD (ADMIN ONLY) */}
               {section === 'live-results' && canViewLiveResults && (
-                <LiveResultsBarGraphs electionId={selectedElectionId} mode="admin" />
+                <LiveResultsBarGraphs
+                  electionId={selectedElectionId}
+                  mode="admin"
+                  onOpenReports={() => setSection('results')}
+                />
               )}
 
-              {/* RESULTS RECONCILIATION & PUBLICATION */}
+              {/* ELECTION REPORTS, CSV/PDF EXPORT & ADMINISTRATIVE RESULT REVIEW */}
               {section === 'results' && (
-                <div className="space-y-6">
-                  {resultsLockedMsg ? (
-                    <div className="bg-white border border-[#E5E5E2] rounded-lg p-10 text-center space-y-2">
-                      <Lock className="w-6 h-6 text-[#5C5C58] mx-auto" />
-                      <h2 className="text-base font-bold text-[#242424]">Candidate Standings Sealed</h2>
-                      <p className="text-xs text-[#5C5C58] max-w-md mx-auto">{resultsLockedMsg}</p>
-                    </div>
-                  ) : resultsReport ? (
-                    <div className="space-y-6">
-                      <div className={`bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-4 ${showDeclarationSheet ? 'no-print' : ''}`}>
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <h2 className="text-lg font-bold text-[#242424]">Results Reconciliation & Publication</h2>
-                            <p className="text-xs text-[#5C5C58] mt-0.5">{resultsReport.reconciliationNotes}</p>
-                          </div>
-                          <div className="flex flex-wrap gap-2 no-print">
-                            {can('verify_results') && !resultsReport.verifiedAt && (
-                              <button
-                                type="button"
-                                onClick={handleVerifyResults}
-                                className="px-3.5 py-2 text-xs font-semibold text-white bg-[#242424] rounded-md cursor-pointer"
-                              >
-                                Verify Reconciled Tally
-                              </button>
-                            )}
-                            {can('publish_results') && resultsReport.verifiedAt && !resultsReport.published && (
-                              <button
-                                type="button"
-                                onClick={handlePublishResults}
-                                className="px-4 py-2 text-xs font-semibold text-white bg-[#25A937] rounded-md cursor-pointer"
-                              >
-                                Publish Official Results
-                              </button>
-                            )}
-                            {can('export_reports') && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    void downloadAuthenticatedCsv(
-                                      `/api/admin/results/${encodeURIComponent(selectedElectionId)}/export-csv`,
-                                      `dept-vote-results-${selectedElectionId}.csv`
-                                    ).catch((err: unknown) => {
-                                      setError(
-                                        err instanceof Error
-                                          ? err.message
-                                          : 'Unable to export election results CSV.'
-                                      );
-                                    });
-                                  }}
-                                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
-                                >
-                                  <Download className="w-3.5 h-3.5" />
-                                  Export Excel / CSV
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setShowDeclarationSheet((prev) => !prev)}
-                                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border rounded-md cursor-pointer ${
-                                    showDeclarationSheet
-                                      ? 'border-[#242424] bg-[#242424] text-white'
-                                      : 'border-[#E5E5E2] bg-white text-[#242424] hover:border-[#242424]'
-                                  }`}
-                                >
-                                  {showDeclarationSheet ? 'Standard Tally View' : 'Declaration Sheet'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (!showDeclarationSheet) {
-                                      setShowDeclarationSheet(true);
-                                      window.setTimeout(() => window.print(), 80);
-                                    } else {
-                                      window.print();
-                                    }
-                                  }}
-                                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
-                                >
-                                  <Printer className="w-3.5 h-3.5" />
-                                  Print Declaration PDF
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-[#E5E5E2] text-xs">
-                          <div>
-                            <p className="text-[#5C5C58]">Participations</p>
-                            <p className="font-mono text-lg font-bold tabular-nums">{resultsReport.totalParticipations}</p>
-                          </div>
-                          <div>
-                            <p className="text-[#5C5C58]">Anonymous Ballots</p>
-                            <p className="font-mono text-lg font-bold tabular-nums">{resultsReport.totalAnonymousBallots}</p>
-                          </div>
-                          <div>
-                            <p className="text-[#5C5C58]">Match Status</p>
-                            <p className="mt-1">
-                              {resultsReport.reconciliationMatched ? (
-                                <StatusText tone="success" label="Exact Match" />
-                              ) : (
-                                <StatusText tone="danger" label="Discrepancy" />
-                              )}
-                            </p>
-                          </div>
-                          <div>
-                            <p className="text-[#5C5C58]">Publication</p>
-                            <p className="mt-1">
-                              {resultsReport.published ? (
-                                <StatusText tone="success" label="Published" />
-                              ) : resultsReport.verifiedAt ? (
-                                <StatusText tone="accent" label="Verified (Awaiting Publish)" />
-                              ) : (
-                                <StatusText tone="warning" label="Pending Verification" />
-                              )}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
-                      {showDeclarationSheet ? (
-                        <OfficialResultCertificate report={resultsReport} />
-                      ) : (
-                        resultsReport.positions.map((pos) => (
-                          <div key={pos.positionId} className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
-                            <div className="px-5 py-3 bg-[#F7F7F5] border-b border-[#E5E5E2] flex justify-between gap-2 text-xs">
-                              <span className="font-bold text-sm text-[#242424]">{pos.positionTitle}</span>
-                              <span className="font-mono text-[#5C5C58]">Abstentions: {pos.abstentionCount}</span>
-                            </div>
-                            <table className="w-full text-xs text-left">
-                              <tbody className="divide-y divide-[#E5E5E2]">
-                                {pos.entries.map((e, i) => (
-                                  <tr key={i}>
-                                    <td className="py-3 px-5 font-semibold text-[#242424]">
-                                      {e.displayName} <span className="font-mono text-[#5C5C58] font-normal">({e.departmentCode})</span>
-                                    </td>
-                                    <td className="py-3 px-4 font-mono tabular-nums text-right">
-                                      {pos.ballotMode === 'uncontested'
-                                        ? `YES ${e.yesCount} / NO ${e.noCount} (${e.percentage}%)`
-                                        : `${e.voteCount} votes (${e.percentage}%)`}
-                                    </td>
-                                    <td className="py-3 px-5 text-right">
-                                      {e.outcome === 'elected' && <StatusText tone="success" label="Elected" />}
-                                      {e.outcome === 'tied' && <StatusText tone="warning" label="Tied — Not Elected" />}
-                                      {e.outcome === 'not_elected' && <StatusText tone="neutral" label="Not Elected" />}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-[#5C5C58]">Loading reconciliation report…</p>
-                  )}
-                </div>
+                <ElectionReportsModule
+                  electionId={selectedElectionId}
+                  canExport={can('export_reports')}
+                  canVerify={can('verify_results')}
+                  canPublish={can('publish_results')}
+                  onRefreshParent={async () => {
+                    await loadDashboard();
+                    if (onDataChanged) await onDataChanged();
+                  }}
+                />
               )}
 
               {/* AUDIT LOGS, ROLES & EXTERNAL INTEGRATIONS */}

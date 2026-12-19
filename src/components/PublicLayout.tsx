@@ -4,6 +4,8 @@ import { useState, type ReactNode } from 'react';
 import type { AuthSessionUser } from '../shared/types.ts';
 import { NuesaLogo } from './Brand.tsx';
 import { EASE_OUT_EXPO, PageTransition, SPRING_SNAPPY, TIMINGS } from './MotionPrimitives.tsx';
+import { NotificationBell } from './NotificationBell.tsx';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 export type AppRoute =
   | { page: 'home' }
@@ -15,6 +17,8 @@ export type AppRoute =
   | { page: 'candidate-detail'; candidateId: string }
   | { page: 'guidelines' }
   | { page: 'announcements' }
+  | { page: 'notifications' }
+  | { page: 'register' }
   | { page: 'contact' }
   | { page: 'results' }
   | { page: 'turnout' }
@@ -148,8 +152,12 @@ export function PublicLayout({
               })()}
             </nav>
 
-            {/* Zone 3: Signed-in user indicator or Voter Login CTA */}
+            {/* Zone 3: Install App, Notification Bell, Signed-in user indicator or Voter Login CTA */}
             <div className="flex items-center gap-2 shrink-0">
+              <div className="hidden lg:block">
+                <PWAInstallButton />
+              </div>
+              {sessionUser && <NotificationBell onNavigate={onNavigate} />}
               {sessionUser ? (
                 <button
                   type="button"

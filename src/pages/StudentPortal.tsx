@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { NuesaLogo } from '../components/Brand.tsx';
+import { NotificationBell } from '../components/NotificationBell.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { RegistrationCountdown } from '../components/RegistrationCountdown.tsx';
 import { apiFetch } from '../lib/api.ts';
@@ -127,6 +128,7 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <NotificationBell onNavigate={onNavigate} />
             <button
               type="button"
               onClick={() => onNavigate({ page: 'home' })}

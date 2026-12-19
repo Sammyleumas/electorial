@@ -7,9 +7,10 @@ import { AdminStudentRegisterImportPage } from './pages/AdminStudentRegisterImpo
 import { CandidatePortal } from './pages/CandidatePortal.tsx';
 import { CandidateDetailPage, CandidatesDirectoryPage } from './pages/CandidatesDirectory.tsx';
 import { AdminLoginPage, StudentOrCandidateLoginPage } from './pages/LoginPages.tsx';
+import { AnnouncementsPage } from './pages/AnnouncementsPage.tsx';
+import { NotificationsPage } from './pages/NotificationsPage.tsx';
 import {
   AboutPage,
-  AnnouncementsPage,
   ContactPage,
   DepartmentsPage,
   ElectionInfoPage,
@@ -114,6 +115,8 @@ function parseAppRoute(): {
     'candidates',
     'guidelines',
     'announcements',
+    'notifications',
+    'register',
     'contact',
     'results',
     'turnout',
@@ -538,7 +541,12 @@ function AppInner() {
         <CandidateDetailPage candidateId={route.candidateId} onNavigate={navigate} />
       )}
       {route.page === 'guidelines' && <GuidelinesPage overview={overview} />}
-      {route.page === 'announcements' && <AnnouncementsPage overview={overview} />}
+      {route.page === 'announcements' && (
+        <AnnouncementsPage onNavigate={navigate} initialAnnouncements={overview.announcements} />
+      )}
+      {route.page === 'notifications' && (
+        <NotificationsPage user={sessionUser} onNavigate={navigate} />
+      )}
       {route.page === 'contact' && <ContactPage />}
       {route.page === 'results' && <PublicResultsPage elections={overview.elections} />}
       {route.page === 'turnout' && (
@@ -548,7 +556,7 @@ function AppInner() {
           onNavigate={navigate}
         />
       )}
-      {route.page === 'login-student' && (
+      {(route.page === 'login-student' || route.page === 'register') && (
         <StudentOrCandidateLoginPage
           mode="student"
           onNavigate={navigate}

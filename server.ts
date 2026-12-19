@@ -24,6 +24,7 @@ import {
   fetchPublicPublishedResults,
 } from './src/server/providers/publicRepository.ts';
 import { isResendConfigured, isTermiiConfigured } from './src/server/providers/notifications.ts';
+import { getPublicVapidKey, isWebPushConfigured } from './src/server/providers/webPush.ts';
 import { resolveDefaultStateFilePath } from './src/server/providers/stateStore.ts';
 import { isSupabaseConfigured } from './src/server/providers/supabase.ts';
 import {
@@ -46,6 +47,8 @@ import {
   adminSetElectionEligibilitySchema,
   adminStudentDecisionSchema,
   announcementCreateSchema,
+  announcementUpdateSchema,
+  announcementWithdrawSchema,
   anonymousBallotAuthorizeSchema,
   anonymousBallotSubmitSchema,
   ballotSubmitSchema,
@@ -62,6 +65,9 @@ import {
   departmentCreateSchema,
   electionUpdateSchema,
   positionCreateSchema,
+  pushSubscribeSchema,
+  pushUnsubscribeSchema,
+  resultReviewSchema,
   studentCorrectionRequestSchema,
   studentOtpRequestSchema,
   studentOtpVerifySchema,
@@ -732,8 +738,75 @@ export function createApp() {
     res.json({ user: req.sessionUser });
   });
 
+  app.get('/api/public/announcements', rateLimit(120, 60 * 1000), (req, res) => {
+    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ announcements: electionEngine.listAnnouncementsForPublic(category) });
+  });
+
   app.get('/api/notifications', requireAuth(), (req: AuthedRequest, res) => {
-    res.json({ notifications: electionEngine.getNotifications(req.sessionUser!) });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(electionEngine.getUserNotifications(req.sessionUser!));
+  });
+
+  app.post('/api/notifications/:id/read', requireAuth(), (req: AuthedRequest, res) => {
+    if (!assertSameOriginIfCookieAuth(req, res)) return;
+    try {
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      res.json(electionEngine.markNotificationRead(req.sessionUser!, id));
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.post('/api/notifications/read-all', requireAuth(), (req: AuthedRequest, res) => {
+    if (!assertSameOriginIfCookieAuth(req, res)) return;
+    try {
+      res.json(electionEngine.markAllNotificationsRead(req.sessionUser!));
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured: isWebPushConfigured(),
+      publicKey: getPublicVapidKey(),
+    });
+  });
+
+  app.get('/api/push/status', requireAuth(), (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(electionEngine.getPushStatus(req.sessionUser!));
+  });
+
+  app.post('/api/push/subscribe', requireAuth(), rateLimit(30, 10 * 60 * 1000), (req: AuthedRequest, res) => {
+    if (!assertSameOriginIfCookieAuth(req, res)) return;
+    try {
+      const parsed = pushSubscribeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid push subscription.' });
+        return;
+      }
+      res.status(201).json(electionEngine.savePushSubscription(req.sessionUser!, parsed.data));
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.post('/api/push/unsubscribe', requireAuth(), rateLimit(30, 10 * 60 * 1000), (req: AuthedRequest, res) => {
+    if (!assertSameOriginIfCookieAuth(req, res)) return;
+    try {
+      const parsed = pushUnsubscribeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid endpoint.' });
+        return;
+      }
+      res.json(electionEngine.removePushSubscription(req.sessionUser!, parsed.data.endpoint));
+    } catch (err) {
+      handleError(res, err);
+    }
   });
 
   // ==========================================================================
@@ -1526,7 +1599,17 @@ export function createApp() {
     }
   });
 
+  app.get('/api/admin/announcements', requireAuth(['admin']), (req: AuthedRequest, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ announcements: electionEngine.listAnnouncementsForAdmin(req.sessionUser!) });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
   app.post('/api/admin/announcements', requireAuth(['admin']), (req: AuthedRequest, res) => {
+    if (!assertSameOriginIfCookieAuth(req, res)) return;
     try {
       const parsed = announcementCreateSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1539,28 +1622,58 @@ export function createApp() {
     }
   });
 
-  // Results reconciliation, verification, publication & CSV/Excel export
+  app.patch('/api/admin/announcements/:id', requireAuth(['admin']), (req: AuthedRequest, res) => {
+    if (!assertSameOriginIfCookieAuth(req, res)) return;
+    try {
+      const parsed = announcementUpdateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid announcement update.' });
+        return;
+      }
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      res.json({ announcement: electionEngine.updateAnnouncement(req.sessionUser!, id, parsed.data) });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
 
-  // Live voting results — visible to BOTH authenticated students (during voting/published)
-  // and authorized administrators (full dashboard metrics + live graphs at all times)
+  app.post('/api/admin/announcements/:id/withdraw', requireAuth(['admin']), (req: AuthedRequest, res) => {
+    if (!assertSameOriginIfCookieAuth(req, res)) return;
+    try {
+      const parsed = announcementWithdrawSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Provide a withdrawal reason.' });
+        return;
+      }
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      res.json({
+        announcement: electionEngine.withdrawAnnouncement(req.sessionUser!, id, parsed.data.reason),
+      });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.get('/api/admin/notifications/deliveries', requireAuth(['admin']), (req: AuthedRequest, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ deliveries: electionEngine.getNotificationDeliveries(req.sessionUser!) });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // Results reconciliation, verification, publication & CSV/PDF reports
+
+  // STRICT ADMIN-ONLY SECURITY: students & public can NEVER access live voting results
   app.get(
     '/api/student/results/:electionId/live',
     requireAuth(['student', 'candidate', 'admin']),
-    rateLimit(90, 60 * 1000),
-    async (req: AuthedRequest, res) => {
-      try {
-        const electionId = Array.isArray(req.params.electionId)
-          ? req.params.electionId[0]
-          : req.params.electionId;
-        res.setHeader('Cache-Control', 'no-store');
-        const live = await electionEngine.getStudentLiveResultsAsync(
-          req.sessionUser!,
-          electionId
-        );
-        res.json({ report: live, live });
-      } catch (err) {
-        handleError(res, err);
-      }
+    (_req: AuthedRequest, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(403).json({
+        error: 'Live voting results and statistics are restricted strictly to authorized administrators.',
+      });
     }
   );
 
@@ -1579,6 +1692,65 @@ export function createApp() {
           electionId
         );
         res.json({ report: live, live });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.get(
+    '/api/admin/results/:electionId/report',
+    requireAuth(['admin']),
+    rateLimit(60, 60 * 1000),
+    async (req: AuthedRequest, res) => {
+      try {
+        const electionId = Array.isArray(req.params.electionId)
+          ? req.params.electionId[0]
+          : req.params.electionId;
+        res.setHeader('Cache-Control', 'no-store');
+        const report = await electionEngine.getElectionReportAsync(req.sessionUser!, electionId);
+        res.json({ report });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/results/:electionId/review',
+    requireAuth(['admin']),
+    rateLimit(30, 60 * 1000),
+    (req: AuthedRequest, res) => {
+      if (!assertSameOriginIfCookieAuth(req, res)) return;
+      try {
+        const parsed = resultReviewSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid review input.' });
+          return;
+        }
+        const electionId = Array.isArray(req.params.electionId)
+          ? req.params.electionId[0]
+          : req.params.electionId;
+        res.json({
+          review: electionEngine.saveResultReview(req.sessionUser!, electionId, parsed.data),
+        });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/results/:electionId/pdf-audit',
+    requireAuth(['admin']),
+    rateLimit(30, 60 * 1000),
+    (req: AuthedRequest, res) => {
+      if (!assertSameOriginIfCookieAuth(req, res)) return;
+      try {
+        const electionId = Array.isArray(req.params.electionId)
+          ? req.params.electionId[0]
+          : req.params.electionId;
+        res.json(electionEngine.recordPdfReportAudit(req.sessionUser!, electionId));
       } catch (err) {
         handleError(res, err);
       }
@@ -1613,10 +1785,10 @@ export function createApp() {
     }
   });
 
-  app.get('/api/admin/results/:electionId/export-csv', requireAuth(['admin']), (req: AuthedRequest, res) => {
+  app.get('/api/admin/results/:electionId/export-csv', requireAuth(['admin']), async (req: AuthedRequest, res) => {
     try {
       const electionId = Array.isArray(req.params.electionId) ? req.params.electionId[0] : req.params.electionId;
-      const csv = electionEngine.exportResultsCsv(req.sessionUser!, electionId);
+      const csv = await electionEngine.exportResultsCsvAsync(req.sessionUser!, electionId);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="dept-vote-results-${electionId}.csv"`);
       res.send(csv);

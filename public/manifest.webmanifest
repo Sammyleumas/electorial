@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "DEPT-VOTE — NUESA Faculty Election Platform",
+  "short_name": "DEPT-VOTE",
+  "description": "Official electronic student election platform for the NUESA Faculty of Engineering with announcements, notifications, and secure voting.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#E7742B",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

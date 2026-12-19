@@ -46,12 +46,20 @@ import {
   hashReceiptCode,
 } from './providers/votingStore.ts';
 import { isSafePhotoReference, sanitizePlainText, sanitizeStringArray, validatePhotoDataUri } from '../shared/sanitize.ts';
+import {
+  type StoredPushSubscription,
+  getPublicVapidKey,
+  isWebPushConfigured,
+  sendWebPushMessage,
+} from './providers/webPush.ts';
 import type {
   AccreditationStatus,
   AdminRoleType,
   AdminStudentVerificationDashboardPayload,
   AdminUserAccount,
   Announcement,
+  AnnouncementAudience,
+  AnnouncementCategory,
   AuditLogEntry,
   AuthSessionUser,
   BallotChoiceType,
@@ -70,10 +78,14 @@ import type {
   Election,
   ElectionAccessCheckResult,
   ElectionEligibilityStatus,
+  ElectionReportEntry,
+  ElectionReportPayload,
+  ElectionReportPosition,
   ElectionStatus,
   Faculty,
   IntegrationStatus,
   ManifestoSections,
+  NotificationDeliveryRecord,
   NotificationItem,
   ParticipationStatus,
   PhotoPosition,
@@ -82,12 +94,17 @@ import type {
   PublicCandidateProfile,
   PublicReceiptVerificationResult,
   PublicTurnoutReport,
+  PushStatusView,
+  PushSubscriptionInput,
   RegisterMatchDiscrepancy,
   RegisterMatchStatus,
   RegistrationFailureEntry,
   RegistrationFailureReason,
   ResultPublicationReport,
+  ResultReviewRecord,
+  ResultReviewStatus,
   StudentAccountStatus,
+  UserNotificationView,
   StudentApprovalActionType,
   StudentApprovalHistoryEntry,
   StudentApprovalPortalState,
@@ -338,9 +355,13 @@ export class ElectionEngine {
 
   // Reconciled reports & publications
   private publications = new Map<string, ResultPublicationReport>();
+  private resultReviews = new Map<string, ResultReviewRecord>();
 
   private auditLogs: AuditLogEntry[] = [];
   private notifications: NotificationItem[] = [];
+  private notificationReads = new Map<string, string>(); // key: `${userId}::${notificationId}` -> readAt ISO
+  private pushSubscriptions: StoredPushSubscription[] = [];
+  private notificationDeliveries: NotificationDeliveryRecord[] = [];
   private securityAlerts: SecurityAlert[] = [];
 
   // In-flight mutexes to serialize simultaneous concurrent hits
@@ -702,8 +723,12 @@ export class ElectionEngine {
         registrationFailures: this.registrationFailures.slice(0, 200),
         duplicateMatricReports: this.duplicateMatricReports.slice(0, 200),
         publications: Array.from(this.publications.entries()),
+        resultReviews: Array.from(this.resultReviews.entries()),
         auditLogs: this.auditLogs,
         notifications: this.notifications,
+        notificationReads: Array.from(this.notificationReads.entries()),
+        pushSubscriptions: this.pushSubscriptions,
+        notificationDeliveries: this.notificationDeliveries.slice(0, 500),
         securityAlerts: this.securityAlerts,
         claimedAdminPasscode: this.claimedAdminPasscode,
         adminCredentials: Array.from(this.adminCredentials.entries()),
@@ -788,8 +813,20 @@ export class ElectionEngine {
     if (Array.isArray(s.publications)) {
       this.publications = new Map(s.publications as Array<[string, ResultPublicationReport]>);
     }
+    if (Array.isArray(s.resultReviews)) {
+      this.resultReviews = new Map(s.resultReviews as Array<[string, ResultReviewRecord]>);
+    }
     if (Array.isArray(s.auditLogs)) this.auditLogs = s.auditLogs as AuditLogEntry[];
     if (Array.isArray(s.notifications)) this.notifications = s.notifications as NotificationItem[];
+    if (Array.isArray(s.notificationReads)) {
+      this.notificationReads = new Map(s.notificationReads as Array<[string, string]>);
+    }
+    if (Array.isArray(s.pushSubscriptions)) {
+      this.pushSubscriptions = s.pushSubscriptions as StoredPushSubscription[];
+    }
+    if (Array.isArray(s.notificationDeliveries)) {
+      this.notificationDeliveries = s.notificationDeliveries as NotificationDeliveryRecord[];
+    }
     if (Array.isArray(s.securityAlerts)) this.securityAlerts = s.securityAlerts as SecurityAlert[];
     if (s.claimedAdminPasscode !== undefined) {
       this.claimedAdminPasscode = s.claimedAdminPasscode as { hash: string; salt: string } | null;
@@ -2549,7 +2586,7 @@ export class ElectionEngine {
     const approvedCount = activeElection
       ? this.candidates.filter((c) => c.electionId === activeElection.id && c.isPublished).length
       : 0;
-    const announcements = this.announcements.filter((a) => a.isPublished);
+    const announcements = this.listAnnouncementsForPublic();
 
     return {
       faculty,
@@ -5011,6 +5048,22 @@ export class ElectionEngine {
       targetId: electionId,
       details: `${isReopen ? 'Reopened' : 'Opened'} student registration (${prev} -> open) at ${nowIso}. Authorised by ${actor.fullName} (${actor.id}). Voting status unchanged (${election.status}).`,
     });
+    this.emitOfficialEventNotification({
+      electionId,
+      eventType: isReopen ? 'registration_reopened' : 'registration_opened',
+      category: 'registration',
+      audience: 'all_students',
+      title: isReopen ? 'REGISTRATION WINDOW REOPENED' : 'REGISTRATION WINDOW OPEN',
+      body: isReopen
+        ? `Student registration for ${election.title} has been reopened by the Election Committee. Eligible students who have not registered can now complete registration on DEPT-VOTE.`
+        : `Student registration for ${election.title} is now officially open. Eligible students can register and verify their accounts on DEPT-VOTE.`,
+      actionRoute: '/register',
+      dedupeKey: `reg_${isReopen ? 'reopen' : 'open'}_${electionId}_${nowIso}`,
+      authorId: actor.id,
+      authorLabel: actor.fullName,
+      createAnnouncement: true,
+      isPinned: false,
+    });
     return election;
   }
 
@@ -5042,6 +5095,20 @@ export class ElectionEngine {
       targetType: 'election',
       targetId: electionId,
       details: `Closed student registration (${prev} -> closed) at ${nowIso}. Authorised by ${actor.fullName} (${actor.id}). Existing accounts remain usable; voting status unchanged (${election.status}).`,
+    });
+    this.emitOfficialEventNotification({
+      electionId,
+      eventType: 'registration_closed',
+      category: 'registration',
+      audience: 'all_students',
+      title: 'REGISTRATION WINDOW CLOSED',
+      body: `Student registration for ${election.title} is now closed. Existing registered and approved student accounts remain active and usable.`,
+      actionRoute: '/student',
+      dedupeKey: `reg_close_${electionId}_${nowIso}`,
+      authorId: actor.id,
+      authorLabel: actor.fullName,
+      createAnnouncement: true,
+      isPinned: false,
     });
     return election;
   }
@@ -5097,6 +5164,22 @@ export class ElectionEngine {
       targetId: electionId,
       details: `${isReopen ? 'Reopened' : 'Opened'} voting window (${prev} -> voting_open) at ${nowIso}. Authorised by ${actor.fullName} (${actor.id}). Historical ballots preserved; registration status unchanged.`,
     });
+    this.emitOfficialEventNotification({
+      electionId,
+      eventType: isReopen ? 'voting_reopened' : 'voting_opened',
+      category: 'voting',
+      audience: 'all_students',
+      title: isReopen ? 'VOTING WINDOW REOPENED' : 'VOTING HAS COMMENCED!',
+      body: isReopen
+        ? `The ${election.title} voting window has been reopened. Eligible students who have not yet voted can log in to DEPT-VOTE and cast their ballot. Previous votes remain safely recorded.`
+        : `The NUESA Faculty of Engineering election voting window for ${election.title} is now officially open. Eligible students can log in to DEPT-VOTE and cast their votes.`,
+      actionRoute: '/voting',
+      dedupeKey: `vote_${isReopen ? 'reopen' : 'open'}_${electionId}_${nowIso}`,
+      authorId: actor.id,
+      authorLabel: actor.fullName,
+      createAnnouncement: true,
+      isPinned: true,
+    });
     return election;
   }
 
@@ -5137,6 +5220,35 @@ export class ElectionEngine {
       targetType: 'election',
       targetId: electionId,
       details: `Closed voting window (voting_open -> voting_closed) at ${nowIso}. Authorised by ${actor.fullName} (${actor.id}). Subsequent ballot submissions will be rejected.`,
+    });
+    this.emitOfficialEventNotification({
+      electionId,
+      eventType: 'voting_closed',
+      category: 'voting',
+      audience: 'all_students',
+      title: 'VOTING WINDOW CLOSED',
+      body: `Voting for ${election.title} has officially closed. All submitted ballots are permanently preserved and awaiting Election Committee review.`,
+      actionRoute: '/announcements',
+      dedupeKey: `vote_close_student_${electionId}_${nowIso}`,
+      authorId: actor.id,
+      authorLabel: actor.fullName,
+      createAnnouncement: true,
+      isPinned: true,
+    });
+    // Strict admin-only notice: never sent to students
+    this.emitOfficialEventNotification({
+      electionId,
+      eventType: 'results_ready_for_review',
+      category: 'results',
+      audience: 'admins',
+      title: 'Election Results Ready for Review',
+      body: `Voting has closed for ${election.title}. Final recorded totals, CSV/PDF reports, and the Administrative Result Review panel are now ready in the Admin Dashboard.`,
+      actionRoute: '/admin',
+      dedupeKey: `results_ready_admin_${electionId}_${nowIso}`,
+      authorId: actor.id,
+      authorLabel: actor.fullName,
+      createAnnouncement: false,
+      isPinned: false,
     });
     return election;
   }
@@ -5333,30 +5445,429 @@ export class ElectionEngine {
     return dept;
   }
 
+  private normalizeAnnouncementCategory(raw?: string | null): AnnouncementCategory {
+    const val = (raw ?? '').trim().toLowerCase();
+    if (val === 'registration' || val.includes('registr')) return 'registration';
+    if (val === 'voting' || val.includes('vote')) return 'voting';
+    if (val === 'results' || val.includes('result')) return 'results';
+    if (val === 'important' || val.includes('urgent') || val.includes('notice')) return 'important';
+    return 'general';
+  }
+
+  private sanitizeActionRoute(route?: string | null): string | null {
+    if (!route) return null;
+    const trimmed = route.trim();
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+    return trimmed.slice(0, 120);
+  }
+
+  private publishDueScheduledAnnouncements(): void {
+    const nowMs = this.now().getTime();
+    for (const ann of this.announcements) {
+      if (ann.status === 'scheduled' && ann.scheduledFor) {
+        const dueMs = new Date(ann.scheduledFor).getTime();
+        if (!Number.isNaN(dueMs) && dueMs <= nowMs) {
+          ann.status = 'published';
+          ann.isPublished = true;
+          ann.publishedAt = ann.scheduledFor;
+          ann.updatedAt = this.now().toISOString();
+          const scope = ann.audience === 'admins' ? 'admins' : 'all_students';
+          const dedupe = `sched_ann_${ann.id}`;
+          if (!this.notifications.some((n) => n.dedupeKey === dedupe)) {
+            this.pushNotificationRecord({
+              electionId: ann.electionId,
+              announcementId: ann.id,
+              eventType: 'announcement_published',
+              category: this.normalizeAnnouncementCategory(ann.category),
+              recipientScope: scope,
+              recipientLabel: scope === 'admins' ? 'Election Committee' : 'All Accredited Students',
+              title: ann.title,
+              body: ann.summary || ann.body.slice(0, 220),
+              actionRoute: ann.actionRoute ?? '/announcements',
+              dedupeKey: dedupe,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  private pushNotificationRecord(input: {
+    electionId?: string | null;
+    announcementId?: string | null;
+    eventType: string;
+    category: AnnouncementCategory;
+    recipientScope: 'all_students' | 'admins' | 'user';
+    recipientUserId?: string | null;
+    recipientLabel: string;
+    title: string;
+    body: string;
+    actionRoute?: string | null;
+    dedupeKey?: string | null;
+  }): NotificationItem | null {
+    if (input.dedupeKey && this.notifications.some((n) => n.dedupeKey === input.dedupeKey)) {
+      return null;
+    }
+    const createdAt = this.now().toISOString();
+    const item: NotificationItem = {
+      id: `ntf_${crypto.randomUUID().slice(0, 8)}`,
+      electionId: input.electionId ?? null,
+      announcementId: input.announcementId ?? null,
+      channel: 'in_app',
+      eventType: input.eventType,
+      category: input.category,
+      recipientScope: input.recipientScope,
+      recipientUserId: input.recipientUserId ?? null,
+      recipientLabel: input.recipientLabel,
+      title: input.title,
+      body: input.body,
+      actionRoute: this.sanitizeActionRoute(input.actionRoute),
+      dedupeKey: input.dedupeKey ?? null,
+      deliveryStatus: 'sent',
+      createdAt,
+    };
+    this.notifications.unshift(item);
+
+    // Non-blocking fan-out to active Web Push subscriptions matching recipient scope
+    void this.fanOutPushNotification(item).catch(() => {});
+    return item;
+  }
+
+  private async fanOutPushNotification(item: NotificationItem): Promise<void> {
+    if (!isWebPushConfigured()) {
+      this.notificationDeliveries.unshift({
+        id: `dlv_${crypto.randomUUID().slice(0, 8)}`,
+        notificationId: item.id,
+        channel: 'push',
+        status: 'not_configured',
+        errorDetail: 'VAPID keys not configured; delivered in-app only.',
+        createdAt: this.now().toISOString(),
+      });
+      return;
+    }
+
+    const targets = this.pushSubscriptions.filter((sub) => {
+      if (!sub.isActive) return false;
+      if (item.recipientScope === 'admins') return sub.userKind === 'admin';
+      if (item.recipientScope === 'user') return sub.userId === item.recipientUserId;
+      return sub.userKind === 'student' || sub.userKind === 'candidate';
+    });
+
+    for (const sub of targets) {
+      const result = await sendWebPushMessage(sub, {
+        title: item.title,
+        body: item.body.slice(0, 180),
+        category: item.category ?? 'general',
+        url: item.actionRoute ? `/#${item.actionRoute}` : '/#/notifications',
+        tag: item.eventType,
+      });
+      const nowIso = this.now().toISOString();
+      if (result.status === 'sent') {
+        sub.failureCount = 0;
+        sub.lastError = null;
+        sub.lastSuccessAt = nowIso;
+        sub.updatedAt = nowIso;
+      } else if (result.status === 'expired') {
+        sub.isActive = false;
+        sub.lastError = result.errorDetail ?? 'Expired push subscription';
+        sub.updatedAt = nowIso;
+      } else if (result.status === 'failed') {
+        sub.failureCount += 1;
+        sub.lastError = result.errorDetail ?? 'Push delivery failed';
+        sub.updatedAt = nowIso;
+      }
+      this.notificationDeliveries.unshift({
+        id: `dlv_${crypto.randomUUID().slice(0, 8)}`,
+        notificationId: item.id,
+        subscriptionId: sub.id,
+        userId: sub.userId,
+        channel: 'push',
+        status: result.status,
+        errorDetail: result.errorDetail ?? null,
+        createdAt: nowIso,
+      });
+    }
+  }
+
+  private emitOfficialEventNotification(input: {
+    electionId: string;
+    eventType: string;
+    category: AnnouncementCategory;
+    audience: AnnouncementAudience;
+    title: string;
+    body: string;
+    actionRoute: string;
+    dedupeKey: string;
+    authorId?: string | null;
+    authorLabel: string;
+    createAnnouncement: boolean;
+    isPinned?: boolean;
+  }): { announcement: Announcement | null; notification: NotificationItem | null } {
+    let announcement: Announcement | null = null;
+    const nowIso = this.now().toISOString();
+
+    if (input.createAnnouncement) {
+      const existingAnn = this.announcements.find((a) => a.dedupeKey === input.dedupeKey);
+      if (existingAnn) {
+        announcement = existingAnn;
+      } else {
+        announcement = {
+          id: `ann_${crypto.randomUUID().slice(0, 8)}`,
+          electionId: input.electionId,
+          title: input.title,
+          category: input.category,
+          summary: input.body.slice(0, 220),
+          body: input.body,
+          audience: input.audience,
+          status: 'published',
+          isPublished: true,
+          isPinned: Boolean(input.isPinned),
+          publishedAt: nowIso,
+          updatedAt: nowIso,
+          actionRoute: this.sanitizeActionRoute(input.actionRoute),
+          dedupeKey: input.dedupeKey,
+          sourceEvent: input.eventType,
+          authorId: input.authorId ?? null,
+          authorLabel: input.authorLabel,
+        };
+        this.announcements.unshift(announcement);
+      }
+    }
+
+    const scope: 'all_students' | 'admins' = input.audience === 'admins' ? 'admins' : 'all_students';
+    const notification = this.pushNotificationRecord({
+      electionId: input.electionId,
+      announcementId: announcement?.id ?? null,
+      eventType: input.eventType,
+      category: input.category,
+      recipientScope: scope,
+      recipientLabel: scope === 'admins' ? 'Election Committee' : 'All Accredited Students',
+      title: input.title,
+      body: input.body,
+      actionRoute: input.actionRoute,
+      dedupeKey: input.dedupeKey,
+    });
+
+    return { announcement, notification };
+  }
+
+  listAnnouncementsForPublic(category?: string): Announcement[] {
+    this.publishDueScheduledAnnouncements();
+    const filtered = this.announcements.filter((a) => {
+      if (a.status === 'withdrawn' || a.status === 'draft' || a.status === 'scheduled') return false;
+      if (!a.isPublished) return false;
+      if (a.audience === 'admins') return false;
+      if (category && category !== 'all') {
+        return this.normalizeAnnouncementCategory(a.category) === this.normalizeAnnouncementCategory(category);
+      }
+      return true;
+    });
+    return filtered.sort((a, b) => {
+      const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+      if (pinDiff !== 0) return pinDiff;
+      return new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
+    });
+  }
+
+  listAnnouncementsForAdmin(actor: AuthSessionUser): Announcement[] {
+    this.assertAdminPerm(actor, 'view_dashboard');
+    this.publishDueScheduledAnnouncements();
+    return [...this.announcements].sort((a, b) => {
+      const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+      if (pinDiff !== 0) return pinDiff;
+      return new Date(b.publishedAt || b.scheduledFor || 0).getTime() -
+        new Date(a.publishedAt || a.scheduledFor || 0).getTime();
+    });
+  }
+
   createAnnouncement(
     actor: AuthSessionUser,
-    input: { electionId: string; title: string; category: string; body: string }
+    input: {
+      electionId: string;
+      title: string;
+      category: string;
+      summary?: string;
+      body: string;
+      audience?: AnnouncementAudience;
+      isPinned?: boolean;
+      publishNow?: boolean;
+      scheduledFor?: string | null;
+      actionRoute?: string | null;
+    }
   ): Announcement {
     this.assertAdminPerm(actor, 'manage_announcements');
+    const nowIso = this.now().toISOString();
+    const normalizedCategory = this.normalizeAnnouncementCategory(input.category);
+    const audience: AnnouncementAudience = input.audience ?? 'all_students';
+    const scheduledMs = input.scheduledFor ? new Date(input.scheduledFor).getTime() : NaN;
+    const isFutureScheduled =
+      input.publishNow === false && !Number.isNaN(scheduledMs) && scheduledMs > this.now().getTime();
+    const status: Announcement['status'] = isFutureScheduled
+      ? 'scheduled'
+      : input.publishNow === false
+        ? 'draft'
+        : 'published';
+    const isPublished = status === 'published';
+
     const ann: Announcement = {
       id: `ann_${crypto.randomUUID().slice(0, 8)}`,
       electionId: input.electionId,
-      title: input.title,
-      category: input.category,
-      body: input.body,
-      isPublished: true,
-      publishedAt: this.now().toISOString(),
+      title: sanitizePlainText(input.title),
+      category: normalizedCategory,
+      summary: input.summary ? sanitizePlainText(input.summary) : sanitizePlainText(input.body).slice(0, 220),
+      body: sanitizePlainText(input.body),
+      audience,
+      status,
+      isPublished,
+      isPinned: Boolean(input.isPinned),
+      scheduledFor: input.scheduledFor ?? null,
+      publishedAt: isPublished ? nowIso : input.scheduledFor ?? nowIso,
+      updatedAt: nowIso,
+      actionRoute: this.sanitizeActionRoute(input.actionRoute),
+      authorId: actor.id,
       authorLabel: actor.fullName,
     };
     this.announcements.unshift(ann);
+
+    if (isPublished) {
+      const scope = audience === 'admins' ? 'admins' : 'all_students';
+      this.pushNotificationRecord({
+        electionId: ann.electionId,
+        announcementId: ann.id,
+        eventType: 'announcement_published',
+        category: normalizedCategory,
+        recipientScope: scope,
+        recipientLabel: scope === 'admins' ? 'Election Committee' : 'All Accredited Students',
+        title: ann.title,
+        body: ann.summary || ann.body.slice(0, 220),
+        actionRoute: ann.actionRoute ?? '/announcements',
+        dedupeKey: `manual_ann_${ann.id}`,
+      });
+    }
+
     this.recordAudit({
       electionId: input.electionId,
+      actorId: actor.id,
       actorName: actor.fullName,
       actorRole: actor.role!,
-      action: 'announcement.published',
+      action:
+        status === 'published'
+          ? 'announcement.published'
+          : status === 'scheduled'
+            ? 'announcement.scheduled'
+            : 'announcement.draft_created',
       targetType: 'announcement',
       targetId: ann.id,
-      details: `Published announcement: "${ann.title}".`,
+      details: `Announcement "${ann.title}" (${status}, audience=${audience}, pinned=${ann.isPinned}).`,
+    });
+    return ann;
+  }
+
+  updateAnnouncement(
+    actor: AuthSessionUser,
+    announcementId: string,
+    patch: {
+      title?: string;
+      category?: string;
+      summary?: string | null;
+      body?: string;
+      audience?: AnnouncementAudience;
+      isPinned?: boolean;
+      publishNow?: boolean;
+      scheduledFor?: string | null;
+      actionRoute?: string | null;
+    }
+  ): Announcement {
+    this.assertAdminPerm(actor, 'manage_announcements');
+    const ann = this.announcements.find((a) => a.id === announcementId);
+    if (!ann) throw new DomainError('Announcement not found.', 404);
+    if (ann.status === 'withdrawn') {
+      throw new DomainError('Withdrawn announcements cannot be edited.', 409);
+    }
+
+    const wasPublished = Boolean(ann.isPublished && ann.status !== 'scheduled' && ann.status !== 'draft');
+    const nowIso = this.now().toISOString();
+    if (patch.title !== undefined) ann.title = sanitizePlainText(patch.title);
+    if (patch.category !== undefined) ann.category = this.normalizeAnnouncementCategory(patch.category);
+    if (patch.body !== undefined) {
+      ann.body = sanitizePlainText(patch.body);
+      if (patch.summary === undefined) ann.summary = ann.body.slice(0, 220);
+    }
+    if (patch.summary !== undefined) {
+      ann.summary = patch.summary ? sanitizePlainText(patch.summary) : ann.body.slice(0, 220);
+    }
+    if (patch.audience !== undefined) ann.audience = patch.audience;
+    if (patch.isPinned !== undefined) ann.isPinned = patch.isPinned;
+    if (patch.actionRoute !== undefined) ann.actionRoute = this.sanitizeActionRoute(patch.actionRoute);
+    if (patch.scheduledFor !== undefined) ann.scheduledFor = patch.scheduledFor;
+
+    if (patch.publishNow === true) {
+      ann.status = 'published';
+      ann.isPublished = true;
+      ann.publishedAt = nowIso;
+    } else if (patch.scheduledFor && !wasPublished) {
+      const dueMs = new Date(patch.scheduledFor).getTime();
+      if (!Number.isNaN(dueMs) && dueMs > this.now().getTime()) {
+        ann.status = 'scheduled';
+        ann.isPublished = false;
+      }
+    }
+    ann.updatedAt = nowIso;
+
+    if (!wasPublished && ann.status === 'published' && ann.isPublished) {
+      const scope = ann.audience === 'admins' ? 'admins' : 'all_students';
+      this.pushNotificationRecord({
+        electionId: ann.electionId,
+        announcementId: ann.id,
+        eventType: 'announcement_published',
+        category: this.normalizeAnnouncementCategory(ann.category),
+        recipientScope: scope,
+        recipientLabel: scope === 'admins' ? 'Election Committee' : 'All Accredited Students',
+        title: ann.title,
+        body: ann.summary || ann.body.slice(0, 220),
+        actionRoute: ann.actionRoute ?? '/announcements',
+        dedupeKey: `manual_ann_${ann.id}`,
+      });
+    }
+
+    this.recordAudit({
+      electionId: ann.electionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'announcement.updated',
+      targetType: 'announcement',
+      targetId: ann.id,
+      details: `Updated announcement "${ann.title}" (status=${ann.status}, pinned=${ann.isPinned}).`,
+    });
+    return ann;
+  }
+
+  withdrawAnnouncement(
+    actor: AuthSessionUser,
+    announcementId: string,
+    reason: string
+  ): Announcement {
+    this.assertAdminPerm(actor, 'manage_announcements');
+    const ann = this.announcements.find((a) => a.id === announcementId);
+    if (!ann) throw new DomainError('Announcement not found.', 404);
+    const nowIso = this.now().toISOString();
+    ann.status = 'withdrawn';
+    ann.isPublished = false;
+    ann.isPinned = false;
+    ann.withdrawnAt = nowIso;
+    ann.withdrawnReason = sanitizePlainText(reason);
+    ann.updatedAt = nowIso;
+
+    this.recordAudit({
+      electionId: ann.electionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'announcement.withdrawn',
+      targetType: 'announcement',
+      targetId: ann.id,
+      details: `Withdrew announcement "${ann.title}". Reason: ${ann.withdrawnReason}`,
     });
     return ann;
   }
@@ -5641,249 +6152,28 @@ export class ElectionEngine {
   }
 
   /**
-   * Authoritative aggregate-only live voting results visible to authenticated students while
-   * voting is open (and after official publication). Uses the EXACT same position/percentage
-   * calculations as the admin live results dashboard, omitting admin-only statistics and zero PII.
+   * STRICT ADMIN-ONLY SECURITY BOUNDARY:
+   * Live voting results, vote counts, percentages, and rankings are strictly forbidden
+   * for students, candidates, and unauthenticated callers.
    */
   getStudentLiveResults(
-    actor: AuthSessionUser,
-    electionId: string
+    _actor: AuthSessionUser,
+    _electionId: string
   ): import('../shared/types.ts').LiveElectionResultsReport {
-    if (!actor || !actor.id) {
-      throw new DomainError('Authentication required to view live voting results.', 401);
-    }
-    const election = this.elections.find((e) => e.id === electionId);
-    if (!election) throw new DomainError('Election not found.', 404);
-    if (election.status !== 'voting_open' && election.status !== 'published') {
-      throw new DomainError(
-        election.status === 'voting_closed' ||
-          election.status === 'results_under_review' ||
-          election.status === 'results_verified'
-          ? 'Voting has closed. Final results will be visible here once published by the Election Committee.'
-          : 'Live results will appear once voting opens.',
-        403
-      );
-    }
-
-    const totalEligible = this.students.filter(
-      (s) => s.isEligible && election.participatingDepartmentIds.includes(s.departmentId)
-    ).length;
-    const totalSubmittedBallots = this.participations.filter(
-      (p) => p.electionId === electionId
-    ).length;
-
-    // Delegate strictly to the same authoritative calculation logic
-    const ballotDef = this.buildDynamicBallot(electionId);
-    const electionSelections = this.ballotSelections.filter((s) => s.electionId === electionId);
-    const positions: import('../shared/types.ts').LivePositionResult[] = ballotDef.map((pos) => {
-      const posSels = electionSelections.filter((s) => s.positionId === pos.positionId);
-      const abstentionCount = posSels.filter((s) => s.choiceType === 'abstain').length;
-      if (pos.mode === 'uncontested') {
-        const sole = pos.candidates[0];
-        const yesCount = posSels.filter((s) => s.choiceType === 'yes').length;
-        const noCount = posSels.filter((s) => s.choiceType === 'no').length;
-        const decisiveTotal = yesCount + noCount;
-        const yesPct = decisiveTotal > 0 ? Number(((yesCount / decisiveTotal) * 100).toFixed(1)) : 0;
-        const noPct = decisiveTotal > 0 ? Number(((noCount / decisiveTotal) * 100).toFixed(1)) : 0;
-        const outcome: 'leading' | 'elected' | 'not_elected' | 'tied' =
-          decisiveTotal === 0
-            ? 'not_elected'
-            : yesCount > noCount
-              ? election.status === 'voting_open'
-                ? 'leading'
-                : 'elected'
-              : yesCount === noCount
-                ? 'tied'
-                : 'not_elected';
-        return {
-          positionId: pos.positionId,
-          positionTitle: pos.title,
-          displayOrder: pos.displayOrder,
-          ballotMode: 'uncontested',
-          totalValidSelections: decisiveTotal,
-          abstentionCount,
-          totalBallotsForPosition: posSels.length,
-          outcomeNote:
-            decisiveTotal === 0
-              ? 'No YES/NO votes submitted yet.'
-              : yesCount > noCount
-                ? `YES (${yesCount}) leads NO (${noCount}).`
-                : yesCount === noCount
-                  ? `Tie (${yesCount} YES vs ${noCount} NO) — not elected unless resolved by guidelines.`
-                  : `NO (${noCount}) leads YES (${yesCount}).`,
-          candidates: [
-            {
-              candidateId: sole.id,
-              displayName: sole.displayName,
-              departmentCode: sole.departmentCode,
-              photoUrl: sole.photoUrl,
-              voteCount: yesCount,
-              percentage: yesPct,
-              yesCount,
-              yesPercentage: yesPct,
-              noCount,
-              noPercentage: noPct,
-              outcome,
-            },
-          ],
-        };
-      }
-      const counts = pos.candidates.map((c) => ({
-        candidate: c,
-        votes: posSels.filter((s) => s.choiceType === 'candidate' && s.candidateId === c.id).length,
-      }));
-      const validTotal = counts.reduce((sum, item) => sum + item.votes, 0);
-      const maxVotes = Math.max(0, ...counts.map((c) => c.votes));
-      const isTie = counts.filter((c) => c.votes === maxVotes && maxVotes > 0).length > 1;
-      return {
-        positionId: pos.positionId,
-        positionTitle: pos.title,
-        displayOrder: pos.displayOrder,
-        ballotMode: 'contested',
-        totalValidSelections: validTotal,
-        abstentionCount,
-        totalBallotsForPosition: posSels.length,
-        outcomeNote:
-          validTotal === 0
-            ? 'No valid votes cast yet for this position.'
-            : isTie
-              ? `Current tie at ${maxVotes} vote(s).`
-              : `${validTotal} valid vote(s) counted.`,
-        candidates: counts
-          .sort((a, b) => b.votes - a.votes)
-          .map(({ candidate, votes }) => ({
-            candidateId: candidate.id,
-            displayName: candidate.displayName,
-            departmentCode: candidate.departmentCode,
-            photoUrl: candidate.photoUrl,
-            voteCount: votes,
-            percentage: validTotal > 0 ? Number(((votes / validTotal) * 100).toFixed(1)) : 0,
-            yesCount: 0,
-            yesPercentage: 0,
-            noCount: 0,
-            noPercentage: 0,
-            outcome:
-              maxVotes === 0
-                ? 'not_elected'
-                : votes === maxVotes
-                  ? isTie
-                    ? 'tied'
-                    : election.status === 'voting_open'
-                      ? 'leading'
-                      : 'elected'
-                  : 'not_elected',
-          })),
-      };
-    });
-
-    return {
-      electionId: election.id,
-      electionTitle: election.title,
-      academicSession: election.academicSession,
-      electionStatus: election.status,
-      updatedAtIso: this.now().toISOString(),
-      totalSubmittedBallots,
-      turnoutPct:
-        totalEligible > 0
-          ? Number(((totalSubmittedBallots / totalEligible) * 100).toFixed(1))
-          : 0,
-      positions,
-    };
+    throw new DomainError(
+      'Forbidden: live voting results and statistics are restricted strictly to authorized administrators.',
+      403
+    );
   }
 
   async getStudentLiveResultsAsync(
-    actor: AuthSessionUser,
-    electionId: string
+    _actor: AuthSessionUser,
+    _electionId: string
   ): Promise<import('../shared/types.ts').LiveElectionResultsReport> {
-    const base = this.getStudentLiveResults(actor, electionId);
-    if (!this.normalizedVotingStore) return base;
-    try {
-      const tallyRows = await this.normalizedVotingStore.getElectionTally(electionId);
-      if (!tallyRows.length) return base;
-      const updatedPositions = base.positions.map((pos) => {
-        const posRows = tallyRows.filter((r) => r.positionId === pos.positionId);
-        const abstentionCount = posRows
-          .filter((r) => r.choiceType === 'abstain')
-          .reduce((s, r) => s + r.selectionCount, 0);
-        if (pos.ballotMode === 'uncontested' && pos.candidates[0]) {
-          const yesCount = posRows
-            .filter((r) => r.choiceType === 'yes')
-            .reduce((s, r) => s + r.selectionCount, 0);
-          const noCount = posRows
-            .filter((r) => r.choiceType === 'no')
-            .reduce((s, r) => s + r.selectionCount, 0);
-          const decisive = yesCount + noCount;
-          const yesPct = decisive > 0 ? Number(((yesCount / decisive) * 100).toFixed(1)) : 0;
-          const noPct = decisive > 0 ? Number(((noCount / decisive) * 100).toFixed(1)) : 0;
-          const outcome: 'leading' | 'elected' | 'not_elected' | 'tied' =
-            decisive === 0
-              ? 'not_elected'
-              : yesCount > noCount
-                ? base.electionStatus === 'voting_open'
-                  ? 'leading'
-                  : 'elected'
-                : yesCount === noCount
-                  ? 'tied'
-                  : 'not_elected';
-          return {
-            ...pos,
-            totalValidSelections: decisive,
-            abstentionCount,
-            totalBallotsForPosition: decisive + abstentionCount,
-            candidates: [
-              {
-                ...pos.candidates[0],
-                voteCount: yesCount,
-                percentage: yesPct,
-                yesCount,
-                yesPercentage: yesPct,
-                noCount,
-                noPercentage: noPct,
-                outcome,
-              },
-            ],
-          };
-        }
-        const candCounts = pos.candidates.map((c) => {
-          const votes = posRows
-            .filter((r) => r.choiceType === 'candidate' && r.candidateId === c.candidateId)
-            .reduce((s, r) => s + r.selectionCount, 0);
-          return { c, votes };
-        });
-        const validTotal = candCounts.reduce((s, x) => s + x.votes, 0);
-        const maxVotes = Math.max(0, ...candCounts.map((x) => x.votes));
-        const isTie = candCounts.filter((x) => x.votes === maxVotes && maxVotes > 0).length > 1;
-        return {
-          ...pos,
-          totalValidSelections: validTotal,
-          abstentionCount,
-          totalBallotsForPosition: validTotal + abstentionCount,
-          candidates: candCounts
-            .sort((a, b) => b.votes - a.votes)
-            .map(({ c, votes }) => {
-              const outcome: 'leading' | 'elected' | 'not_elected' | 'tied' =
-                maxVotes === 0
-                  ? 'not_elected'
-                  : votes === maxVotes
-                    ? isTie
-                      ? 'tied'
-                      : base.electionStatus === 'voting_open'
-                        ? 'leading'
-                        : 'elected'
-                    : 'not_elected';
-              return {
-                ...c,
-                voteCount: votes,
-                percentage: validTotal > 0 ? Number(((votes / validTotal) * 100).toFixed(1)) : 0,
-                outcome,
-              };
-            }),
-        };
-      });
-      return { ...base, positions: updatedPositions };
-    } catch {
-      return base;
-    }
+    throw new DomainError(
+      'Forbidden: live voting results and statistics are restricted strictly to authorized administrators.',
+      403
+    );
   }
 
   // ---- RESULTS RECONCILIATION, VERIFICATION & PUBLICATION ----
@@ -6084,12 +6374,26 @@ export class ElectionEngine {
     this.publications.set(electionId, report);
     this.recordAudit({
       electionId,
+      actorId: actor.id,
       actorName: actor.fullName,
       actorRole: actor.role!,
       action: 'results.verified',
       targetType: 'result_publication',
       targetId: electionId,
       details: `Verified reconciled tally (${report.totalAnonymousBallots} ballots, hash ${report.reconciliationHash.slice(0, 12)}…).`,
+    });
+    this.emitOfficialEventNotification({
+      electionId,
+      eventType: 'results_verified_admin',
+      category: 'results',
+      audience: 'admins',
+      title: `Results Verified — ${election.title}`,
+      body: `${actor.fullName} verified reconciled tallies (${report.totalAnonymousBallots} ballots). Authorized publication is now available.`,
+      actionRoute: '/admin',
+      dedupeKey: `results_verified_admin_${electionId}_${report.verifiedAt}`,
+      authorId: actor.id,
+      authorLabel: actor.fullName,
+      createAnnouncement: false,
     });
     return report;
   }
@@ -6110,6 +6414,7 @@ export class ElectionEngine {
 
     this.recordAudit({
       electionId,
+      actorId: actor.id,
       actorName: actor.fullName,
       actorRole: actor.role!,
       action: 'results.published',
@@ -6118,43 +6423,451 @@ export class ElectionEngine {
       details: `Authorized official public publication of results for ${election.title}.`,
     });
 
-    await this.dispatchNotification({
+    this.emitOfficialEventNotification({
+      electionId,
       eventType: 'results_published',
-      recipientLabel: 'All Accredited Students',
-      title: `Official Results Published — ${election.title}`,
-      body: `Verified election results for ${election.title} are now published on the DEPT-VOTE Results page.`,
+      category: 'results',
+      audience: 'all_students',
+      title: 'OFFICIAL ELECTION RESULTS PUBLISHED',
+      body: `The official, verified election results for ${election.title} have been approved and published by the Election Committee. View the official summary on the DEPT-VOTE Results page.`,
+      actionRoute: '/results',
+      dedupeKey: `results_published_${electionId}_${report.publishedAt}`,
+      authorId: actor.id,
+      authorLabel: actor.fullName,
+      createAnnouncement: true,
+      isPinned: true,
     });
 
     return report;
   }
 
-  exportResultsCsv(actor: AuthSessionUser, electionId: string): string {
+  /**
+   * Builds the authoritative, PII-free Election Report (used by Admin UI, CSV, and printable PDF).
+   * Strictly distinguishes highest recorded votes from officially declared winners.
+   */
+  async getElectionReportAsync(
+    actor: AuthSessionUser,
+    electionId: string
+  ): Promise<ElectionReportPayload> {
+    const live = await this.getAdminLiveResultsAsync(actor, electionId);
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    const existingPub = this.publications.get(electionId) ?? null;
+    const isPublished = Boolean(existingPub?.published && election.status === 'published');
+    const review = this.resultReviews.get(electionId) ?? null;
+    const statusLabels: Record<ElectionStatus, string> = {
+      draft: 'Draft',
+      scheduled: 'Scheduled',
+      candidate_registration_open: 'Candidate Registration Open',
+      accreditation_open: 'Accreditation Open',
+      accreditation_closed: 'Accreditation Closed',
+      ready_for_voting: 'Ready for Voting',
+      voting_open: 'Voting Open',
+      voting_closed: 'Closed',
+      results_under_review: 'Results Under Review',
+      results_verified: 'Results Verified',
+      published: 'Officially Published',
+    };
+
+    const positions: ElectionReportPosition[] = live.positions.map((pos) => {
+      if (pos.ballotMode === 'uncontested') {
+        const sole = pos.candidates[0];
+        const decisive = sole ? sole.yesCount + sole.noCount : 0;
+        const isTieOrInconclusive = !sole || decisive === 0 || sole.yesCount === sole.noCount;
+        const flagNote = !sole
+          ? 'No candidate on ballot.'
+          : decisive === 0
+            ? 'Inconclusive: no decisive YES/NO votes recorded.'
+            : sole.yesCount === sole.noCount
+              ? `Tie flagged: ${sole.yesCount} YES vs ${sole.noCount} NO — pending election rules.`
+              : sole.noCount > sole.yesCount
+                ? `Majority NO (${sole.noCount} NO vs ${sole.yesCount} YES) — requires committee review.`
+                : null;
+        const entries: ElectionReportEntry[] = sole
+          ? [
+              {
+                candidateId: sole.candidateId,
+                displayName: sole.displayName,
+                departmentCode: sole.departmentCode,
+                photoUrl: sole.photoUrl,
+                rank: 1,
+                voteCount: sole.yesCount,
+                percentage: sole.yesPercentage,
+                yesCount: sole.yesCount,
+                yesPercentage: sole.yesPercentage,
+                noCount: sole.noCount,
+                noPercentage: sole.noPercentage,
+                marginFromNext: sole.yesCount - sole.noCount,
+                isHighestVote: sole.yesCount > sole.noCount,
+                isTied: decisive > 0 && sole.yesCount === sole.noCount,
+                highestVoteLabel:
+                  decisive === 0
+                    ? 'No decisive votes'
+                    : sole.yesCount > sole.noCount
+                      ? isPublished
+                        ? 'Officially Declared (YES Majority)'
+                        : 'Highest Recorded (YES > NO — Pending Declaration)'
+                      : sole.yesCount === sole.noCount
+                        ? 'Tie (YES = NO)'
+                        : 'Majority NO Recorded',
+                declarationStatus: isPublished
+                  ? sole.yesCount > sole.noCount
+                    ? 'officially_declared'
+                    : 'not_leading'
+                  : isTieOrInconclusive
+                    ? 'tie_inconclusive'
+                    : sole.yesCount > sole.noCount
+                      ? 'pending_review'
+                      : 'not_leading',
+              },
+            ]
+          : [];
+        return {
+          positionId: pos.positionId,
+          positionTitle: pos.positionTitle,
+          displayOrder: pos.displayOrder,
+          ballotMode: 'uncontested',
+          totalValidVotes: decisive,
+          abstentionCount: pos.abstentionCount,
+          totalBallotsForPosition: pos.totalBallotsForPosition,
+          isTieOrInconclusive,
+          flagNote,
+          highestVoteSummary: sole
+            ? `${sole.displayName} — ${sole.yesCount} YES / ${sole.noCount} NO${sole.yesCount > sole.noCount ? ' (YES Majority)' : sole.yesCount === sole.noCount ? ' (TIE)' : ' (NO Majority)'}`
+            : 'No candidate recorded',
+          entries,
+        };
+      }
+
+      const sorted = [...pos.candidates].sort((a, b) => b.voteCount - a.voteCount);
+      const maxVotes = sorted[0]?.voteCount ?? 0;
+      const topTied = maxVotes > 0 && sorted.filter((c) => c.voteCount === maxVotes).length > 1;
+      const isTieOrInconclusive = maxVotes === 0 || topTied;
+      const flagNote =
+        maxVotes === 0
+          ? 'Inconclusive: no valid votes recorded for this position.'
+          : topTied
+            ? `Tie flagged at ${maxVotes} vote(s) — apply approved tie-breaking rules before declaration.`
+            : null;
+
+      let prevVotes: number | null = null;
+      let currentRank = 0;
+      const entries: ElectionReportEntry[] = sorted.map((c, idx) => {
+        if (prevVotes === null || c.voteCount < prevVotes) {
+          currentRank = idx + 1;
+          prevVotes = c.voteCount;
+        }
+        const nextCandidate = sorted[idx + 1];
+        const marginFromNext = nextCandidate ? c.voteCount - nextCandidate.voteCount : null;
+        const isHighestVote = maxVotes > 0 && c.voteCount === maxVotes;
+        const isTied =
+          c.voteCount > 0 && sorted.filter((other) => other.voteCount === c.voteCount).length > 1;
+        return {
+          candidateId: c.candidateId,
+          displayName: c.displayName,
+          departmentCode: c.departmentCode,
+          photoUrl: c.photoUrl,
+          rank: currentRank,
+          voteCount: c.voteCount,
+          percentage: c.percentage,
+          yesCount: 0,
+          yesPercentage: 0,
+          noCount: 0,
+          noPercentage: 0,
+          marginFromNext,
+          isHighestVote,
+          isTied,
+          highestVoteLabel: !isHighestVote
+            ? `Rank #${currentRank}`
+            : topTied
+              ? 'Tied for Highest Recorded Votes'
+              : isPublished
+                ? 'Officially Declared Winner'
+                : 'Highest Recorded Votes (Pending Declaration)',
+          declarationStatus: isPublished
+            ? isHighestVote && !topTied
+              ? 'officially_declared'
+              : isHighestVote && topTied
+                ? 'tie_inconclusive'
+                : 'not_leading'
+            : isHighestVote && topTied
+              ? 'tie_inconclusive'
+              : isHighestVote
+                ? 'pending_review'
+                : 'not_leading',
+        };
+      });
+
+      const lead = entries[0];
+      const highestVoteSummary =
+        !lead || maxVotes === 0
+          ? 'No valid votes recorded'
+          : topTied
+            ? `Tie at ${maxVotes} vote(s): ${entries
+                .filter((e) => e.isHighestVote)
+                .map((e) => e.displayName)
+                .join(' & ')}`
+            : `${lead.displayName} (${lead.voteCount} vote${lead.voteCount === 1 ? '' : 's'}, ${lead.percentage.toFixed(1)}%)`;
+
+      return {
+        positionId: pos.positionId,
+        positionTitle: pos.positionTitle,
+        displayOrder: pos.displayOrder,
+        ballotMode: 'contested',
+        totalValidVotes: pos.totalValidSelections,
+        abstentionCount: pos.abstentionCount,
+        totalBallotsForPosition: pos.totalBallotsForPosition,
+        isTieOrInconclusive,
+        flagNote,
+        highestVoteSummary,
+        entries,
+      };
+    });
+
+    const hashPayload = JSON.stringify({
+      electionId,
+      totalSubmittedBallots: live.totalSubmittedBallots ?? 0,
+      totalAnonymousBallots: live.totalAnonymousBallots ?? 0,
+      positions: positions.map((p) => ({
+        id: p.positionId,
+        abs: p.abstentionCount,
+        e: p.entries.map((x) => [x.candidateId, x.voteCount, x.yesCount, x.noCount]),
+      })),
+    });
+
+    return {
+      electionId: election.id,
+      electionName: election.title,
+      academicSession: election.academicSession,
+      electionStatus: election.status,
+      electionStatusLabel: statusLabels[election.status] ?? election.status,
+      generatedAtIso: this.now().toISOString(),
+      dataSource: this.normalizedVotingStore ? 'database_rpc' : 'server_store',
+      totalRegisteredStudents: live.totalRegistered ?? 0,
+      totalEligibleVoters: live.totalEligible ?? 0,
+      totalSubmittedBallots: live.totalSubmittedBallots ?? 0,
+      totalAnonymousBallots: live.totalAnonymousBallots ?? 0,
+      reconciliationMatched: Boolean(live.reconciliationMatched),
+      turnoutPercentage: live.turnoutPct ?? 0,
+      reconciliationHash: computeSha256Hex(hashPayload),
+      verifiedByName: existingPub?.verifiedByName ?? null,
+      verifiedAt: existingPub?.verifiedAt ?? null,
+      approvedByName: existingPub?.approvedByName ?? null,
+      published: isPublished,
+      publishedAt: existingPub?.publishedAt ?? null,
+      review,
+      positions,
+    };
+  }
+
+  saveResultReview(
+    actor: AuthSessionUser,
+    electionId: string,
+    input: { reviewStatus: ResultReviewStatus; remarks: string }
+  ): ResultReviewRecord {
+    if (
+      actor.kind !== 'admin' ||
+      (!hasPermission(actor.role, 'reconcile_results') &&
+        !hasPermission(actor.role, 'verify_results') &&
+        !hasPermission(actor.role, 'publish_results'))
+    ) {
+      throw new DomainError(
+        `Forbidden: role "${actor.role ?? 'none'}" lacks permission to record result reviews.`,
+        403
+      );
+    }
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+    const record: ResultReviewRecord = {
+      electionId,
+      reviewStatus: input.reviewStatus,
+      remarks: sanitizePlainText(input.remarks),
+      reviewerId: actor.id,
+      reviewerName: actor.fullName,
+      reviewerRole: actor.role!,
+      updatedAt: this.now().toISOString(),
+    };
+    this.resultReviews.set(electionId, record);
+    this.recordAudit({
+      electionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'results.review_recorded',
+      targetType: 'result_review',
+      targetId: electionId,
+      details: `Recorded result review status "${record.reviewStatus}". No vote totals were altered.`,
+    });
+    return record;
+  }
+
+  recordPdfReportAudit(actor: AuthSessionUser, electionId: string): { loggedAt: string } {
     this.assertAdminPerm(actor, 'export_reports');
-    const report = this.getOrComputeAdminResults(actor, electionId);
-    const lines: string[] = [
-      ['Position', 'Ballot Mode', 'Candidate', 'Department', 'Votes / YES', 'NO', 'Abstentions', 'Percentage (%)', 'Outcome']
-        .map(escapeCsvCell)
-        .join(','),
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+    const loggedAt = this.now().toISOString();
+    this.recordAudit({
+      electionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'report.pdf_generated',
+      targetType: 'election_report',
+      targetId: electionId,
+      details: `Generated printable PDF election report for ${election.title}. Zero voter PII included.`,
+    });
+    return { loggedAt };
+  }
+
+  async exportResultsCsvAsync(actor: AuthSessionUser, electionId: string): Promise<string> {
+    this.assertAdminPerm(actor, 'export_reports');
+    const report = await this.getElectionReportAsync(actor, electionId);
+    const header = [
+      'Election Name',
+      'Electoral Position',
+      'Ballot Mode',
+      'Candidate Name',
+      'Department',
+      'Total Votes',
+      'YES Votes (Uncontested)',
+      'NO Votes (Uncontested)',
+      'Vote Percentage (%)',
+      'Candidate Ranking',
+      'Vote Margin / Diff',
+      'Abstentions',
+      'Total Valid Ballots',
+      'Total Registered Students',
+      'Total Eligible Voters',
+      'Total Submitted Ballots',
+      'Voter Turnout Percentage (%)',
+      'Election Status',
+      'Highest Vote / Declaration Status',
+      'Tie / Review Flag',
+      'Report Generation Date',
     ];
+    const lines: string[] = [header.map(escapeCsvCell).join(',')];
     for (const pos of report.positions) {
       for (const e of pos.entries) {
         lines.push(
           [
+            report.electionName,
             pos.positionTitle,
             pos.ballotMode,
             e.displayName,
             e.departmentCode,
             pos.ballotMode === 'uncontested' ? e.yesCount : e.voteCount,
+            pos.ballotMode === 'uncontested' ? e.yesCount : '',
             pos.ballotMode === 'uncontested' ? e.noCount : '',
-            pos.abstentionCount,
             e.percentage.toFixed(2),
-            e.outcome.toUpperCase(),
+            e.rank,
+            e.marginFromNext === null ? '' : e.marginFromNext,
+            pos.abstentionCount,
+            pos.totalValidVotes,
+            report.totalRegisteredStudents,
+            report.totalEligibleVoters,
+            report.totalSubmittedBallots,
+            report.turnoutPercentage.toFixed(2),
+            report.electionStatusLabel,
+            e.highestVoteLabel,
+            pos.flagNote ?? '',
+            report.generatedAtIso,
           ]
             .map(escapeCsvCell)
             .join(',')
         );
       }
     }
+
+    this.recordAudit({
+      electionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'report.csv_exported',
+      targetType: 'election_report',
+      targetId: electionId,
+      details: `Exported CSV election report for ${report.electionName} (${report.totalSubmittedBallots} ballots). Zero voter PII included.`,
+    });
+    return '\uFEFF' + lines.join('\r\n');
+  }
+
+  exportResultsCsv(actor: AuthSessionUser, electionId: string): string {
+    this.assertAdminPerm(actor, 'export_reports');
+    const report = this.getOrComputeAdminResults(actor, electionId);
+    const election = this.elections.find((e) => e.id === electionId)!;
+    const totalRegistered = this.studentAccounts.filter((acc) => {
+      const stu = this.students.find((s) => s.id === acc.studentId);
+      return stu && election.participatingDepartmentIds.includes(stu.departmentId);
+    }).length;
+    const generatedAtIso = this.now().toISOString();
+    const lines: string[] = [
+      [
+        'Election Name',
+        'Electoral Position',
+        'Ballot Mode',
+        'Candidate Name',
+        'Department',
+        'Total Votes',
+        'YES Votes (Uncontested)',
+        'NO Votes (Uncontested)',
+        'Vote Percentage (%)',
+        'Candidate Ranking',
+        'Abstentions',
+        'Total Valid Ballots',
+        'Total Registered Students',
+        'Total Eligible Voters',
+        'Voter Turnout Percentage (%)',
+        'Election Status',
+        'Outcome',
+        'Report Generation Date',
+      ]
+        .map(escapeCsvCell)
+        .join(','),
+    ];
+    for (const pos of report.positions) {
+      const validBallots = pos.entries.reduce(
+        (sum, x) => sum + (pos.ballotMode === 'uncontested' ? x.yesCount + x.noCount : x.voteCount),
+        0
+      );
+      for (let i = 0; i < pos.entries.length; i += 1) {
+        const e = pos.entries[i];
+        lines.push(
+          [
+            report.electionTitle,
+            pos.positionTitle,
+            pos.ballotMode,
+            e.displayName,
+            e.departmentCode,
+            pos.ballotMode === 'uncontested' ? e.yesCount : e.voteCount,
+            pos.ballotMode === 'uncontested' ? e.yesCount : '',
+            pos.ballotMode === 'uncontested' ? e.noCount : '',
+            e.percentage.toFixed(2),
+            i + 1,
+            pos.abstentionCount,
+            validBallots,
+            totalRegistered,
+            report.totalEligible,
+            report.turnoutPercentage.toFixed(2),
+            election.status,
+            e.outcome.toUpperCase(),
+            generatedAtIso,
+          ]
+            .map(escapeCsvCell)
+            .join(',')
+        );
+      }
+    }
+    this.recordAudit({
+      electionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'report.csv_exported',
+      targetType: 'election_report',
+      targetId: electionId,
+      details: `Exported CSV election report for ${report.electionTitle}.`,
+    });
     return '\uFEFF' + lines.join('\r\n');
   }
 
@@ -6168,18 +6881,131 @@ export class ElectionEngine {
     return this.adminUsers.map((u) => this.toAdminRoleSummary(u));
   }
 
-  getNotifications(actor: AuthSessionUser): NotificationItem[] {
-    if (actor.kind === 'admin') {
-      return this.notifications.slice(0, 50);
+  private getScopedNotificationsForUser(actor: AuthSessionUser): NotificationItem[] {
+    this.publishDueScheduledAnnouncements();
+    return this.notifications.filter((n) => {
+      if (n.channel !== 'in_app') return actor.kind === 'admin';
+      if (actor.kind === 'admin') {
+        return true;
+      }
+      // Strict privacy: never expose admin-only notices or unpublished results to students
+      if (n.recipientScope === 'admins') return false;
+      if (n.recipientScope === 'all_students') return true;
+      if (n.recipientScope === 'user' && n.recipientUserId) return n.recipientUserId === actor.id;
+      return (
+        n.recipientLabel === actor.matricNumber ||
+        n.recipientLabel === actor.email ||
+        n.recipientLabel === 'All Accredited Students'
+      );
+    });
+  }
+
+  getUserNotifications(actor: AuthSessionUser): {
+    notifications: UserNotificationView[];
+    unreadCount: number;
+  } {
+    const scoped = this.getScopedNotificationsForUser(actor).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    const items: UserNotificationView[] = scoped.slice(0, 100).map((n) => {
+      const readAt = this.notificationReads.get(`${actor.id}::${n.id}`) ?? null;
+      return {
+        ...n,
+        read: Boolean(readAt),
+        readAt,
+      };
+    });
+    const unreadCount = items.filter((n) => n.channel === 'in_app' && !n.read).length;
+    return { notifications: items, unreadCount };
+  }
+
+  markNotificationRead(actor: AuthSessionUser, notificationId: string): { unreadCount: number } {
+    const scoped = this.getScopedNotificationsForUser(actor);
+    const target = scoped.find((n) => n.id === notificationId);
+    if (!target) throw new DomainError('Notification not found.', 404);
+    const key = `${actor.id}::${notificationId}`;
+    if (!this.notificationReads.has(key)) {
+      this.notificationReads.set(key, this.now().toISOString());
     }
-    return this.notifications
-      .filter(
-        (n) =>
-          n.recipientLabel === actor.matricNumber ||
-          n.recipientLabel === actor.email ||
-          n.recipientLabel === 'All Accredited Students'
-      )
-      .slice(0, 30);
+    return { unreadCount: this.getUserNotifications(actor).unreadCount };
+  }
+
+  markAllNotificationsRead(actor: AuthSessionUser): { unreadCount: number; markedCount: number } {
+    const scoped = this.getScopedNotificationsForUser(actor);
+    const nowIso = this.now().toISOString();
+    let markedCount = 0;
+    for (const n of scoped) {
+      if (n.channel !== 'in_app') continue;
+      const key = `${actor.id}::${n.id}`;
+      if (!this.notificationReads.has(key)) {
+        this.notificationReads.set(key, nowIso);
+        markedCount += 1;
+      }
+    }
+    return { unreadCount: 0, markedCount };
+  }
+
+  getNotifications(actor: AuthSessionUser): NotificationItem[] {
+    return this.getUserNotifications(actor).notifications;
+  }
+
+  getPushStatus(actor: AuthSessionUser): PushStatusView {
+    const active = this.pushSubscriptions.filter((s) => s.userId === actor.id && s.isActive);
+    return {
+      configured: isWebPushConfigured(),
+      subscribed: active.length > 0,
+      activeDevices: active.length,
+      vapidPublicKey: getPublicVapidKey(),
+    };
+  }
+
+  savePushSubscription(actor: AuthSessionUser, input: PushSubscriptionInput): PushStatusView {
+    const nowIso = this.now().toISOString();
+    const existing = this.pushSubscriptions.find((s) => s.endpoint === input.endpoint);
+    if (existing) {
+      existing.userId = actor.id;
+      existing.userKind = actor.kind;
+      existing.p256dhKey = input.keys.p256dh;
+      existing.authKey = input.keys.auth;
+      existing.userAgent = input.userAgent ? input.userAgent.slice(0, 300) : existing.userAgent;
+      existing.isActive = true;
+      existing.failureCount = 0;
+      existing.lastError = null;
+      existing.updatedAt = nowIso;
+    } else {
+      this.pushSubscriptions.push({
+        id: `psb_${crypto.randomUUID().slice(0, 8)}`,
+        userId: actor.id,
+        userKind: actor.kind,
+        endpoint: input.endpoint,
+        p256dhKey: input.keys.p256dh,
+        authKey: input.keys.auth,
+        userAgent: input.userAgent ? input.userAgent.slice(0, 300) : null,
+        isActive: true,
+        failureCount: 0,
+        lastError: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastSuccessAt: null,
+      });
+    }
+    return this.getPushStatus(actor);
+  }
+
+  removePushSubscription(actor: AuthSessionUser, endpoint: string): PushStatusView {
+    const existing = this.pushSubscriptions.find(
+      (s) => s.endpoint === endpoint && s.userId === actor.id
+    );
+    if (existing) {
+      existing.isActive = false;
+      existing.updatedAt = this.now().toISOString();
+    }
+    return this.getPushStatus(actor);
+  }
+
+  getNotificationDeliveries(actor: AuthSessionUser): NotificationDeliveryRecord[] {
+    this.assertAdminPerm(actor, 'view_dashboard');
+    return this.notificationDeliveries.slice(0, 100);
   }
 
   // ==========================================================================

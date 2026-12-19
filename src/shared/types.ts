@@ -419,19 +419,50 @@ export interface CandidateApplication {
   reviewHistory?: CandidateReviewRecord[];
 }
 
+export type AnnouncementCategory =
+  | 'general'
+  | 'registration'
+  | 'voting'
+  | 'results'
+  | 'important';
+
+export const ANNOUNCEMENT_CATEGORY_LABELS: Record<AnnouncementCategory, string> = {
+  general: 'General',
+  registration: 'Registration',
+  voting: 'Voting',
+  results: 'Election Results',
+  important: 'Important Notice',
+};
+
+export type AnnouncementAudience = 'all_students' | 'admins' | 'public';
+
+export type AnnouncementStatus = 'draft' | 'scheduled' | 'published' | 'withdrawn';
+
 export interface Announcement {
   id: string;
   electionId: string;
   title: string;
-  category: string;
+  category: AnnouncementCategory | string;
   summary?: string;
   body: string;
   imageUrl?: string | null;
   departmentId?: string | null;
+  audience?: AnnouncementAudience;
+  status?: AnnouncementStatus;
   isPublished: boolean;
+  isPinned?: boolean;
+  scheduledFor?: string | null;
   publishedAt: string;
+  updatedAt?: string | null;
+  withdrawnAt?: string | null;
+  withdrawnReason?: string | null;
+  actionRoute?: string | null;
+  dedupeKey?: string | null;
+  sourceEvent?: string | null;
+  authorId?: string | null;
   authorLabel: string;
 }
+
 
 export interface BallotPositionItem {
   positionId: string;
@@ -582,15 +613,54 @@ export interface AuditLogEntry {
 
 export interface NotificationItem {
   id: string;
-  channel: 'in_app' | 'email' | 'sms';
+  electionId?: string | null;
+  announcementId?: string | null;
+  channel: 'in_app' | 'email' | 'sms' | 'push';
   eventType: string;
+  category?: AnnouncementCategory;
+  recipientScope?: 'all_students' | 'admins' | 'user';
+  recipientUserId?: string | null;
   recipientLabel: string;
   title: string;
   body: string;
-  deliveryStatus: 'queued' | 'sent' | 'failed' | 'not_configured' | 'sandbox' | 'read';
+  actionRoute?: string | null;
+  dedupeKey?: string | null;
+  deliveryStatus: 'queued' | 'sent' | 'failed' | 'not_configured' | 'sandbox' | 'read' | 'expired';
   deliveryDetail?: string | null;
   providerMessageId?: string | null;
   createdAt: string;
+}
+
+export interface UserNotificationView extends NotificationItem {
+  read: boolean;
+  readAt: string | null;
+}
+
+export interface NotificationDeliveryRecord {
+  id: string;
+  notificationId: string;
+  subscriptionId?: string | null;
+  userId?: string | null;
+  channel: 'in_app' | 'push' | 'email' | 'sms';
+  status: 'queued' | 'sent' | 'failed' | 'expired' | 'not_configured';
+  errorDetail?: string | null;
+  createdAt: string;
+}
+
+export interface PushSubscriptionInput {
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  userAgent?: string | null;
+}
+
+export interface PushStatusView {
+  configured: boolean;
+  subscribed: boolean;
+  activeDevices: number;
+  vapidPublicKey: string | null;
 }
 
 export interface AdminUserAccount {
@@ -1063,4 +1133,88 @@ export interface LiveElectionResultsReport {
   turnoutPct?: number;
   positions: LivePositionResult[];
 }
+
+export type ResultReviewStatus =
+  | 'pending_review'
+  | 'under_review'
+  | 'cleared_for_declaration'
+  | 'tie_unresolved'
+  | 'requires_recount';
+
+export const RESULT_REVIEW_STATUS_LABELS: Record<ResultReviewStatus, string> = {
+  pending_review: 'Pending Review',
+  under_review: 'Under Committee Review',
+  cleared_for_declaration: 'Cleared for Declaration',
+  tie_unresolved: 'Tie / Inconclusive — Pending Rules',
+  requires_recount: 'Requires Audit / Recount',
+};
+
+export interface ResultReviewRecord {
+  electionId: string;
+  reviewStatus: ResultReviewStatus;
+  remarks: string;
+  reviewerId?: string | null;
+  reviewerName: string;
+  reviewerRole: string;
+  updatedAt: string;
+}
+
+export interface ElectionReportEntry {
+  candidateId: string;
+  displayName: string;
+  departmentCode: string;
+  photoUrl: string | null;
+  rank: number;
+  voteCount: number;
+  percentage: number;
+  yesCount: number;
+  yesPercentage: number;
+  noCount: number;
+  noPercentage: number;
+  marginFromNext: number | null;
+  isHighestVote: boolean;
+  isTied: boolean;
+  /** Strictly distinguishes highest recorded votes from officially declared winner */
+  highestVoteLabel: string;
+  declarationStatus: 'officially_declared' | 'pending_review' | 'tie_inconclusive' | 'not_leading';
+}
+
+export interface ElectionReportPosition {
+  positionId: string;
+  positionTitle: string;
+  displayOrder: number;
+  ballotMode: 'contested' | 'uncontested';
+  totalValidVotes: number;
+  abstentionCount: number;
+  totalBallotsForPosition: number;
+  isTieOrInconclusive: boolean;
+  flagNote: string | null;
+  highestVoteSummary: string;
+  entries: ElectionReportEntry[];
+}
+
+export interface ElectionReportPayload {
+  electionId: string;
+  electionName: string;
+  academicSession: string;
+  electionStatus: ElectionStatus;
+  electionStatusLabel: string;
+  generatedAtIso: string;
+  dataSource: 'database_rpc' | 'server_store';
+  totalRegisteredStudents: number;
+  totalEligibleVoters: number;
+  totalSubmittedBallots: number;
+  totalAnonymousBallots: number;
+  reconciliationMatched: boolean;
+  turnoutPercentage: number;
+  reconciliationHash: string;
+  verifiedByName: string | null;
+  verifiedAt: string | null;
+  approvedByName: string | null;
+  published: boolean;
+  publishedAt: string | null;
+  review: ResultReviewRecord | null;
+  positions: ElectionReportPosition[];
+}
+
 

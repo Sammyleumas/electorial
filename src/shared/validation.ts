@@ -304,12 +304,76 @@ export const studentImportRowSchema = z.object({
   verifiedPhone: z.string().trim().max(24).optional().or(z.literal('')),
 });
 
+export const announcementCategorySchema = z.enum([
+  'general',
+  'registration',
+  'voting',
+  'results',
+  'important',
+]);
+
+export const announcementAudienceSchema = z.enum(['all_students', 'admins', 'public']);
+
 export const announcementCreateSchema = z.object({
   electionId: z.string().min(1),
   title: z.string().trim().min(4).max(160),
-  category: z.string().trim().min(2).max(40).default('Official Notice'),
+  category: z.string().trim().min(2).max(40).default('general'),
+  summary: z.string().trim().max(320).optional(),
   body: z.string().trim().min(10).max(4000),
+  audience: announcementAudienceSchema.default('all_students'),
+  isPinned: z.boolean().default(false),
+  publishNow: z.boolean().default(true),
+  scheduledFor: z.string().datetime().optional().nullable(),
+  actionRoute: z.string().trim().max(120).optional().nullable(),
 });
+
+export const announcementUpdateSchema = z.object({
+  title: z.string().trim().min(4).max(160).optional(),
+  category: z.string().trim().min(2).max(40).optional(),
+  summary: z.string().trim().max(320).optional().nullable(),
+  body: z.string().trim().min(10).max(4000).optional(),
+  audience: announcementAudienceSchema.optional(),
+  isPinned: z.boolean().optional(),
+  publishNow: z.boolean().optional(),
+  scheduledFor: z.string().datetime().optional().nullable(),
+  actionRoute: z.string().trim().max(120).optional().nullable(),
+});
+
+export const announcementWithdrawSchema = z.object({
+  reason: z.string().trim().min(5, 'Provide a clear withdrawal reason (min 5 characters).').max(400),
+});
+
+export const resultReviewSchema = z.object({
+  reviewStatus: z.enum([
+    'pending_review',
+    'under_review',
+    'cleared_for_declaration',
+    'tie_unresolved',
+    'requires_recount',
+  ]),
+  remarks: z.string().trim().max(2000).default(''),
+});
+
+export const pushSubscribeSchema = z.object({
+  endpoint: z
+    .string()
+    .trim()
+    .url('Invalid push endpoint URL.')
+    .refine(
+      (u) => u.startsWith('https://') || u.startsWith('http://localhost'),
+      'Push endpoint must use HTTPS.'
+    ),
+  keys: z.object({
+    p256dh: z.string().trim().min(10).max(512),
+    auth: z.string().trim().min(6).max(256),
+  }),
+  userAgent: z.string().trim().max(300).optional().nullable(),
+});
+
+export const pushUnsubscribeSchema = z.object({
+  endpoint: z.string().trim().min(5).max(2000),
+});
+
 
 export const departmentCreateSchema = z.object({
   facultyId: z.string().min(1),
