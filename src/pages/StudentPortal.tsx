@@ -17,12 +17,9 @@ import { RegistrationCountdown } from '../components/RegistrationCountdown.tsx';
 import { apiFetch } from '../lib/api.ts';
 import type {
   AuthSessionUser,
-  BallotPositionItem,
-  BallotSelectionInput,
   StudentAccountStatus,
   StudentApprovalPortalState,
   StudentCorrectionRequest,
-  VotingReceipt,
 } from '../shared/types.ts';
 
 interface Props {
@@ -31,7 +28,7 @@ interface Props {
   onNavigate: (next: AppRoute) => void;
 }
 
-type PortalTab = 'overview' | 'ballot' | 'corrections' | 'history';
+type PortalTab = 'overview' | 'corrections' | 'history';
 
 const BANNER_STYLE: Record<StudentAccountStatus, string> = {
   approved: 'bg-[#F0FDF4] border-[#25A937] text-[#1E822C]',
@@ -71,24 +68,11 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
   const [corrNote, setCorrNote] = useState('');
   const [corrBusy, setCorrBusy] = useState(false);
 
-  // Anonymous ballot booth state
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const [authExpiresAt, setAuthExpiresAt] = useState<string | null>(null);
-  const [ballot, setBallot] = useState<BallotPositionItem[]>([]);
-  const [selections, setSelections] = useState<Record<string, BallotSelectionInput>>({});
-  const [reviewStep, setReviewStep] = useState(false);
-  const [ballotBusy, setBallotBusy] = useState(false);
-  const [idempotencyKey, setIdempotencyKey] = useState<string>('');
-  const [submittedReceipt, setSubmittedReceipt] = useState<VotingReceipt | null>(null);
-
   const loadState = useCallback(async () => {
     setLoading(true);
     try {
       const data = await apiFetch<StudentApprovalPortalState>('/api/student/state');
       setState(data);
-      if (data.voting.receipt) {
-        setSubmittedReceipt(data.voting.receipt);
-      }
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load student portal.');
@@ -125,68 +109,6 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
       setError(err instanceof Error ? err.message : 'Unable to submit correction request.');
     } finally {
       setCorrBusy(false);
-    }
-  };
-
-  const handleAuthorizeBallot = async () => {
-    if (!state) return;
-    setError(null);
-    setNotice(null);
-    setBallotBusy(true);
-    try {
-      const res = await apiFetch<{
-        authorizationToken: string;
-        expiresAt: string;
-        ballot: BallotPositionItem[];
-      }>('/api/student/ballot/authorize', {
-        method: 'POST',
-        body: { electionId: state.election.id },
-      });
-      setAuthToken(res.authorizationToken);
-      setAuthExpiresAt(res.expiresAt);
-      setBallot(res.ballot);
-      setSelections({});
-      setReviewStep(false);
-      setIdempotencyKey(`ballot-${crypto.randomUUID()}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to unlock anonymous ballot.');
-    } finally {
-      setBallotBusy(false);
-    }
-  };
-
-  const handleSubmitAnonymousBallot = async () => {
-    if (!state || !authToken) return;
-    const missing = ballot.filter((b) => !selections[b.positionId]);
-    if (missing.length > 0) {
-      setError(`Please select a choice (or abstain where allowed) for: ${missing[0].title}`);
-      return;
-    }
-    setError(null);
-    setBallotBusy(true);
-    try {
-      const res = await apiFetch<{ receipt: VotingReceipt; wasDuplicateRetry: boolean }>(
-        '/api/student/ballot/submit',
-        {
-          method: 'POST',
-          body: {
-            electionId: state.election.id,
-            authorizationToken: authToken,
-            idempotencyKey,
-            selections: ballot.map((b) => selections[b.positionId]),
-          },
-        }
-      );
-      setSubmittedReceipt(res.receipt);
-      setAuthToken(null);
-      setBallot([]);
-      setReviewStep(false);
-      setNotice('Your anonymous ballot has been recorded. Save or print your non-revealing receipt.');
-      await loadState();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ballot submission failed.');
-    } finally {
-      setBallotBusy(false);
     }
   };
 
@@ -329,8 +251,7 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
             <div className="flex flex-wrap gap-1 border-b border-[#E5E5E2]">
               {(
                 [
-                  ['overview', 'Profile & Register Record', ShieldCheck],
-                  ['ballot', 'Anonymous Ballot Booth', Vote],
+                  ['overview', 'Profile & Voting Access', ShieldCheck],
                   ['corrections', `Correction Requests (${state.correctionRequests.length})`, FileWarning],
                   ['history', `Approval History (${state.approvalHistory.length})`, History],
                 ] as Array<[PortalTab, string, typeof ShieldCheck]>
@@ -400,39 +321,71 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                     </h2>
                     <ol className="text-xs text-[#5C5C58] space-y-1.5 list-decimal list-inside leading-relaxed">
                       <li>Review approved candidates and manifestos on the Candidates page.</li>
-                      <li>When an eligible election is open, open the anonymous ballot booth below.</li>
-                      <li>Select one choice per position, review carefully, and submit once.</li>
-                      <li>Keep your confirmation receipt — your ballot selections stay completely anonymous.</li>
+                      <li>When voting is open, click <strong>Enter Voting Portal</strong> below.</li>
+                      <li>Confirm your choice for each position, review your ballot, and submit once.</li>
+                      <li>Save your receipt — your choices remain completely anonymous.</li>
                     </ol>
+
+                    {state.voting.receipt && (
+                      <div className="p-3.5 bg-[#F0FDF4] border border-[#25A937]/40 rounded-md space-y-1.5 text-xs">
+                        <p className="font-bold text-[#1E822C] flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Vote Submitted Successfully
+                        </p>
+                        <p className="font-mono text-[#242424]">
+                          Receipt: <strong className="select-all">{state.voting.receipt.receiptCode}</strong>
+                        </p>
+                        <p className="text-[11px] text-[#5C5C58]">
+                          Recorded {fmtDate(state.voting.receipt.votedAt)} · Zero selections disclosed
+                        </p>
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap gap-2 pt-2">
                       <button
                         type="button"
                         onClick={() => onNavigate({ page: 'candidates' })}
-                        className="px-3.5 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
+                        className="px-3.5 min-h-[40px] text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] cursor-pointer"
                       >
                         View Candidates
                       </button>
-                      {state.voting.hasVoted || submittedReceipt ? (
-                        <button
-                          type="button"
-                          onClick={() => setTab('ballot')}
-                          className="px-3.5 py-2 text-xs font-semibold text-[#1E822C] bg-[#F0FDF4] border border-[#25A937] rounded-md cursor-pointer inline-flex items-center gap-1.5"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          View Participation Receipt
-                        </button>
+                      {state.voting.hasVoted || state.voting.receipt ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => window.print()}
+                            className="px-3.5 min-h-[40px] text-xs font-semibold text-[#242424] border border-[#E5E5E2] hover:border-[#242424] rounded-md cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            Print Receipt
+                          </button>
+                          {state.voting.receipt && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onNavigate({
+                                  page: 'verify-receipt',
+                                  initialCode: state.voting.receipt!.receiptCode,
+                                })
+                              }
+                              className="px-3.5 min-h-[40px] text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer inline-flex items-center gap-1.5"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              Verify Receipt
+                            </button>
+                          )}
+                        </>
                       ) : state.accessCheck.allowed ? (
                         <button
                           type="button"
-                          onClick={() => setTab('ballot')}
-                          className="px-4 py-2 text-xs font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md cursor-pointer inline-flex items-center gap-1.5"
+                          onClick={() => onNavigate({ page: 'vote' })}
+                          className="px-5 min-h-[44px] text-xs font-bold uppercase tracking-wide text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md cursor-pointer inline-flex items-center gap-1.5"
                         >
-                          <Vote className="w-3.5 h-3.5" />
-                          Enter Anonymous Ballot Booth
+                          <Vote className="w-4 h-4" />
+                          Enter Voting Portal
                         </button>
                       ) : (
-                        <span className="px-3 py-2 text-xs text-[#5C5C58] bg-[#F7F7F5] border border-[#E5E5E2] rounded-md">
+                        <span className="px-3.5 py-2.5 text-xs text-[#5C5C58] bg-[#F7F7F5] border border-[#E5E5E2] rounded-md">
                           Voting currently unavailable
                         </span>
                       )}
@@ -488,298 +441,6 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                     </div>
                   )}
                 </div>
-              </div>
-            )}
-
-            {/* TAB: ANONYMOUS BALLOT BOOTH */}
-            {tab === 'ballot' && (
-              <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-5">
-                {submittedReceipt ? (
-                  <div className="max-w-lg mx-auto py-6 text-center space-y-4">
-                    <CheckCircle2 className="w-10 h-10 text-[#25A937] mx-auto" />
-                    <h2 className="text-xl font-bold text-[#242424]">
-                      Anonymous Ballot Submitted
-                    </h2>
-                    <p className="text-xs text-[#5C5C58] leading-relaxed">
-                      Your participation has been recorded separately from your ballot choices. This receipt proves you voted without revealing who you voted for.
-                    </p>
-                    <div className="p-4 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md space-y-1 text-left font-mono text-xs">
-                      <p>
-                        Receipt Code:{' '}
-                        <strong className="text-[#242424]">{submittedReceipt.receiptCode}</strong>
-                      </p>
-                      <p>Election: {submittedReceipt.electionTitle}</p>
-                      <p>Recorded At: {fmtDate(submittedReceipt.votedAt)}</p>
-                      <p>Status: Verified • Zero Vote Selections Stored on Receipt</p>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => window.print()}
-                        className="px-4 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md hover:border-[#242424] inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        Print Verification Receipt
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onNavigate({
-                            page: 'verify-receipt',
-                            initialCode: submittedReceipt.receiptCode,
-                          })
-                        }
-                        className="px-4 py-2 text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        Verify Receipt Publicly
-                      </button>
-                    </div>
-                  </div>
-                ) : !authToken ? (
-                  <div className="max-w-xl space-y-4">
-                    <h2 className="text-lg font-bold text-[#242424]">
-                      Anonymous Ballot Authorization
-                    </h2>
-                    <p className="text-xs text-[#5C5C58] leading-relaxed">
-                      When voting is open and your account is approved and eligible, the server issues a short-lived, single-use anonymous ballot authorization token. Your ballot selections are stored detached from your matriculation number, email, and student ID.
-                    </p>
-
-                    {!state.accessCheck.allowed ? (
-                      <div className="p-4 bg-[#FFF7ED] border border-[#E7742B]/40 rounded-md space-y-1.5 text-xs text-[#9A3412]">
-                        <p className="font-bold">Ballot Access Currently Blocked</p>
-                        {state.accessCheck.reasons.map((r, i) => (
-                          <p key={i}>• {r}</p>
-                        ))}
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={ballotBusy}
-                        onClick={() => void handleAuthorizeBallot()}
-                        className="px-5 py-3 text-sm font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md inline-flex items-center gap-2 cursor-pointer"
-                      >
-                        <Vote className="w-4 h-4" />
-                        {ballotBusy ? 'Authorizing…' : 'Enter Anonymous Ballot Booth'}
-                      </button>
-                    )}
-                  </div>
-                ) : !reviewStep ? (
-                  <div className="space-y-6">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E5E2] pb-3">
-                      <div>
-                        <h2 className="text-lg font-bold text-[#242424]">{state.election.title}</h2>
-                        <p className="text-[11px] text-[#5C5C58]">
-                          Single-use anonymous authorization active until {fmtDate(authExpiresAt)}.
-                        </p>
-                      </div>
-                    </div>
-
-                    {ballot.map((item) => {
-                        const sel = selections[item.positionId];
-                        return (
-                          <div
-                            key={item.positionId}
-                            className="border border-[#E5E5E2] rounded-lg p-4 space-y-3"
-                          >
-                            <div>
-                              <h3 className="text-sm font-bold text-[#242424]">
-                                {item.title}
-                              </h3>
-                              <p className="text-[11px] text-[#5C5C58]">
-                                {item.mode === 'uncontested'
-                                  ? 'Single approved candidate — vote YES or NO (a tie does not elect).'
-                                  : 'Contested race — select one candidate.'}
-                              </p>
-                            </div>
-
-                            {item.mode === 'uncontested' && item.candidates[0] ? (
-                              <div className="space-y-2">
-                                <p className="text-xs font-semibold text-[#242424]">
-                                  {item.candidates[0].displayName}{' '}
-                                  <span className="text-[#5C5C58] font-normal">
-                                    ({item.candidates[0].departmentCode}
-                                    {item.candidates[0].academicLevel
-                                      ? ` • ${item.candidates[0].academicLevel}L`
-                                      : ''}
-                                    )
-                                  </span>
-                                </p>
-                                <div className="flex flex-wrap gap-2">
-                                  {(['yes', 'no'] as const).map((choice) => (
-                                    <button
-                                      key={choice}
-                                      type="button"
-                                      onClick={() =>
-                                        setSelections((prev) => ({
-                                          ...prev,
-                                          [item.positionId]: {
-                                            positionId: item.positionId,
-                                            choiceType: choice,
-                                            candidateId: item.candidates[0].id,
-                                          },
-                                        }))
-                                      }
-                                      className={`px-4 py-2 text-xs font-semibold border rounded-md uppercase cursor-pointer ${
-                                        sel?.choiceType === choice
-                                          ? 'bg-[#242424] text-white border-[#242424]'
-                                          : 'bg-white text-[#242424] border-[#E5E5E2] hover:border-[#242424]'
-                                      }`}
-                                    >
-                                      {choice}
-                                    </button>
-                                  ))}
-                                  {item.allowAbstention && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setSelections((prev) => ({
-                                          ...prev,
-                                          [item.positionId]: {
-                                            positionId: item.positionId,
-                                            choiceType: 'abstain',
-                                            candidateId: null,
-                                          },
-                                        }))
-                                      }
-                                      className={`px-4 py-2 text-xs font-medium border rounded-md cursor-pointer ${
-                                        sel?.choiceType === 'abstain'
-                                          ? 'bg-[#5C5C58] text-white border-[#5C5C58]'
-                                          : 'bg-[#F7F7F5] text-[#5C5C58] border-[#E5E5E2]'
-                                      }`}
-                                    >
-                                      Abstain
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                {item.candidates.map((cand) => {
-                                  const picked =
-                                    sel?.choiceType === 'candidate' && sel.candidateId === cand.id;
-                                  return (
-                                    <button
-                                      key={cand.id}
-                                      type="button"
-                                      onClick={() =>
-                                        setSelections((prev) => ({
-                                          ...prev,
-                                          [item.positionId]: {
-                                            positionId: item.positionId,
-                                            choiceType: 'candidate',
-                                            candidateId: cand.id,
-                                          },
-                                        }))
-                                      }
-                                      className={`p-3 text-left border rounded-md transition-colors cursor-pointer ${
-                                        picked
-                                          ? 'border-[#25A937] bg-[#F0FDF4]'
-                                          : 'border-[#E5E5E2] bg-white hover:border-[#242424]'
-                                      }`}
-                                    >
-                                      <p className="text-xs font-bold text-[#242424]">
-                                        {cand.displayName}
-                                      </p>
-                                      <p className="text-[11px] text-[#5C5C58]">
-                                        {cand.departmentCode}
-                                        {cand.academicLevel ? ` • ${cand.academicLevel}L` : ''}
-                                      </p>
-                                    </button>
-                                  );
-                                })}
-                                {item.allowAbstention && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setSelections((prev) => ({
-                                        ...prev,
-                                        [item.positionId]: {
-                                          positionId: item.positionId,
-                                          choiceType: 'abstain',
-                                          candidateId: null,
-                                        },
-                                      }))
-                                    }
-                                    className={`p-3 text-left border rounded-md text-xs cursor-pointer ${
-                                      sel?.choiceType === 'abstain'
-                                        ? 'border-[#242424] bg-[#EFEFED] font-semibold'
-                                        : 'border-[#E5E5E2] bg-[#F7F7F5] text-[#5C5C58]'
-                                    }`}
-                                  >
-                                    Abstain for this position
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => setReviewStep(true)}
-                        className="px-5 py-2.5 text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md cursor-pointer"
-                      >
-                        Review Selections Before Submitting →
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <h2 className="text-lg font-bold text-[#242424]">
-                      Confirm Your Final Ballot Selections
-                    </h2>
-                    <p className="text-xs text-[#5C5C58]">
-                      Once submitted, your ballot cannot be edited or retracted.
-                    </p>
-                    <div className="divide-y divide-[#E5E5E2] border border-[#E5E5E2] rounded-md text-xs">
-                      {ballot.map((item) => {
-                          const sel = selections[item.positionId];
-                          const candName = item.candidates.find(
-                            (c) => c.id === sel?.candidateId
-                          )?.displayName;
-                          return (
-                            <div
-                              key={item.positionId}
-                              className="p-3 flex items-center justify-between gap-2"
-                            >
-                              <span className="font-semibold text-[#242424]">
-                                {item.title}
-                              </span>
-                              <span className="font-mono text-[#242424]">
-                                {!sel
-                                  ? 'Not selected'
-                                  : sel.choiceType === 'candidate'
-                                    ? candName
-                                    : sel.choiceType === 'abstain'
-                                      ? 'ABSTAIN'
-                                      : `${sel.choiceType.toUpperCase()} (${candName})`}
-                              </span>
-                            </div>
-                          );
-                        })}
-                    </div>
-                    <div className="flex flex-wrap gap-3 justify-between">
-                      <button
-                        type="button"
-                        onClick={() => setReviewStep(false)}
-                        className="px-4 py-2 text-xs font-semibold border border-[#E5E5E2] rounded-md cursor-pointer"
-                      >
-                        ← Edit Selections
-                      </button>
-                      <button
-                        type="button"
-                        disabled={ballotBusy}
-                        onClick={() => void handleSubmitAnonymousBallot()}
-                        className="px-5 py-2.5 text-sm font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md cursor-pointer"
-                      >
-                        {ballotBusy ? 'Submitting…' : 'Cast Anonymous Ballot Now'}
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
             )}
 

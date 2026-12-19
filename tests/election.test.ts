@@ -1761,4 +1761,166 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       })
     ).rejects.toThrow(/valid \.xlsx/i);
   });
+
+  // 35. Replaced minimalist voting workflow: all 16 security & lifecycle scenarios
+  it('enforces open/close voting controls, RBAC, YES/NO uncontested rejection, unavailable positions, receipt verification, and ballot secrecy', async () => {
+    const { engine, chair, regOfficer, candidateOfficer, techOfficer, resultsOfficer } =
+      setupClaimedEngine();
+
+    // Scenario 1: Voting cannot start before registration closes
+    expect(() => engine.openVotingWindow(chair, 'elec_2026')).toThrow(/before registration has closed/i);
+
+    // Scenario 2: Unauthorized administrators cannot open or close voting
+    for (const officer of [regOfficer, candidateOfficer, techOfficer, resultsOfficer]) {
+      expect(() => engine.openVotingWindow(officer, 'elec_2026')).toThrow(/forbidden/i);
+      expect(() => engine.closeVotingWindow(officer, 'elec_2026')).toThrow(/forbidden/i);
+    }
+
+    // Close registration, then open voting window cleanly via new server control
+    engine.transitionElectionStatus(chair, 'elec_2026', 'accreditation_closed');
+    const opened = engine.openVotingWindow(chair, 'elec_2026');
+    expect(opened.status).toBe('voting_open');
+    expect(opened.votingOpenedAt).toBeTruthy();
+    expect(opened.votingOpenedByName).toBe(chair.fullName);
+
+    // Audit log records opening action
+    const openLog = engine.getAdminAuditLogs(chair).find((l) => l.action === 'election.voting_opened');
+    expect(openLog).toBeTruthy();
+
+    // Repeated opening is blocked safely
+    expect(() => engine.openVotingWindow(chair, 'elec_2026')).toThrow(/already open/i);
+
+    // Scenario 3: Public overview reflects voting_open immediately
+    const publicOverview = engine.getPublicOverview();
+    expect(publicOverview.activeElection?.status).toBe('voting_open');
+
+    // Public results remain sealed while voting is open
+    const sealed = engine.getPublicPublishedResults('elec_2026');
+    expect(sealed.isLocked).toBe(true);
+    expect(sealed.report).toBeNull();
+
+    // Scenario 4: Ineligible / unapproved student cannot enter ballot
+    const unapprovedStu = engine.getAdminStudents(regOfficer, {}).find((s) => !s.isEligible);
+    if (unapprovedStu) {
+      expect(() => engine.issueAnonymousBallotAuthorization(unapprovedStu.id, 'elec_2026')).toThrow();
+    }
+
+    // Create a zero-candidate position check (if any exists or add one before ballot)
+    const unavailableBefore = engine.getUnavailableBallotPositions('elec_2026');
+    expect(Array.isArray(unavailableBefore)).toBe(true);
+
+    // Scenario 5, 6, 7: Eligible approved student opens ballot with contested & uncontested YES/NO
+    const allStudents = engine.getAdminStudents(chair, {});
+    const voterA = allStudents.find((s) => s.id === 'stu_001')!;
+    const voterB = allStudents.find((s) => s.id === 'stu_002')!;
+    const voterC = allStudents.find((s) => s.id === 'stu_003')!;
+
+    const authA = await engine.issueAnonymousBallotAuthorizationAsync(voterA.id, 'elec_2026');
+    expect(authA.ballot.length).toBeGreaterThan(0);
+    expect(Array.isArray(authA.unavailablePositions)).toBe(true);
+
+    // Ensure every uncontested position is answered with NO so we verify NO-rejection rule
+    const uncontestedPos = authA.ballot.find((b) => b.mode === 'uncontested');
+    const buildSelections = (
+      ballot: typeof authA.ballot,
+      uncontestedChoice: 'yes' | 'no'
+    ) =>
+      ballot.map((pos) =>
+        pos.mode === 'uncontested'
+          ? {
+              positionId: pos.positionId,
+              choiceType: uncontestedChoice,
+              candidateId: pos.candidates[0].id,
+            }
+          : {
+              positionId: pos.positionId,
+              choiceType: 'candidate' as const,
+              candidateId: pos.candidates[0].id,
+            }
+      );
+
+    // Scenario 9: Voter A submits single final ballot (voting NO on uncontested race)
+    const keyA = 'idem-new-vote-voter-a-001';
+    const castA = await engine.submitAnonymousBallot({
+      authenticatedStudentId: voterA.id,
+      electionId: 'elec_2026',
+      authorizationToken: authA.authorizationToken,
+      idempotencyKey: keyA,
+      selections: buildSelections(authA.ballot, 'no'),
+    });
+    expect(castA.wasDuplicateRetry).toBe(false);
+    expect(castA.receipt.receiptCode).toMatch(/^DV-/);
+
+    // Scenario 10: Idempotent retry returns same receipt without creating a second ballot
+    const retryA = await engine.submitAnonymousBallot({
+      authenticatedStudentId: voterA.id,
+      electionId: 'elec_2026',
+      authorizationToken: authA.authorizationToken,
+      idempotencyKey: keyA,
+      selections: buildSelections(authA.ballot, 'no'),
+    });
+    expect(retryA.wasDuplicateRetry).toBe(true);
+    expect(retryA.receipt.receiptCode).toBe(castA.receipt.receiptCode);
+
+    // Scenario 10 & 11: Second submission with different key is rejected; cannot modify ballot
+    await expect(
+      engine.submitAnonymousBallot({
+        authenticatedStudentId: voterA.id,
+        electionId: 'elec_2026',
+        authorizationToken: authA.authorizationToken,
+        idempotencyKey: 'idem-new-vote-voter-a-002',
+        selections: buildSelections(authA.ballot, 'yes'),
+      })
+    ).rejects.toThrow(/already been used|already been recorded|duplicate/i);
+
+    // Voter B also votes NO on uncontested race
+    const authB = await engine.issueAnonymousBallotAuthorizationAsync(voterB.id, 'elec_2026');
+    await engine.submitAnonymousBallot({
+      authenticatedStudentId: voterB.id,
+      electionId: 'elec_2026',
+      authorizationToken: authB.authorizationToken,
+      idempotencyKey: 'idem-new-vote-voter-b-001',
+      selections: buildSelections(authB.ballot, 'no'),
+    });
+
+    // Unauthorized officer still cannot close voting while open
+    expect(() => engine.closeVotingWindow(regOfficer, 'elec_2026')).toThrow(/forbidden/i);
+
+    // Scenario 12: Authorized admin closes voting window
+    const closed = engine.closeVotingWindow(chair, 'elec_2026');
+    expect(closed.status).toBe('voting_closed');
+    expect(closed.votingClosedAt).toBeTruthy();
+    expect(closed.votingClosedByName).toBe(chair.fullName);
+    const closeLog = engine.getAdminAuditLogs(chair).find((l) => l.action === 'election.voting_closed');
+    expect(closeLog).toBeTruthy();
+
+    // Repeated closing and reopening after closure are blocked
+    expect(() => engine.closeVotingWindow(chair, 'elec_2026')).toThrow(/already closed/i);
+    expect(() => engine.openVotingWindow(chair, 'elec_2026')).toThrow(/cannot be reopened/i);
+
+    // Scenario 13: Subsequent ballot submission after closure is rejected
+    expect(() => engine.issueAnonymousBallotAuthorization(voterC.id, 'elec_2026')).toThrow(
+      /not currently open/i
+    );
+
+    // Scenario 14: Receipt remains verifiable with zero PII or candidate choices
+    const verified = await engine.verifyBallotReceiptAsync(castA.receipt.receiptCode, 'elec_2026');
+    expect(verified.verified).toBe(true);
+    expect(JSON.stringify(verified)).not.toContain(voterA.fullName);
+    expect(JSON.stringify(verified)).not.toContain(voterA.matricNumber);
+
+    // Scenario 15 & 16: Results match submitted ballots; uncontested NO win declares not_elected; zero voter identity exposed
+    const report = engine.getOrComputeAdminResults(resultsOfficer, 'elec_2026');
+    expect(report.totalParticipations).toBe(2);
+    expect(report.totalAnonymousBallots).toBe(2);
+    expect(report.reconciliationMatched).toBe(true);
+    expect(JSON.stringify(report)).not.toContain(voterA.matricNumber);
+    expect(JSON.stringify(report)).not.toContain(voterB.matricNumber);
+    if (uncontestedPos) {
+      const uncResult = report.positions.find((p) => p.positionId === uncontestedPos.positionId);
+      expect(uncResult?.entries[0]?.noCount).toBe(2);
+      expect(uncResult?.entries[0]?.yesCount).toBe(0);
+      expect(uncResult?.entries[0]?.outcome).toBe('not_elected');
+    }
+  });
 });

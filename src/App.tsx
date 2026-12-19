@@ -21,6 +21,7 @@ import { PublicResultsPage } from './pages/PublicResultsPage.tsx';
 import { PublicTurnoutPage } from './pages/PublicTurnoutPage.tsx';
 import { ReceiptVerifierPage } from './pages/ReceiptVerifierPage.tsx';
 import { StudentPortal } from './pages/StudentPortal.tsx';
+import { VotingPortalPage } from './pages/VotingPortalPage.tsx';
 import type { AuthSessionUser, PublicCandidateProfile } from './shared/types.ts';
 
 class AppErrorBoundary extends Component<
@@ -86,7 +87,7 @@ function parseAppRoute(): {
   if (raw === 'candidate-portal') return { route: { page: 'portal-candidate' } };
   if (raw === 'student-portal') return { route: { page: 'portal-student' } };
   if (raw === 'student-portal/verification') return { route: { page: 'student-verification' } };
-  if (raw === 'vote/authenticate') return { route: { page: 'vote-authenticate' } };
+  if (raw === 'vote' || raw === 'vote/authenticate') return { route: { page: 'vote' } };
   if (raw === 'admin') {
     return { route: { page: 'portal-admin' } };
   }
@@ -126,6 +127,7 @@ function parseAppRoute(): {
     'login-candidate',
     'login-admin',
     'portal-student',
+    'vote',
     'student-verification',
     'vote-authenticate',
     'portal-candidate',
@@ -141,7 +143,7 @@ function toHash(route: AppRoute): string {
   if (route.page === 'home') return '#/';
   if (route.page === 'student-verification') return '#/student-portal/verification';
   if (route.page === 'admin-student-register-import') return '#/admin/student-register/import';
-  if (route.page === 'vote-authenticate') return '#/vote/authenticate';
+  if (route.page === 'vote' || route.page === 'vote-authenticate') return '#/vote';
   if (route.page === 'candidate-detail') {
     return `#/candidates/${encodeURIComponent(route.candidateId)}`;
   }
@@ -212,9 +214,21 @@ function AppInner() {
   }, [loadPublicData]);
 
   useEffect(() => {
-    if (route.page === 'candidates' || route.page === 'home' || route.page === 'candidate-detail') {
+    if (
+      route.page === 'candidates' ||
+      route.page === 'home' ||
+      route.page === 'candidate-detail' ||
+      route.page === 'election-info'
+    ) {
       void loadPublicData();
     }
+    if (route.page === 'home' || route.page === 'election-info') {
+      const timer = window.setInterval(() => {
+        if (!document.hidden) void loadPublicData();
+      }, 15_000);
+      return () => window.clearInterval(timer);
+    }
+    return undefined;
   }, [route.page, loadPublicData]);
 
   // Restore existing HttpOnly cookie session on page reload so users stay signed in
@@ -292,7 +306,30 @@ function AppInner() {
     return <StudentPortal user={sessionUser} onLogout={handleLogout} onNavigate={navigate} />;
   }
 
-  if (route.page === 'student-verification' || route.page === 'vote-authenticate') {
+  if (route.page === 'vote' || route.page === 'vote-authenticate') {
+    if (!sessionUser || sessionUser.kind !== 'student') {
+      return (
+        <PublicLayout
+          route={{ page: 'login-student' }}
+          onNavigate={navigate}
+          sessionUser={sessionUser}
+          onLogout={handleLogout}
+        >
+          <StudentOrCandidateLoginPage
+            mode="student"
+            onNavigate={navigate}
+            onSuccess={(u) => {
+              setSessionUser(u);
+              navigate({ page: 'vote' });
+            }}
+          />
+        </PublicLayout>
+      );
+    }
+    return <VotingPortalPage user={sessionUser} onLogout={handleLogout} onNavigate={navigate} />;
+  }
+
+  if (route.page === 'student-verification') {
     if (!sessionUser || sessionUser.kind !== 'student') {
       return (
         <PublicLayout

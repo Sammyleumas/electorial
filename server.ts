@@ -1316,6 +1316,46 @@ export function createApp() {
     }
   });
 
+  app.post(
+    '/api/admin/elections/:id/open-voting',
+    requireAuth(['admin']),
+    rateLimit(10, 5 * 60 * 1000),
+    (req: AuthedRequest, res) => {
+      try {
+        const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+        res.setHeader('Cache-Control', 'no-store');
+        const election = electionEngine.openVotingWindow(req.sessionUser!, id);
+        res.json({
+          election,
+          serverTimeIso: new Date().toISOString(),
+          message: 'Voting has commenced. Eligible students can now cast their votes.',
+        });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/elections/:id/close-voting',
+    requireAuth(['admin']),
+    rateLimit(10, 5 * 60 * 1000),
+    (req: AuthedRequest, res) => {
+      try {
+        const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+        res.setHeader('Cache-Control', 'no-store');
+        const election = electionEngine.closeVotingWindow(req.sessionUser!, id);
+        res.json({
+          election,
+          serverTimeIso: new Date().toISOString(),
+          message: 'Voting has closed. All subsequent ballot submissions will be rejected.',
+        });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
   app.patch('/api/admin/elections/:id', requireAuth(['admin']), (req: AuthedRequest, res) => {
     try {
       const parsed = electionUpdateSchema.safeParse(req.body);

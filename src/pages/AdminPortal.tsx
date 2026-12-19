@@ -29,6 +29,7 @@ import {
   AdminRolesTable,
 } from '../components/AdminPasswordManager.tsx';
 import { AdminVerificationModule } from '../components/AdminVerificationModule.tsx';
+import { AdminVotingWindowControls } from '../components/AdminVotingWindowControls.tsx';
 import { NuesaLogo, StatusText } from '../components/Brand.tsx';
 import { OfficialResultCertificate } from '../components/OfficialResultCertificate.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
@@ -634,18 +635,31 @@ export function AdminPortal({
                     </p>
                   </div>
 
+                  {/* Prominent Open / Close Voting Controls */}
+                  <AdminVotingWindowControls
+                    election={dashboard.election}
+                    serverTimeIso={dashboard.integrations.serverTimeIso}
+                    canControl={can('transition_election')}
+                    onUpdated={async (msg) => {
+                      flash(msg);
+                      await loadDashboard();
+                      onDataChanged();
+                    }}
+                    onError={(msg) => setError(msg)}
+                  />
+
                   {/* 4 KPI Metrics */}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                     {[
                       ['Eligible Students', dashboard.metrics.totalEligible, 'Official register'],
-                      ['Accredited Voters', dashboard.metrics.totalAccredited, `${dashboard.metrics.accreditationRatePct}% of eligible`],
+                      ['Submitted Ballots', dashboard.metrics.totalVoted, 'Recorded securely & anonymously'],
+                      ['Turnout Percentage', `${dashboard.metrics.turnoutPct}%`, `${dashboard.metrics.totalVoted} of ${dashboard.metrics.totalEligible} eligible`],
                       ['Approved Candidates', dashboard.metrics.totalApprovedCandidates, `${dashboard.metrics.pendingApplications} pending review`],
-                      ['Voter Turnout', dashboard.metrics.totalVoted, `${dashboard.metrics.turnoutPct}% of accredited`],
                     ].map(([label, val, sub]) => (
                       <div key={label as string} className="bg-white border border-[#E5E5E2] rounded-lg p-5">
                         <p className="text-xs text-[#5C5C58]">{label as string}</p>
                         <p className="mt-1.5 font-mono text-2xl font-bold text-[#242424] tabular-nums">
-                          {val as number}
+                          {val}
                         </p>
                         <p className="mt-1 text-[11px] text-[#5C5C58]">{sub as string}</p>
                       </div>
@@ -1031,6 +1045,18 @@ export function AdminPortal({
               {/* ELECTION LIFECYCLE & SETTINGS */}
               {section === 'schedule' && (
                 <div className="space-y-6">
+                  <AdminVotingWindowControls
+                    election={dashboard.election}
+                    serverTimeIso={dashboard.integrations.serverTimeIso}
+                    canControl={can('transition_election')}
+                    onUpdated={async (msg) => {
+                      flash(msg);
+                      await loadDashboard();
+                      onDataChanged();
+                    }}
+                    onError={(msg) => setError(msg)}
+                  />
+
                   <div className="bg-white border border-[#E5E5E2] rounded-lg p-6 space-y-5">
                     <div className="flex flex-wrap items-center justify-between gap-4">
                       <div>
@@ -1039,15 +1065,19 @@ export function AdminPortal({
                           Current State: <span className="text-[#E7742B]">{ELECTION_STATUS_LABELS[dashboard.election.status]}</span>
                         </h2>
                       </div>
-                      {can('transition_election') && nextLogicalStatus && nextLogicalStatus !== 'published' && (
-                        <button
-                          type="button"
-                          onClick={() => handleTransition(nextLogicalStatus)}
-                          className="px-4 py-2.5 text-xs font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md cursor-pointer"
-                        >
-                          Advance to: {ELECTION_STATUS_LABELS[nextLogicalStatus]} →
-                        </button>
-                      )}
+                      {can('transition_election') &&
+                        nextLogicalStatus &&
+                        nextLogicalStatus !== 'published' &&
+                        nextLogicalStatus !== 'voting_open' &&
+                        nextLogicalStatus !== 'voting_closed' && (
+                          <button
+                            type="button"
+                            onClick={() => handleTransition(nextLogicalStatus)}
+                            className="px-4 py-2.5 text-xs font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-md cursor-pointer"
+                          >
+                            Advance to: {ELECTION_STATUS_LABELS[nextLogicalStatus]} →
+                          </button>
+                        )}
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 text-xs">

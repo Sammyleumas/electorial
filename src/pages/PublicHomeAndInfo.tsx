@@ -156,9 +156,34 @@ export function HomePage({
           </div>
         </HeroCarousel>
 
-        {/* Live countdowns and 4-column summary strip directly below hero */}
+        {/* Live voting status banner + countdowns and 4-column summary strip */}
         <div className="bg-white border-t border-nuesa-border">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-8">
+            {active?.status === 'voting_open' && (
+              <div className="rounded-2xl bg-[#242424] text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 border border-[#242424]">
+                <div className="space-y-2 max-w-2xl">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#6EE787]">
+                    Live Election Status · {active.academicSession}
+                  </p>
+                  <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                    VOTING HAS COMMENCED!
+                  </h2>
+                  <p className="text-sm sm:text-base text-white/85 leading-relaxed">
+                    The NUESA Faculty Election is now open. Eligible students can proceed to cast
+                    their votes.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate({ page: 'vote' })}
+                  className="inline-flex items-center justify-center gap-2 px-7 min-h-[52px] text-sm font-bold uppercase tracking-wide text-white bg-[#25A937] hover:bg-[#1E822C] rounded-xl transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  ENTER VOTING PORTAL
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
             {active && (
               <RevealSection delay={0.08} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <RegistrationCountdown
@@ -179,15 +204,15 @@ export function HomePage({
                   label="Electronic Voting Window"
                   variant="card"
                   ctaLabel={
-                    sessionUser
-                      ? active.status === 'voting_open'
-                        ? 'Vote Now'
-                        : 'Open My Portal'
-                      : active.status === 'voting_open'
-                        ? 'Vote Now'
+                    active.status === 'voting_open'
+                      ? 'ENTER VOTING PORTAL'
+                      : sessionUser
+                        ? 'Open My Portal'
                         : 'Voter Login'
                   }
-                  onActionClick={() => onNavigate(portalTarget)}
+                  onActionClick={() =>
+                    onNavigate(active.status === 'voting_open' ? { page: 'vote' } : portalTarget)
+                  }
                 />
               </RevealSection>
             )}
@@ -674,6 +699,55 @@ export function ElectionInfoPage({
       </header>
 
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-14 space-y-12">
+        {active.status === 'voting_open' ? (
+          <div className="rounded-2xl bg-[#242424] text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+            <div className="space-y-2 max-w-2xl">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#6EE787]">
+                Live Election Status · {active.academicSession}
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                VOTING HAS COMMENCED!
+              </h2>
+              <p className="text-sm sm:text-base text-white/85 leading-relaxed">
+                The NUESA Faculty Election is now open. Eligible students can proceed to cast their
+                votes.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate({ page: 'vote' })}
+              className="inline-flex items-center justify-center gap-2 px-7 min-h-[52px] text-sm font-bold uppercase tracking-wide text-white bg-[#25A937] hover:bg-[#1E822C] rounded-xl transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              ENTER VOTING PORTAL
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <div className="rounded-2xl bg-nuesa-surface border border-nuesa-border p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-nuesa-muted">Current Election Status</p>
+              <p className="text-lg font-bold text-nuesa-charcoal">
+                {ELECTION_STATUS_LABELS[active.status]}
+              </p>
+              <p className="text-sm text-nuesa-muted">
+                {active.status === 'voting_closed' ||
+                active.status === 'results_under_review' ||
+                active.status === 'results_verified' ||
+                active.status === 'published'
+                  ? 'Voting has closed for this election.'
+                  : 'Voting has not yet opened. Check back once the Electoral Committee opens the voting window.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate({ page: 'vote' })}
+              className="px-5 min-h-[44px] text-xs font-bold uppercase tracking-wide text-nuesa-charcoal bg-white border border-nuesa-border hover:border-nuesa-charcoal rounded-lg cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              Check Voting Status
+            </button>
+          </div>
+        )}
+
         <RevealSection className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <RegistrationCountdown
             kind="registration"
@@ -693,15 +767,15 @@ export function ElectionInfoPage({
             label="Electronic Voting Window"
             variant="card"
             ctaLabel={
-              sessionUser
-                ? active.status === 'voting_open'
-                  ? 'Vote Now'
-                  : 'Open My Portal'
-                : active.status === 'voting_open'
-                  ? 'Vote Now'
+              active.status === 'voting_open'
+                ? 'ENTER VOTING PORTAL'
+                : sessionUser
+                  ? 'Open My Portal'
                   : 'Voter Login'
             }
-            onActionClick={() => onNavigate(portalTarget)}
+            onActionClick={() =>
+              onNavigate(active.status === 'voting_open' ? { page: 'vote' } : portalTarget)
+            }
           />
         </RevealSection>
 

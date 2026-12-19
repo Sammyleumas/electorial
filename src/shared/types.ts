@@ -148,6 +148,10 @@ export interface Election {
   accreditationClosesAt: string;
   votingOpensAt: string;
   votingClosesAt: string;
+  votingOpenedAt?: string | null;
+  votingOpenedByName?: string | null;
+  votingClosedAt?: string | null;
+  votingClosedByName?: string | null;
   candidateListLocked: boolean;
   candidateListLockedAt: string | null;
   participatingDepartmentIds: string[];
@@ -439,6 +443,14 @@ export interface BallotPositionItem {
     academicLevel: number | null;
     photoUrl: string | null;
   }>;
+}
+
+export interface UnavailableBallotPosition {
+  positionId: string;
+  title: string;
+  description: string;
+  displayOrder: number;
+  reason: string;
 }
 
 export interface BallotSelectionInput {

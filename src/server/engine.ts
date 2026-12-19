@@ -96,6 +96,7 @@ import type {
   StudentCorrectionRequest,
   StudentRecord,
   StudentVerificationRowView,
+  UnavailableBallotPosition,
   VotingReceipt,
 } from '../shared/types.ts';
 import { STUDENT_ACCOUNT_STATUS_LABELS } from '../shared/types.ts';
@@ -2731,6 +2732,31 @@ export class ElectionEngine {
   }
 
   /**
+   * Positions with zero approved candidates are returned separately so the UI can
+   * display them as unavailable without allowing votes for them.
+   */
+  getUnavailableBallotPositions(electionId: string): UnavailableBallotPosition[] {
+    const orderedPositions = this.positions
+      .filter((p) => p.electionId === electionId)
+      .sort((a, b) => a.displayOrder - b.displayOrder);
+
+    const unavailable: UnavailableBallotPosition[] = [];
+    for (const pos of orderedPositions) {
+      const profiles = this.getPublicCandidates({ electionId, positionId: pos.id });
+      if (profiles.length === 0) {
+        unavailable.push({
+          positionId: pos.id,
+          title: pos.title,
+          description: pos.description,
+          displayOrder: pos.displayOrder,
+          reason: 'No approved candidates for this position. Voting is unavailable.',
+        });
+      }
+    }
+    return unavailable;
+  }
+
+  /**
    * Atomic, idempotent ballot submission with strict identity-to-ballot detachment.
    * Prevents duplicate votes across retries and simultaneous concurrent requests.
    */
@@ -3861,6 +3887,10 @@ export class ElectionEngine {
         pendingApplications: pendingApps,
         totalVoted: scopedParts.length,
         turnoutPct:
+          scopedStudents.length > 0
+            ? Number(((scopedParts.length / scopedStudents.length) * 100).toFixed(1))
+            : 0,
+        accreditedTurnoutPct:
           scopedAcc.length > 0
             ? Number(((scopedParts.length / scopedAcc.length) * 100).toFixed(1))
             : 0,
@@ -4926,6 +4956,112 @@ export class ElectionEngine {
       targetType: 'election',
       targetId: electionId,
       details: `Transitioned election state: ${prev} -> ${nextStatus}.`,
+    });
+    return election;
+  }
+
+  /**
+   * Dedicated, audited server-side control to commence voting.
+   * Only allowed after registration has closed (`accreditation_closed` or `ready_for_voting`).
+   * Prevents repeated opening, reopening after closure, or resetting elections.
+   */
+  openVotingWindow(actor: AuthSessionUser, electionId: string): Election {
+    this.assertAdminPerm(actor, 'transition_election');
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    if (election.status === 'voting_open') {
+      throw new DomainError('Voting is already open for this election.', 409);
+    }
+    if (
+      election.status === 'voting_closed' ||
+      election.status === 'results_under_review' ||
+      election.status === 'results_verified' ||
+      election.status === 'published'
+    ) {
+      throw new DomainError(
+        'This election has already closed and cannot be reopened or reset.',
+        409
+      );
+    }
+    if (
+      election.status !== 'accreditation_closed' &&
+      election.status !== 'ready_for_voting'
+    ) {
+      throw new DomainError(
+        'Voting cannot start before registration has closed and the election is ready.',
+        400
+      );
+    }
+
+    const now = this.now();
+    const nowIso = now.toISOString();
+    const prev = election.status;
+
+    if (!election.candidateListLocked) {
+      election.candidateListLocked = true;
+      election.candidateListLockedAt = nowIso;
+    }
+
+    // Align authoritative server-side voting dates with the admin's open action
+    if (new Date(election.votingOpensAt).getTime() > now.getTime()) {
+      election.votingOpensAt = nowIso;
+    }
+    if (new Date(election.votingClosesAt).getTime() <= now.getTime()) {
+      election.votingClosesAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+    }
+
+    election.status = 'voting_open';
+    election.votingOpenedAt = nowIso;
+    election.votingOpenedByName = actor.fullName;
+
+    this.recordAudit({
+      electionId,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'election.voting_opened',
+      targetType: 'election',
+      targetId: electionId,
+      details: `Opened voting window (${prev} -> voting_open) at ${nowIso}. Authorised by ${actor.fullName}.`,
+    });
+    return election;
+  }
+
+  /**
+   * Dedicated, audited server-side control to close voting.
+   * Immediately stops all subsequent ballot submissions using authoritative server time.
+   */
+  closeVotingWindow(actor: AuthSessionUser, electionId: string): Election {
+    this.assertAdminPerm(actor, 'transition_election');
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    if (election.status !== 'voting_open') {
+      throw new DomainError(
+        election.status === 'voting_closed' ||
+          election.status === 'results_under_review' ||
+          election.status === 'results_verified' ||
+          election.status === 'published'
+          ? 'Voting is already closed for this election.'
+          : 'Voting is not currently open.',
+        409
+      );
+    }
+
+    const nowIso = this.now().toISOString();
+    election.status = 'voting_closed';
+    election.votingClosesAt = nowIso;
+    election.votingClosedAt = nowIso;
+    election.votingClosedByName = actor.fullName;
+
+    this.recordAudit({
+      electionId,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'election.voting_closed',
+      targetType: 'election',
+      targetId: electionId,
+      details: `Closed voting window (voting_open -> voting_closed) at ${nowIso}. Subsequent ballot submissions will be rejected.`,
     });
     return election;
   }
@@ -6541,6 +6677,7 @@ export class ElectionEngine {
     authorizationToken: string;
     expiresAt: string;
     ballot: BallotPositionItem[];
+    unavailablePositions: UnavailableBallotPosition[];
   } {
     const access = this.evaluateElectionAccess(studentId, electionId);
     if (access.hasVoted) {
@@ -6577,6 +6714,7 @@ export class ElectionEngine {
       authorizationToken: plainToken,
       expiresAt: new Date(expiresAtMs).toISOString(),
       ballot: this.buildDynamicBallot(electionId),
+      unavailablePositions: this.getUnavailableBallotPositions(electionId),
     };
   }
 
@@ -6671,6 +6809,7 @@ export class ElectionEngine {
     authorizationToken: string;
     expiresAt: string;
     ballot: BallotPositionItem[];
+    unavailablePositions: UnavailableBallotPosition[];
   }> {
     if (this.normalizedVotingStore) {
       await this.syncNormalizedIdentityAndEligibility(studentId);

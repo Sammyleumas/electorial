@@ -23,6 +23,7 @@ export type AppRoute =
   | { page: 'login-candidate' }
   | { page: 'login-admin' }
   | { page: 'portal-student' }
+  | { page: 'vote' }
   | { page: 'student-verification' }
   | { page: 'vote-authenticate' }
   | { page: 'portal-candidate' }

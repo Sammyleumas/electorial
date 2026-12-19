@@ -112,13 +112,6 @@ export const accreditationCompleteSchema = z.object({
   deviceFingerprint: z.string().trim().min(8).max(256),
 });
 
-export const votingAuthSchema = z.object({
-  electionId: z.string().min(1),
-  votingCode: z.string().trim().min(6, 'Enter your unique voting access code').max(32),
-  livenessCaptureToken: z.string().min(4, 'Complete live facial verification to unlock ballot.'),
-  deviceFingerprint: z.string().trim().min(8).max(256),
-});
-
 export const ballotSubmitSchema = z.object({
   electionId: z.string().min(1),
   idempotencyKey: z.string().trim().min(8).max(128),
