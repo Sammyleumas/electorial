@@ -64,6 +64,9 @@ export function StudentOrCandidateLoginPage({
   const [alreadyRegisteredMsg, setAlreadyRegisteredMsg] = useState<string | null>(null);
   const [recoveryEmail, setRecoveryEmail] = useState('');
 
+  // Registration window status
+  const [registrationStatus, setRegistrationStatus] = useState<'open' | 'closed'>('open');
+
   // Recovery fields
   const [emailAvailable, setEmailAvailable] = useState(false);
   const [otpCode, setOtpCode] = useState('');
@@ -75,12 +78,20 @@ export function StudentOrCandidateLoginPage({
 
   const isStudent = mode === 'student';
 
-  useEffect(() => {
-    apiFetch<{ notificationChannels?: { emailAvailable: boolean } }>('/api/public/overview')
+  const refreshOverviewStatus = () => {
+    apiFetch<{
+      notificationChannels?: { emailAvailable: boolean };
+      registrationStatus?: 'open' | 'closed';
+    }>('/api/public/overview')
       .then((res) => {
         setEmailAvailable(Boolean(res.notificationChannels?.emailAvailable));
+        setRegistrationStatus(res.registrationStatus === 'closed' ? 'closed' : 'open');
       })
       .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    refreshOverviewStatus();
   }, []);
 
   const resetMessages = () => {
@@ -100,6 +111,8 @@ export function StudentOrCandidateLoginPage({
       setVerifiedStudent(null);
       setRegistrationToken(null);
       setDepartmentId('');
+    } else {
+      refreshOverviewStatus();
     }
   };
 
@@ -491,8 +504,31 @@ export function StudentOrCandidateLoginPage({
             </form>
           )}
 
+          {/* REGISTRATION CLOSED BANNER */}
+          {authTab === 'signup' && registrationStatus === 'closed' && (
+            <div
+              role="alert"
+              className="p-4 bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-lg space-y-2 text-sm"
+            >
+              <p className="font-bold uppercase tracking-wide text-[#B91C1C]">
+                Registration Closed
+              </p>
+              <p className="text-xs text-[#242424] leading-relaxed">
+                Student registration is currently closed by the Electoral Committee. Existing
+                registered accounts remain active and can still sign in using the Sign In tab.
+              </p>
+              <button
+                type="button"
+                onClick={() => switchTab('login')}
+                className="inline-flex items-center px-3.5 min-h-[38px] text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer"
+              >
+                Go to Sign In
+              </button>
+            </div>
+          )}
+
           {/* REGISTRATION STEP 1 — MATRICULATION NUMBER VERIFICATION */}
-          {authTab === 'signup' && !verifiedStudent && (
+          {authTab === 'signup' && !verifiedStudent && registrationStatus === 'open' && (
             <form onSubmit={handleVerifyStudent} className="space-y-4">
               <div>
                 <label

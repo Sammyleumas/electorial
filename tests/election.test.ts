@@ -1762,10 +1762,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     const { engine, chair, regOfficer, candidateOfficer, techOfficer, resultsOfficer } =
       setupClaimedEngine();
 
-    // Scenario 1: Voting cannot start before registration closes
-    expect(() => engine.openVotingWindow(chair, 'elec_2026')).toThrow(/before registration has closed/i);
-
-    // Scenario 2: Unauthorized administrators cannot open or close voting
+    // Scenario 1: Unauthorized administrators cannot open or close voting
     for (const officer of [regOfficer, candidateOfficer, techOfficer, resultsOfficer]) {
       expect(() => engine.openVotingWindow(officer, 'elec_2026')).toThrow(/forbidden/i);
       expect(() => engine.closeVotingWindow(officer, 'elec_2026')).toThrow(/forbidden/i);
@@ -1889,14 +1886,22 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     const closeLog = engine.getAdminAuditLogs(chair).find((l) => l.action === 'election.voting_closed');
     expect(closeLog).toBeTruthy();
 
-    // Repeated closing and reopening after closure are blocked
+    // Repeated closing is blocked while already closed
     expect(() => engine.closeVotingWindow(chair, 'elec_2026')).toThrow(/already closed/i);
-    expect(() => engine.openVotingWindow(chair, 'elec_2026')).toThrow(/cannot be reopened/i);
 
     // Scenario 13: Subsequent ballot submission after closure is rejected
     expect(() => engine.issueAnonymousBallotAuthorization(voterC.id, 'elec_2026')).toThrow(
       /not currently open/i
     );
+
+    // Reopening voting after closure is allowed and preserves all prior ballots & prevents second votes
+    const reopened = engine.openVotingWindow(chair, 'elec_2026');
+    expect(reopened.status).toBe('voting_open');
+    expect(() => engine.issueAnonymousBallotAuthorization(voterA.id, 'elec_2026')).toThrow(
+      /already submitted/i
+    );
+    // Close again before final official verification assertions below
+    engine.closeVotingWindow(chair, 'elec_2026');
 
     // Scenario 14: Receipt remains verifiable with zero PII or candidate choices
     const verified = await engine.verifyBallotReceiptAsync(castA.receipt.receiptCode, 'elec_2026');
@@ -2102,5 +2107,224 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
         password: 'WrongPassword#2026',
       })
     ).toThrow(/Invalid matriculation number or password/i);
+  });
+
+  // 37. Complete manual registration/voting window controls + live results (student & admin)
+  it('supports independent manual registration & voting controls, reopening with preserved ballots, and authoritative live results', async () => {
+    const { engine, chair, regOfficer, resultsOfficer } = setupClaimedEngine();
+
+    // Seed three isolated active & eligible official student register records
+    engine.registerStudentForTest({
+      id: 'stu_live_v1',
+      matricNumber: 'ENG/MEE/2023/951',
+      fullName: 'Official Live Voter One',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_mee',
+      departmentCode: 'MEE',
+      departmentName: 'Mechanical Engineering',
+      academicLevel: 300,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: '',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+    engine.registerStudentForTest({
+      id: 'stu_live_v2',
+      matricNumber: 'ENG/CIE/2023/952',
+      fullName: 'Official Live Voter Two',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_cve',
+      departmentCode: 'CIE',
+      departmentName: 'Civil Engineering',
+      academicLevel: 300,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: '',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+    engine.registerStudentForTest({
+      id: 'stu_live_v3',
+      matricNumber: 'ENG/AGE/2023/953',
+      fullName: 'Official Live Voter Three',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_age',
+      departmentCode: 'AGE',
+      departmentName: 'Agricultural Engineering',
+      academicLevel: 300,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: '',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+
+    // Register Voter 1 & Voter 2 while registration is open
+    const v1Check = engine.verifyStudentForRegistration({ matricNumber: 'ENG/MEE/2023/951' });
+    const v1Acc = await engine.registerStudentAccount('student', {
+      matricNumber: v1Check.student.matricNumber,
+      fullName: 'Voter One',
+      departmentId: v1Check.student.departmentId,
+      password: 'VoterOnePass#2026',
+      confirmPassword: 'VoterOnePass#2026',
+      verifiedStudentId: v1Check.student.id,
+    });
+    const v2Check = engine.verifyStudentForRegistration({ matricNumber: 'ENG/CIE/2023/952' });
+    await engine.registerStudentAccount('student', {
+      matricNumber: v2Check.student.matricNumber,
+      fullName: 'Voter Two',
+      departmentId: v2Check.student.departmentId,
+      password: 'VoterTwoPass#2026',
+      confirmPassword: 'VoterTwoPass#2026',
+      verifiedStudentId: v2Check.student.id,
+    });
+
+    // Unauthorized officer cannot close/open registration
+    expect(() => engine.closeRegistrationWindow(regOfficer, 'elec_2026')).toThrow(/forbidden/i);
+
+    // Close registration manually (independent of voting)
+    const regClosed = engine.closeRegistrationWindow(chair, 'elec_2026');
+    expect(regClosed.registrationStatus).toBe('closed');
+    expect(regClosed.registrationClosedAt).toBeTruthy();
+
+    // New registration rejected when registration is closed
+    expect(() =>
+      engine.verifyStudentForRegistration({ matricNumber: 'ENG/AGE/2023/953' })
+    ).toThrow(/registration is currently closed/i);
+
+    // Existing account can still sign in while registration is closed
+    const existingLogin = engine.loginStudentWithPassword('student', {
+      matricNumber: 'ENG/MEE/2023/951',
+      password: 'VoterOnePass#2026',
+    });
+    expect(existingLogin.matricNumber).toBe('ENG/MEE/2023/951');
+
+    // Open voting while registration stays closed (independent controls)
+    const votingOpened = engine.openVotingWindow(chair, 'elec_2026');
+    expect(votingOpened.status).toBe('voting_open');
+    expect(votingOpened.registrationStatus).toBe('closed');
+    expect(engine.getPublicOverview().registrationStatus).toBe('closed');
+
+    // Reopen registration while voting is open — voting stays open, existing accounts intact, duplicates blocked
+    const regReopened = engine.openRegistrationWindow(chair, 'elec_2026');
+    expect(regReopened.registrationStatus).toBe('open');
+    expect(engine.getPublicOverview().activeElection?.status).toBe('voting_open');
+    expect(() =>
+      engine.verifyStudentForRegistration({ matricNumber: 'ENG/MEE/2023/951' })
+    ).toThrow(/already exists/i);
+    // Unregistered eligible student can register after reopening
+    const v3Check = engine.verifyStudentForRegistration({ matricNumber: 'ENG/AGE/2023/953' });
+    expect(v3Check.verified).toBe(true);
+    await engine.registerStudentAccount('student', {
+      matricNumber: v3Check.student.matricNumber,
+      fullName: 'Voter Three',
+      departmentId: v3Check.student.departmentId,
+      password: 'VoterThreePass#2026',
+      confirmPassword: 'VoterThreePass#2026',
+      verifiedStudentId: v3Check.student.id,
+    });
+
+    // Voter 1 submits a ballot
+    const auth1 = await engine.issueAnonymousBallotAuthorizationAsync(v1Check.student.id, 'elec_2026');
+    const uncontestedPos = auth1.ballot.find((p) => p.mode === 'uncontested');
+    const contestedPos = auth1.ballot.find((p) => p.mode === 'contested');
+    const buildSel = (ballot: typeof auth1.ballot, uncontestedChoice: 'yes' | 'no', idx = 0) =>
+      ballot.map((p) =>
+        p.mode === 'uncontested'
+          ? { positionId: p.positionId, choiceType: uncontestedChoice, candidateId: p.candidates[0].id }
+          : {
+              positionId: p.positionId,
+              choiceType: 'candidate' as const,
+              candidateId: p.candidates[Math.min(idx, p.candidates.length - 1)].id,
+            }
+      );
+
+    const cast1 = await engine.submitAnonymousBallot({
+      authenticatedStudentId: v1Check.student.id,
+      electionId: 'elec_2026',
+      authorizationToken: auth1.authorizationToken,
+      idempotencyKey: 'idem-live-v1',
+      selections: buildSel(auth1.ballot, 'yes', 0),
+    });
+
+    // Live results are visible to BOTH authenticated students and authorized admins while voting is open
+    const studentLive1 = await engine.getStudentLiveResultsAsync(v1Acc.user, 'elec_2026');
+    const adminLive1 = await engine.getAdminLiveResultsAsync(resultsOfficer, 'elec_2026');
+    expect(studentLive1.positions).toEqual(adminLive1.positions);
+    expect(adminLive1.totalSubmittedBallots).toBe(1);
+    expect(adminLive1.reconciliationMatched).toBe(true);
+    expect(adminLive1.totalRegistered).toBeGreaterThanOrEqual(3);
+    // Student live view omits admin-only fields and exposes ZERO PII
+    expect(studentLive1.totalRegistered).toBeUndefined();
+    expect(JSON.stringify(studentLive1)).not.toContain('ENG/MEE/2023/951');
+    expect(JSON.stringify(studentLive1)).not.toContain('Voter One');
+    expect(JSON.stringify(adminLive1)).not.toContain('ENG/MEE/2023/951');
+
+    // Unauthorized admin (registration officer) cannot access admin live results analytics
+    expect(() => engine.getAdminLiveResults(regOfficer, 'elec_2026')).toThrow(/forbidden/i);
+
+    // Close voting -> reject new ballots -> preserve submitted votes
+    engine.closeVotingWindow(chair, 'elec_2026');
+    expect(() => engine.issueAnonymousBallotAuthorization(v2Check.student.id, 'elec_2026')).toThrow(
+      /not currently open/i
+    );
+    // Student live results remain gated when closed and unpublished
+    expect(() => engine.getStudentLiveResults(v1Acc.user, 'elec_2026')).toThrow(
+      /voting has closed/i
+    );
+
+    // Reopen voting -> prior ballots preserved, Voter 1 blocked from voting twice, Voter 2 can vote
+    const reopened = engine.openVotingWindow(chair, 'elec_2026');
+    expect(reopened.status).toBe('voting_open');
+    expect(() => engine.issueAnonymousBallotAuthorization(v1Check.student.id, 'elec_2026')).toThrow(
+      /already submitted/i
+    );
+    const adminAfterReopen = await engine.getAdminLiveResultsAsync(chair, 'elec_2026');
+    expect(adminAfterReopen.totalSubmittedBallots).toBe(1);
+
+    const auth2 = await engine.issueAnonymousBallotAuthorizationAsync(v2Check.student.id, 'elec_2026');
+    await engine.submitAnonymousBallot({
+      authenticatedStudentId: v2Check.student.id,
+      electionId: 'elec_2026',
+      authorizationToken: auth2.authorizationToken,
+      idempotencyKey: 'idem-live-v2',
+      selections: buildSel(auth2.ballot, 'no', 0),
+    });
+
+    // Live results reflect updated counts & percentages accurately (1 YES / 1 NO = 50% / 50%)
+    const studentLive2 = await engine.getStudentLiveResultsAsync(v1Acc.user, 'elec_2026');
+    const adminLive2 = await engine.getAdminLiveResultsAsync(chair, 'elec_2026');
+    expect(studentLive2.positions).toEqual(adminLive2.positions);
+    expect(adminLive2.totalSubmittedBallots).toBe(2);
+    expect(adminLive2.reconciliationMatched).toBe(true);
+    if (uncontestedPos) {
+      const unc = studentLive2.positions.find((p) => p.positionId === uncontestedPos.positionId);
+      expect(unc?.candidates[0].yesCount).toBe(1);
+      expect(unc?.candidates[0].noCount).toBe(1);
+      expect(unc?.candidates[0].yesPercentage).toBe(50);
+      expect(unc?.candidates[0].noPercentage).toBe(50);
+    }
+    if (contestedPos) {
+      const con = studentLive2.positions.find((p) => p.positionId === contestedPos.positionId);
+      expect(con?.totalValidSelections).toBe(2);
+      expect(con?.candidates[0].voteCount).toBe(2);
+      expect(con?.candidates[0].percentage).toBe(100);
+    }
+
+    // Verify receipt remains valid without exposing PII or choices
+    const receiptCheck = await engine.verifyBallotReceiptAsync(cast1.receipt.receiptCode, 'elec_2026');
+    expect(receiptCheck.verified).toBe(true);
+    expect(JSON.stringify(receiptCheck)).not.toContain('ENG/MEE/2023/951');
+
+    // Verify audit trail records actorId, action, previousStatus, newStatus, timestamp
+    const auditLogs = engine.getAdminAuditLogs(chair);
+    const regCloseAudit = auditLogs.find((l) => l.action === 'election.registration_closed');
+    const voteReopenAudit = auditLogs.find((l) => l.action === 'election.voting_reopened');
+    expect(regCloseAudit?.actorId).toBe(chair.id);
+    expect(regCloseAudit?.createdAt).toBeTruthy();
+    expect(voteReopenAudit?.actorId).toBe(chair.id);
+    expect(voteReopenAudit?.details).toContain('voting_closed');
+    expect(voteReopenAudit?.details).toContain('voting_open');
   });
 });

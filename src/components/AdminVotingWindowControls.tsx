@@ -11,28 +11,20 @@ interface AdminVotingWindowControlsProps {
   onError: (message: string) => void;
 }
 
-function getRegistrationStatusLabel(status: Election['status']): string {
-  if (status === 'draft' || status === 'scheduled') return 'Not Started';
-  if (status === 'candidate_registration_open' || status === 'accreditation_open') {
-    return 'Open';
-  }
-  return 'Closed';
-}
-
 function getVotingStatusLabel(status: Election['status']): string {
-  if (status === 'voting_open') return 'Voting Open';
+  if (status === 'voting_open') return 'VOTING OPEN';
   if (
     status === 'voting_closed' ||
     status === 'results_under_review' ||
     status === 'results_verified' ||
     status === 'published'
   ) {
-    return 'Voting Closed';
+    return 'VOTING CLOSED';
   }
   if (status === 'accreditation_closed' || status === 'ready_for_voting') {
-    return 'Ready to Open';
+    return 'VOTING CLOSED';
   }
-  return 'Waiting for Registration to Close';
+  return 'VOTING CLOSED';
 }
 
 export function AdminVotingWindowControls({
@@ -45,20 +37,16 @@ export function AdminVotingWindowControls({
   const [confirmMode, setConfirmMode] = useState<'open' | 'close' | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const canOpen =
-    canControl &&
-    (election.status === 'accreditation_closed' || election.status === 'ready_for_voting');
-  const canClose = canControl && election.status === 'voting_open';
-  const alreadyClosed =
+  const isOpen = election.status === 'voting_open';
+  const wasPreviouslyClosed =
     election.status === 'voting_closed' ||
     election.status === 'results_under_review' ||
     election.status === 'results_verified' ||
     election.status === 'published';
-  const waitingForRegistration =
-    election.status === 'draft' ||
-    election.status === 'scheduled' ||
-    election.status === 'candidate_registration_open' ||
-    election.status === 'accreditation_open';
+
+  // Manual control: authorized admins can open or reopen voting whenever it is not already open
+  const canOpen = canControl && !isOpen;
+  const canClose = canControl && isOpen;
 
   const handleConfirm = async () => {
     if (!confirmMode || busy) return;
@@ -87,34 +75,30 @@ export function AdminVotingWindowControls({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="space-y-1.5">
             <p className="text-xs font-medium text-[#5C5C58]">
-              Authoritative Voting Control · Server Time: {formatDateTime(serverTimeIso)}
+              Manual Voting Control · Server Time: {formatDateTime(serverTimeIso)}
             </p>
-            <h2 className="text-lg font-bold text-[#242424]">Voting Window Management</h2>
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-lg font-bold text-[#242424]">Voting Window Management</h2>
+              <span
+                className={`inline-flex items-center px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide rounded-full border ${
+                  isOpen
+                    ? 'bg-[#EEF8F0] border-[#25A937] text-[#1E822C]'
+                    : 'bg-[#F7F7F5] border-[#D4D4D0] text-[#242424]'
+                }`}
+              >
+                {getVotingStatusLabel(election.status)}
+              </span>
+            </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#5C5C58] pt-0.5">
               <span>
-                Election:{' '}
+                Lifecycle:{' '}
                 <strong className="text-[#242424]">{ELECTION_STATUS_LABELS[election.status]}</strong>
               </span>
               <span aria-hidden="true">·</span>
               <span>
                 Registration:{' '}
                 <strong className="text-[#242424]">
-                  {getRegistrationStatusLabel(election.status)}
-                </strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Voting:{' '}
-                <strong
-                  className={
-                    election.status === 'voting_open'
-                      ? 'text-[#1E822C]'
-                      : alreadyClosed
-                        ? 'text-[#242424]'
-                        : 'text-[#C85A17]'
-                  }
-                >
-                  {getVotingStatusLabel(election.status)}
+                  {(election.registrationStatus ?? 'open') === 'open' ? 'Open' : 'Closed'}
                 </strong>
               </span>
             </div>
@@ -128,7 +112,7 @@ export function AdminVotingWindowControls({
               className="inline-flex items-center justify-center gap-2 px-5 min-h-[46px] text-xs font-bold uppercase tracking-wide text-white bg-[#25A937] hover:bg-[#1E822C] disabled:bg-[#E5E5E2] disabled:text-[#5C5C58] disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
             >
               <Play className="w-4 h-4" />
-              Open Voting Window
+              {wasPreviouslyClosed ? 'REOPEN VOTING WINDOW' : 'OPEN VOTING WINDOW'}
             </button>
             <button
               type="button"
@@ -137,7 +121,7 @@ export function AdminVotingWindowControls({
               className="inline-flex items-center justify-center gap-2 px-5 min-h-[46px] text-xs font-bold uppercase tracking-wide text-white bg-[#242424] hover:bg-black disabled:bg-[#E5E5E2] disabled:text-[#5C5C58] disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
             >
               <Lock className="w-4 h-4" />
-              Close Voting Window
+              CLOSE VOTING WINDOW
             </button>
           </div>
         </div>
@@ -168,16 +152,11 @@ export function AdminVotingWindowControls({
             close the voting window.
           </p>
         )}
-        {canControl && waitingForRegistration && (
-          <p className="text-xs text-[#9A3412]">
-            Voting cannot start until registration closes. Advance the election lifecycle to{' '}
-            <strong>Accreditation Closed</strong> before opening voting.
-          </p>
-        )}
-        {canControl && alreadyClosed && (
+        {canControl && wasPreviouslyClosed && (
           <p className="text-xs text-[#5C5C58]">
-            This voting window has closed. Subsequent ballot submissions are rejected and the
-            election cannot be reopened or reset.
+            Voting is currently closed and new ballots are rejected. If you reopen the voting
+            window, all submitted votes are preserved, counts are never reset, and students who
+            already voted cannot vote again.
           </p>
         )}
       </section>
@@ -210,7 +189,11 @@ export function AdminVotingWindowControls({
                   id="voting-control-dialog-title"
                   className="text-base font-bold text-[#242424]"
                 >
-                  {confirmMode === 'open' ? 'Open Voting Window' : 'Close Voting Window'}
+                  {confirmMode === 'open'
+                    ? wasPreviouslyClosed
+                      ? 'Reopen Voting Window'
+                      : 'Open Voting Window'
+                    : 'Close Voting Window'}
                 </h3>
               </div>
               <button
@@ -227,12 +210,14 @@ export function AdminVotingWindowControls({
             <p className="text-sm text-[#242424] leading-relaxed">
               {confirmMode === 'open'
                 ? 'Are you sure you want to commence voting?'
-                : 'Are you sure you want to close the voting window? All subsequent ballot submissions will be rejected immediately.'}
+                : 'Are you sure you want to close the voting window?'}
             </p>
             <p className="text-xs text-[#5C5C58]">
               {confirmMode === 'open'
-                ? 'The public election page will immediately display "VOTING HAS COMMENCED!" and eligible students will be able to cast their ballots. This action is recorded in the audit log.'
-                : 'This action ends voting permanently for this election and records your name and server timestamp in the audit log.'}
+                ? wasPreviouslyClosed
+                  ? 'All previously submitted ballots and counts are preserved. Students who already voted remain blocked from voting a second time. This action is recorded in the audit log.'
+                  : 'The public election page will immediately display "VOTING HAS COMMENCED!" and eligible students will be able to cast their ballots. This action is recorded in the audit log.'
+                : 'All subsequent ballot submissions will be rejected immediately. Existing votes are preserved and you may reopen voting later if required. This action is recorded in the audit log.'}
             </p>
 
             <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
@@ -257,7 +242,9 @@ export function AdminVotingWindowControls({
                 {busy
                   ? 'Updating…'
                   : confirmMode === 'open'
-                    ? 'Confirm & Open Voting'
+                    ? wasPreviouslyClosed
+                      ? 'Confirm & Reopen Voting'
+                      : 'Confirm & Open Voting'
                     : 'Confirm & Close Voting'}
               </button>
             </div>

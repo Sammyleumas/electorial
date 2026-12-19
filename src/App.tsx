@@ -86,7 +86,9 @@ function parseAppRoute(): {
   if (raw === 'candidate-portal') return { route: { page: 'portal-candidate' } };
   if (raw === 'student-portal') return { route: { page: 'portal-student' } };
   if (raw === 'student-portal/verification') return { route: { page: 'student-verification' } };
-  if (raw === 'vote' || raw === 'vote/authenticate') return { route: { page: 'vote' } };
+  if (raw === 'voting' || raw === 'vote' || raw === 'vote/authenticate') {
+    return { route: { page: 'voting' } };
+  }
   if (raw === 'admin') {
     return { route: { page: 'portal-admin' } };
   }
@@ -118,6 +120,7 @@ function parseAppRoute(): {
     'login-candidate',
     'login-admin',
     'portal-student',
+    'voting',
     'vote',
     'student-verification',
     'vote-authenticate',
@@ -134,7 +137,9 @@ function toHash(route: AppRoute): string {
   if (route.page === 'home') return '#/';
   if (route.page === 'student-verification') return '#/student-portal/verification';
   if (route.page === 'admin-student-register-import') return '#/admin/student-register/import';
-  if (route.page === 'vote' || route.page === 'vote-authenticate') return '#/vote';
+  if (route.page === 'voting' || route.page === 'vote' || route.page === 'vote-authenticate') {
+    return '#/voting';
+  }
   if (route.page === 'candidate-detail') {
     return `#/candidates/${encodeURIComponent(route.candidateId)}`;
   }
@@ -292,7 +297,7 @@ function AppInner() {
     return <StudentPortal user={sessionUser} onLogout={handleLogout} onNavigate={navigate} />;
   }
 
-  if (route.page === 'vote' || route.page === 'vote-authenticate') {
+  if (route.page === 'voting' || route.page === 'vote' || route.page === 'vote-authenticate') {
     if (!sessionUser || sessionUser.kind !== 'student') {
       return (
         <PublicLayout
@@ -306,7 +311,7 @@ function AppInner() {
             onNavigate={navigate}
             onSuccess={(u) => {
               setSessionUser(u);
-              navigate({ page: 'vote' });
+              navigate({ page: 'voting' });
             }}
           />
         </PublicLayout>

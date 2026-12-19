@@ -55,6 +55,7 @@ export interface PublicOverviewData {
   };
   announcements: Announcement[];
   serverTimeIso: string;
+  registrationStatus?: 'open' | 'closed';
 }
 
 export function HomePage({
@@ -159,7 +160,7 @@ export function HomePage({
         {/* Live voting status banner + countdowns and 4-column summary strip */}
         <div className="bg-white border-t border-nuesa-border">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-8">
-            {active?.status === 'voting_open' && (
+            {active?.status === 'voting_open' ? (
               <div className="rounded-2xl bg-[#242424] text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 border border-[#242424]">
                 <div className="space-y-2 max-w-2xl">
                   <p className="text-xs font-bold uppercase tracking-wider text-[#6EE787]">
@@ -175,14 +176,29 @@ export function HomePage({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onNavigate({ page: 'vote' })}
+                  onClick={() => onNavigate({ page: 'voting' })}
                   className="inline-flex items-center justify-center gap-2 px-7 min-h-[52px] text-sm font-bold uppercase tracking-wide text-white bg-[#25A937] hover:bg-[#1E822C] rounded-xl transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   ENTER VOTING PORTAL
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
-            )}
+            ) : active ? (
+              <div className="rounded-2xl bg-nuesa-surface border border-nuesa-border p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-nuesa-muted">
+                    Election Status · {active.academicSession}
+                  </p>
+                  <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-nuesa-charcoal">
+                    VOTING IS CURRENTLY CLOSED
+                  </h2>
+                  <p className="text-sm text-nuesa-muted">
+                    Eligible students will be able to access the Voting portal once the Electoral
+                    Committee opens voting.
+                  </p>
+                </div>
+              </div>
+            ) : null}
 
             {active && (
               <RevealSection delay={0.08} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -211,7 +227,7 @@ export function HomePage({
                         : 'Voter Login'
                   }
                   onActionClick={() =>
-                    onNavigate(active.status === 'voting_open' ? { page: 'vote' } : portalTarget)
+                    onNavigate(active.status === 'voting_open' ? { page: 'voting' } : portalTarget)
                   }
                 />
               </RevealSection>
@@ -707,7 +723,7 @@ export function ElectionInfoPage({
             </div>
             <button
               type="button"
-              onClick={() => onNavigate({ page: 'vote' })}
+              onClick={() => onNavigate({ page: 'voting' })}
               className="inline-flex items-center justify-center gap-2 px-7 min-h-[52px] text-sm font-bold uppercase tracking-wide text-white bg-[#25A937] hover:bg-[#1E822C] rounded-xl transition-colors cursor-pointer shrink-0 whitespace-nowrap"
             >
               ENTER VOTING PORTAL
@@ -718,25 +734,18 @@ export function ElectionInfoPage({
           <div className="rounded-2xl bg-nuesa-surface border border-nuesa-border p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-medium text-nuesa-muted">Current Election Status</p>
-              <p className="text-lg font-bold text-nuesa-charcoal">
-                {ELECTION_STATUS_LABELS[active.status]}
-              </p>
+              <h2 className="text-xl font-bold text-nuesa-charcoal">
+                VOTING IS CURRENTLY CLOSED
+              </h2>
               <p className="text-sm text-nuesa-muted">
                 {active.status === 'voting_closed' ||
                 active.status === 'results_under_review' ||
                 active.status === 'results_verified' ||
                 active.status === 'published'
-                  ? 'Voting has closed for this election.'
+                  ? 'Voting is closed for this election. Submitted votes are preserved safely.'
                   : 'Voting has not yet opened. Check back once the Electoral Committee opens the voting window.'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ page: 'vote' })}
-              className="px-5 min-h-[44px] text-xs font-bold uppercase tracking-wide text-nuesa-charcoal bg-white border border-nuesa-border hover:border-nuesa-charcoal rounded-lg cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              Check Voting Status
-            </button>
           </div>
         )}
 
@@ -766,7 +775,7 @@ export function ElectionInfoPage({
                   : 'Voter Login'
             }
             onActionClick={() =>
-              onNavigate(active.status === 'voting_open' ? { page: 'vote' } : portalTarget)
+              onNavigate(active.status === 'voting_open' ? { page: 'voting' } : portalTarget)
             }
           />
         </RevealSection>

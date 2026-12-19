@@ -152,6 +152,11 @@ export interface Election {
   votingOpenedByName?: string | null;
   votingClosedAt?: string | null;
   votingClosedByName?: string | null;
+  registrationStatus?: 'open' | 'closed';
+  registrationOpenedAt?: string | null;
+  registrationOpenedByName?: string | null;
+  registrationClosedAt?: string | null;
+  registrationClosedByName?: string | null;
   candidateListLocked: boolean;
   candidateListLockedAt: string | null;
   participatingDepartmentIds: string[];
@@ -565,6 +570,7 @@ export interface ResultPublicationReport {
 export interface AuditLogEntry {
   id: string;
   electionId: string | null;
+  actorId?: string | null;
   actorName: string;
   actorRole: string;
   action: string;
@@ -1018,3 +1024,43 @@ export interface StudentRegisterImportCommitResult {
   importedBy: string;
   invalidReportCsv: string;
 }
+
+export interface LivePositionResult {
+  positionId: string;
+  positionTitle: string;
+  displayOrder: number;
+  ballotMode: 'contested' | 'uncontested';
+  totalValidSelections: number;
+  abstentionCount: number;
+  totalBallotsForPosition: number;
+  outcomeNote: string;
+  candidates: Array<{
+    candidateId: string;
+    displayName: string;
+    departmentCode: string;
+    photoUrl: string | null;
+    voteCount: number;
+    percentage: number;
+    yesCount: number;
+    yesPercentage: number;
+    noCount: number;
+    noPercentage: number;
+    outcome: 'leading' | 'elected' | 'not_elected' | 'tied';
+  }>;
+}
+
+export interface LiveElectionResultsReport {
+  electionId: string;
+  electionTitle: string;
+  academicSession: string;
+  electionStatus: ElectionStatus;
+  updatedAtIso: string;
+  totalRegistered?: number;
+  totalEligible?: number;
+  totalSubmittedBallots?: number;
+  totalAnonymousBallots?: number;
+  reconciliationMatched?: boolean;
+  turnoutPct?: number;
+  positions: LivePositionResult[];
+}
+

@@ -10,15 +10,17 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CandidatePortrait, NuesaLogo } from '../components/Brand.tsx';
+import { LiveResultsBarGraphs } from '../components/LiveResultsBarGraphs.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch, formatDateTime } from '../lib/api.ts';
-import type {
-  AuthSessionUser,
-  BallotPositionItem,
-  BallotSelectionInput,
-  StudentApprovalPortalState,
-  UnavailableBallotPosition,
-  VotingReceipt,
+import {
+  ELECTION_STATUS_LABELS,
+  type AuthSessionUser,
+  type BallotPositionItem,
+  type BallotSelectionInput,
+  type StudentApprovalPortalState,
+  type UnavailableBallotPosition,
+  type VotingReceipt,
 } from '../shared/types.ts';
 
 interface VotingPortalPageProps {
@@ -49,6 +51,7 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
   const submitGuardRef = useRef(false);
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const [receipt, setReceipt] = useState<VotingReceipt | null>(null);
+  const [resultsRefreshKey, setResultsRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const initializeVoting = useCallback(async () => {
@@ -157,6 +160,7 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
       setBallot([]);
       setSelections({});
       setShowFinalConfirm(false);
+      setResultsRefreshKey((k) => k + 1);
       setPhase('receipt');
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     } catch (err) {
@@ -194,7 +198,7 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
             <NuesaLogo size={30} />
             <div className="min-w-0">
               <p className="font-display text-sm font-bold text-[#242424] truncate leading-tight">
-                DEPT-VOTE Voting Portal
+                DEPT-VOTE · VOTING
               </p>
               <p className="text-[11px] font-mono text-[#5C5C58] truncate leading-tight">
                 {user.matricNumber ?? user.fullName}
@@ -292,21 +296,38 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
         {/* BALLOT VOTING SCREEN */}
         {phase === 'voting' && portalState && (
           <div className="space-y-6">
-            <div className="bg-white border border-[#E5E5E2] rounded-2xl p-5 sm:p-6 space-y-2">
-              <p className="text-xs font-semibold text-[#25A937] uppercase tracking-wider">
-                Official Secret Ballot
-              </p>
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#242424]">
-                {portalState.election.title}
+            <div className="bg-white border border-[#E5E5E2] rounded-2xl p-5 sm:p-6 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-[#25A937] uppercase tracking-wider">
+                  {ELECTION_STATUS_LABELS[portalState.election.status]} · Official Secret Ballot
+                </p>
+                <span className="text-xs font-mono text-[#5C5C58] tabular-nums">
+                  {selectedCount} of {ballot.length} selected
+                </span>
+              </div>
+              <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-[#242424]">
+                VOTING
               </h1>
+              <p className="text-sm font-medium text-[#242424]">{portalState.election.title}</p>
               <p className="text-sm text-[#5C5C58] leading-relaxed">
                 Select one option per position. You will be asked to confirm each selection and
                 review your full ballot before final submission. Your identity is never stored with
                 your choices.
               </p>
-              <p className="text-xs font-mono text-[#5C5C58] pt-1 tabular-nums">
-                {selectedCount} of {ballot.length} position{ballot.length === 1 ? '' : 's'} selected
-              </p>
+              <div className="pt-1 space-y-1">
+                <div className="w-full h-2 bg-[#F2F2EE] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#25A937] rounded-full transition-all duration-300"
+                    style={{
+                      width: `${ballot.length > 0 ? Math.round((selectedCount / ballot.length) * 100) : 0}%`,
+                    }}
+                  />
+                </div>
+                <p className="text-[11px] text-[#5C5C58]">
+                  Ballot progress: {selectedCount} of {ballot.length} position
+                  {ballot.length === 1 ? '' : 's'} completed
+                </p>
+              </div>
             </div>
 
             {ballot.map((pos) => {
@@ -636,6 +657,20 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
             </div>
           </div>
         )}
+
+        {/* LIVE VOTING RESULTS (visible to authenticated students while voting is open or published) */}
+        {portalState &&
+          (portalState.election.status === 'voting_open' ||
+            portalState.election.status === 'published') && (
+            <div className="pt-4 border-t border-[#E5E5E2]">
+              <LiveResultsBarGraphs
+                electionId={portalState.election.id}
+                mode="student"
+                refreshKey={resultsRefreshKey}
+                compact
+              />
+            </div>
+          )}
       </main>
 
       {/* FIRST CONFIRMATION DIALOG (Selection) */}

@@ -892,6 +892,7 @@ export class ElectionEngine {
 
   private recordAudit(input: {
     electionId?: string | null;
+    actorId?: string | null;
     actorName: string;
     actorRole: string;
     action: string;
@@ -902,6 +903,7 @@ export class ElectionEngine {
     this.auditLogs.unshift({
       id: `aud_${crypto.randomUUID().slice(0, 8)}`,
       electionId: input.electionId ?? null,
+      actorId: input.actorId ?? null,
       actorName: input.actorName,
       actorRole: input.actorRole,
       action: input.action,
@@ -2562,6 +2564,7 @@ export class ElectionEngine {
         positionsCount: positions.filter((p) => (p.approvedCandidateCount ?? 0) > 0).length,
       },
       announcements,
+      registrationStatus: this.getEffectiveRegistrationStatus(activeElection?.id),
       serverTimeIso: this.now().toISOString(),
     };
   }
@@ -3871,6 +3874,11 @@ export class ElectionEngine {
         (a.status === 'submitted' || a.status === 'pending_review')
     ).length;
 
+    const registeredCount = this.studentAccounts.filter((acc) => {
+      const stu = this.students.find((s) => s.id === acc.studentId);
+      return stu && (!deptScopedId || stu.departmentId === deptScopedId);
+    }).length;
+
     // NOTICE: ZERO candidate vote standings or live tallies are ever included here!
     return {
       election,
@@ -3878,6 +3886,7 @@ export class ElectionEngine {
       faculties: this.faculties,
       departments: this.departments,
       metrics: {
+        totalRegistered: registeredCount,
         totalEligible: scopedStudents.length,
         totalAccredited: scopedAcc.length,
         accreditationRatePct:
@@ -3898,6 +3907,7 @@ export class ElectionEngine {
             ? Number(((scopedParts.length / scopedAcc.length) * 100).toFixed(1))
             : 0,
       },
+      registrationStatus: this.getEffectiveRegistrationStatus(election.id),
       byDepartment,
       byLevel,
       positions,
@@ -4963,10 +4973,84 @@ export class ElectionEngine {
     return election;
   }
 
+  /** Returns the authoritative independent manual registration status for an election. */
+  getEffectiveRegistrationStatus(electionId?: string): 'open' | 'closed' {
+    const election = electionId
+      ? this.elections.find((e) => e.id === electionId)
+      : this.elections[0];
+    return election?.registrationStatus === 'closed' ? 'closed' : 'open';
+  }
+
   /**
-   * Dedicated, audited server-side control to commence voting.
-   * Only allowed after registration has closed (`accreditation_closed` or `ready_for_voting`).
-   * Prevents repeated opening, reopening after closure, or resetting elections.
+   * Independent manual control to OPEN or REOPEN student registration.
+   * Never modifies election voting status, existing accounts, passwords, or official register records.
+   */
+  openRegistrationWindow(actor: AuthSessionUser, electionId: string): Election {
+    this.assertAdminPerm(actor, 'transition_election');
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    const prev = this.getEffectiveRegistrationStatus(election.id);
+    if (prev === 'open' && election.registrationStatus === 'open') {
+      throw new DomainError('Student registration is already open.', 409);
+    }
+
+    const nowIso = this.now().toISOString();
+    const isReopen = Boolean(election.registrationClosedAt);
+    election.registrationStatus = 'open';
+    election.registrationOpenedAt = nowIso;
+    election.registrationOpenedByName = actor.fullName;
+
+    this.recordAudit({
+      electionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: isReopen ? 'election.registration_reopened' : 'election.registration_opened',
+      targetType: 'election',
+      targetId: electionId,
+      details: `${isReopen ? 'Reopened' : 'Opened'} student registration (${prev} -> open) at ${nowIso}. Authorised by ${actor.fullName} (${actor.id}). Voting status unchanged (${election.status}).`,
+    });
+    return election;
+  }
+
+  /**
+   * Independent manual control to CLOSE student registration.
+   * Rejects all new account creation attempts while keeping existing accounts fully usable.
+   */
+  closeRegistrationWindow(actor: AuthSessionUser, electionId: string): Election {
+    this.assertAdminPerm(actor, 'transition_election');
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    const prev = this.getEffectiveRegistrationStatus(election.id);
+    if (prev === 'closed') {
+      throw new DomainError('Student registration is already closed.', 409);
+    }
+
+    const nowIso = this.now().toISOString();
+    election.registrationStatus = 'closed';
+    election.registrationClosedAt = nowIso;
+    election.registrationClosedByName = actor.fullName;
+
+    this.recordAudit({
+      electionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'election.registration_closed',
+      targetType: 'election',
+      targetId: electionId,
+      details: `Closed student registration (${prev} -> closed) at ${nowIso}. Authorised by ${actor.fullName} (${actor.id}). Existing accounts remain usable; voting status unchanged (${election.status}).`,
+    });
+    return election;
+  }
+
+  /**
+   * Independent manual control to OPEN or REOPEN the voting window.
+   * - Never modifies registration status.
+   * - Preserves all previously submitted ballots, participations, and receipts when reopening.
+   * - Aligns authoritative server-side timestamps so manual voting never auto-closes prematurely.
    */
   openVotingWindow(actor: AuthSessionUser, electionId: string): Election {
     this.assertAdminPerm(actor, 'transition_election');
@@ -4976,42 +5060,27 @@ export class ElectionEngine {
     if (election.status === 'voting_open') {
       throw new DomainError('Voting is already open for this election.', 409);
     }
-    if (
-      election.status === 'voting_closed' ||
-      election.status === 'results_under_review' ||
-      election.status === 'results_verified' ||
-      election.status === 'published'
-    ) {
-      throw new DomainError(
-        'This election has already closed and cannot be reopened or reset.',
-        409
-      );
-    }
-    if (
-      election.status !== 'accreditation_closed' &&
-      election.status !== 'ready_for_voting'
-    ) {
-      throw new DomainError(
-        'Voting cannot start before registration has closed and the election is ready.',
-        400
-      );
-    }
 
     const now = this.now();
     const nowIso = now.toISOString();
     const prev = election.status;
+    const isReopen =
+      prev === 'voting_closed' ||
+      prev === 'results_under_review' ||
+      prev === 'results_verified' ||
+      prev === 'published';
 
     if (!election.candidateListLocked) {
       election.candidateListLocked = true;
       election.candidateListLockedAt = nowIso;
     }
 
-    // Align authoritative server-side voting dates with the admin's open action
+    // Align authoritative server-side voting dates with the admin's manual open action
     if (new Date(election.votingOpensAt).getTime() > now.getTime()) {
       election.votingOpensAt = nowIso;
     }
     if (new Date(election.votingClosesAt).getTime() <= now.getTime()) {
-      election.votingClosesAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+      election.votingClosesAt = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString();
     }
 
     election.status = 'voting_open';
@@ -5020,19 +5089,21 @@ export class ElectionEngine {
 
     this.recordAudit({
       electionId,
+      actorId: actor.id,
       actorName: actor.fullName,
       actorRole: actor.role!,
-      action: 'election.voting_opened',
+      action: isReopen ? 'election.voting_reopened' : 'election.voting_opened',
       targetType: 'election',
       targetId: electionId,
-      details: `Opened voting window (${prev} -> voting_open) at ${nowIso}. Authorised by ${actor.fullName}.`,
+      details: `${isReopen ? 'Reopened' : 'Opened'} voting window (${prev} -> voting_open) at ${nowIso}. Authorised by ${actor.fullName} (${actor.id}). Historical ballots preserved; registration status unchanged.`,
     });
     return election;
   }
 
   /**
-   * Dedicated, audited server-side control to close voting.
+   * Independent manual control to CLOSE voting.
    * Immediately stops all subsequent ballot submissions using authoritative server time.
+   * Leaves registration status completely untouched.
    */
   closeVotingWindow(actor: AuthSessionUser, electionId: string): Election {
     this.assertAdminPerm(actor, 'transition_election');
@@ -5059,12 +5130,13 @@ export class ElectionEngine {
 
     this.recordAudit({
       electionId,
+      actorId: actor.id,
       actorName: actor.fullName,
       actorRole: actor.role!,
       action: 'election.voting_closed',
       targetType: 'election',
       targetId: electionId,
-      details: `Closed voting window (voting_open -> voting_closed) at ${nowIso}. Subsequent ballot submissions will be rejected.`,
+      details: `Closed voting window (voting_open -> voting_closed) at ${nowIso}. Authorised by ${actor.fullName} (${actor.id}). Subsequent ballot submissions will be rejected.`,
     });
     return election;
   }
@@ -5287,6 +5359,531 @@ export class ElectionEngine {
       details: `Published announcement: "${ann.title}".`,
     });
     return ann;
+  }
+
+  // ---- LIVE RESULTS (ADMIN-ONLY, AGGREGATE-ONLY, ZERO PII) ----
+  /**
+   * Real-time aggregate candidate standings & horizontal bar graph data for authorized
+   * administrators during AND after voting. Strictly forbidden for students and unauthorized roles.
+   * Zero individual voter identities or ballot choices are ever included.
+   */
+  getAdminLiveResults(
+    actor: AuthSessionUser,
+    electionId: string
+  ): import('../shared/types.ts').LiveElectionResultsReport {
+    if (
+      actor.kind !== 'admin' ||
+      (!hasPermission(actor.role, 'reconcile_results') &&
+        !hasPermission(actor.role, 'verify_results') &&
+        !hasPermission(actor.role, 'publish_results'))
+    ) {
+      throw new DomainError(
+        'Forbidden: only authorized administrators can view live election results.',
+        403
+      );
+    }
+
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    const totalEligible = this.students.filter(
+      (s) => s.isEligible && election.participatingDepartmentIds.includes(s.departmentId)
+    ).length;
+    const totalRegistered = this.studentAccounts.filter((acc) => {
+      const stu = this.students.find((s) => s.id === acc.studentId);
+      return stu && election.participatingDepartmentIds.includes(stu.departmentId);
+    }).length;
+    const totalSubmittedBallots = this.participations.filter(
+      (p) => p.electionId === electionId
+    ).length;
+    const totalAnonymousBallots = this.anonymousBallots.filter(
+      (b) => b.electionId === electionId
+    ).length;
+
+    const ballotDef = this.buildDynamicBallot(electionId);
+    const electionSelections = this.ballotSelections.filter((s) => s.electionId === electionId);
+
+    const positions: import('../shared/types.ts').LivePositionResult[] = ballotDef.map((pos) => {
+      const posSels = electionSelections.filter((s) => s.positionId === pos.positionId);
+      const abstentionCount = posSels.filter((s) => s.choiceType === 'abstain').length;
+
+      if (pos.mode === 'uncontested') {
+        const sole = pos.candidates[0];
+        const yesCount = posSels.filter((s) => s.choiceType === 'yes').length;
+        const noCount = posSels.filter((s) => s.choiceType === 'no').length;
+        const decisiveTotal = yesCount + noCount;
+        const yesPct = decisiveTotal > 0 ? Number(((yesCount / decisiveTotal) * 100).toFixed(1)) : 0;
+        const noPct = decisiveTotal > 0 ? Number(((noCount / decisiveTotal) * 100).toFixed(1)) : 0;
+
+        let outcome: 'leading' | 'elected' | 'not_elected' | 'tied' = 'not_elected';
+        let note = '';
+        if (decisiveTotal === 0) {
+          outcome = 'not_elected';
+          note = 'No YES/NO votes submitted yet.';
+        } else if (yesCount > noCount) {
+          outcome = election.status === 'voting_open' ? 'leading' : 'elected';
+          note = `YES (${yesCount}) leads NO (${noCount}).`;
+        } else if (yesCount === noCount) {
+          outcome = 'tied';
+          note = `Tie (${yesCount} YES vs ${noCount} NO) — not elected unless resolved by guidelines.`;
+        } else {
+          outcome = 'not_elected';
+          note = `NO (${noCount}) leads YES (${yesCount}) — candidate would not be elected.`;
+        }
+
+        return {
+          positionId: pos.positionId,
+          positionTitle: pos.title,
+          displayOrder: pos.displayOrder,
+          ballotMode: 'uncontested',
+          totalValidSelections: decisiveTotal,
+          abstentionCount,
+          totalBallotsForPosition: posSels.length,
+          outcomeNote: note,
+          candidates: [
+            {
+              candidateId: sole.id,
+              displayName: sole.displayName,
+              departmentCode: sole.departmentCode,
+              photoUrl: sole.photoUrl,
+              voteCount: yesCount,
+              percentage: yesPct,
+              yesCount,
+              yesPercentage: yesPct,
+              noCount,
+              noPercentage: noPct,
+              outcome,
+            },
+          ],
+        };
+      }
+
+      const counts = pos.candidates.map((c) => ({
+        candidate: c,
+        votes: posSels.filter((s) => s.choiceType === 'candidate' && s.candidateId === c.id).length,
+      }));
+      const validTotal = counts.reduce((sum, item) => sum + item.votes, 0);
+      const maxVotes = Math.max(0, ...counts.map((c) => c.votes));
+      const leaders = counts.filter((c) => c.votes === maxVotes && maxVotes > 0);
+      const isTie = leaders.length > 1;
+
+      const candidates = counts
+        .sort((a, b) => b.votes - a.votes)
+        .map(({ candidate, votes }) => {
+          const pct = validTotal > 0 ? Number(((votes / validTotal) * 100).toFixed(1)) : 0;
+          const outcome: 'leading' | 'elected' | 'not_elected' | 'tied' =
+            maxVotes === 0
+              ? 'not_elected'
+              : votes === maxVotes
+                ? isTie
+                  ? 'tied'
+                  : election.status === 'voting_open'
+                    ? 'leading'
+                    : 'elected'
+                : 'not_elected';
+          return {
+            candidateId: candidate.id,
+            displayName: candidate.displayName,
+            departmentCode: candidate.departmentCode,
+            photoUrl: candidate.photoUrl,
+            voteCount: votes,
+            percentage: pct,
+            yesCount: 0,
+            yesPercentage: 0,
+            noCount: 0,
+            noPercentage: 0,
+            outcome,
+          };
+        });
+
+      return {
+        positionId: pos.positionId,
+        positionTitle: pos.title,
+        displayOrder: pos.displayOrder,
+        ballotMode: 'contested',
+        totalValidSelections: validTotal,
+        abstentionCount,
+        totalBallotsForPosition: posSels.length,
+        outcomeNote:
+          validTotal === 0
+            ? 'No valid votes cast yet for this position.'
+            : isTie
+              ? `Current tie at ${maxVotes} vote(s).`
+              : `${validTotal} valid vote(s) counted.`,
+        candidates,
+      };
+    });
+
+    return {
+      electionId: election.id,
+      electionTitle: election.title,
+      academicSession: election.academicSession,
+      electionStatus: election.status,
+      updatedAtIso: this.now().toISOString(),
+      totalRegistered,
+      totalEligible,
+      totalSubmittedBallots,
+      totalAnonymousBallots,
+      reconciliationMatched: totalSubmittedBallots === totalAnonymousBallots,
+      turnoutPct:
+        totalEligible > 0
+          ? Number(((totalSubmittedBallots / totalEligible) * 100).toFixed(1))
+          : 0,
+      positions,
+    };
+  }
+
+  /**
+   * Async variant that pulls authoritative aggregate tallies directly from PostgreSQL RPC
+   * (`dv_get_election_tally`) when normalized voting persistence is active.
+   */
+  async getAdminLiveResultsAsync(
+    actor: AuthSessionUser,
+    electionId: string
+  ): Promise<import('../shared/types.ts').LiveElectionResultsReport> {
+    const base = this.getAdminLiveResults(actor, electionId);
+    if (!this.normalizedVotingStore) return base;
+
+    try {
+      const tallyRows = await this.normalizedVotingStore.getElectionTally(electionId);
+      if (!tallyRows.length) return base;
+
+      const updatedPositions = base.positions.map((pos) => {
+        const posRows = tallyRows.filter((r) => r.positionId === pos.positionId);
+        const abstentionCount = posRows
+          .filter((r) => r.choiceType === 'abstain')
+          .reduce((s, r) => s + r.selectionCount, 0);
+
+        if (pos.ballotMode === 'uncontested' && pos.candidates[0]) {
+          const yesCount = posRows
+            .filter((r) => r.choiceType === 'yes')
+            .reduce((s, r) => s + r.selectionCount, 0);
+          const noCount = posRows
+            .filter((r) => r.choiceType === 'no')
+            .reduce((s, r) => s + r.selectionCount, 0);
+          const decisive = yesCount + noCount;
+          const yesPct = decisive > 0 ? Number(((yesCount / decisive) * 100).toFixed(1)) : 0;
+          const noPct = decisive > 0 ? Number(((noCount / decisive) * 100).toFixed(1)) : 0;
+          const outcome: 'leading' | 'elected' | 'not_elected' | 'tied' =
+            decisive === 0
+              ? 'not_elected'
+              : yesCount > noCount
+                ? base.electionStatus === 'voting_open'
+                  ? 'leading'
+                  : 'elected'
+                : yesCount === noCount
+                  ? 'tied'
+                  : 'not_elected';
+          return {
+            ...pos,
+            totalValidSelections: decisive,
+            abstentionCount,
+            totalBallotsForPosition: decisive + abstentionCount,
+            candidates: [
+              {
+                ...pos.candidates[0],
+                voteCount: yesCount,
+                percentage: yesPct,
+                yesCount,
+                yesPercentage: yesPct,
+                noCount,
+                noPercentage: noPct,
+                outcome,
+              },
+            ],
+          };
+        }
+
+        const candCounts = pos.candidates.map((c) => {
+          const votes = posRows
+            .filter((r) => r.choiceType === 'candidate' && r.candidateId === c.candidateId)
+            .reduce((s, r) => s + r.selectionCount, 0);
+          return { c, votes };
+        });
+        const validTotal = candCounts.reduce((s, x) => s + x.votes, 0);
+        const maxVotes = Math.max(0, ...candCounts.map((x) => x.votes));
+        const isTie = candCounts.filter((x) => x.votes === maxVotes && maxVotes > 0).length > 1;
+        return {
+          ...pos,
+          totalValidSelections: validTotal,
+          abstentionCount,
+          totalBallotsForPosition: validTotal + abstentionCount,
+          candidates: candCounts
+            .sort((a, b) => b.votes - a.votes)
+            .map(({ c, votes }) => {
+              const outcome: 'leading' | 'elected' | 'not_elected' | 'tied' =
+                maxVotes === 0
+                  ? 'not_elected'
+                  : votes === maxVotes
+                    ? isTie
+                      ? 'tied'
+                      : base.electionStatus === 'voting_open'
+                        ? 'leading'
+                        : 'elected'
+                    : 'not_elected';
+              return {
+                ...c,
+                voteCount: votes,
+                percentage: validTotal > 0 ? Number(((votes / validTotal) * 100).toFixed(1)) : 0,
+                outcome,
+              };
+            }),
+        };
+      });
+
+      return {
+        ...base,
+        positions: updatedPositions,
+      };
+    } catch {
+      return base;
+    }
+  }
+
+  /**
+   * Authoritative aggregate-only live voting results visible to authenticated students while
+   * voting is open (and after official publication). Uses the EXACT same position/percentage
+   * calculations as the admin live results dashboard, omitting admin-only statistics and zero PII.
+   */
+  getStudentLiveResults(
+    actor: AuthSessionUser,
+    electionId: string
+  ): import('../shared/types.ts').LiveElectionResultsReport {
+    if (!actor || !actor.id) {
+      throw new DomainError('Authentication required to view live voting results.', 401);
+    }
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+    if (election.status !== 'voting_open' && election.status !== 'published') {
+      throw new DomainError(
+        election.status === 'voting_closed' ||
+          election.status === 'results_under_review' ||
+          election.status === 'results_verified'
+          ? 'Voting has closed. Final results will be visible here once published by the Election Committee.'
+          : 'Live results will appear once voting opens.',
+        403
+      );
+    }
+
+    const totalEligible = this.students.filter(
+      (s) => s.isEligible && election.participatingDepartmentIds.includes(s.departmentId)
+    ).length;
+    const totalSubmittedBallots = this.participations.filter(
+      (p) => p.electionId === electionId
+    ).length;
+
+    // Delegate strictly to the same authoritative calculation logic
+    const ballotDef = this.buildDynamicBallot(electionId);
+    const electionSelections = this.ballotSelections.filter((s) => s.electionId === electionId);
+    const positions: import('../shared/types.ts').LivePositionResult[] = ballotDef.map((pos) => {
+      const posSels = electionSelections.filter((s) => s.positionId === pos.positionId);
+      const abstentionCount = posSels.filter((s) => s.choiceType === 'abstain').length;
+      if (pos.mode === 'uncontested') {
+        const sole = pos.candidates[0];
+        const yesCount = posSels.filter((s) => s.choiceType === 'yes').length;
+        const noCount = posSels.filter((s) => s.choiceType === 'no').length;
+        const decisiveTotal = yesCount + noCount;
+        const yesPct = decisiveTotal > 0 ? Number(((yesCount / decisiveTotal) * 100).toFixed(1)) : 0;
+        const noPct = decisiveTotal > 0 ? Number(((noCount / decisiveTotal) * 100).toFixed(1)) : 0;
+        const outcome: 'leading' | 'elected' | 'not_elected' | 'tied' =
+          decisiveTotal === 0
+            ? 'not_elected'
+            : yesCount > noCount
+              ? election.status === 'voting_open'
+                ? 'leading'
+                : 'elected'
+              : yesCount === noCount
+                ? 'tied'
+                : 'not_elected';
+        return {
+          positionId: pos.positionId,
+          positionTitle: pos.title,
+          displayOrder: pos.displayOrder,
+          ballotMode: 'uncontested',
+          totalValidSelections: decisiveTotal,
+          abstentionCount,
+          totalBallotsForPosition: posSels.length,
+          outcomeNote:
+            decisiveTotal === 0
+              ? 'No YES/NO votes submitted yet.'
+              : yesCount > noCount
+                ? `YES (${yesCount}) leads NO (${noCount}).`
+                : yesCount === noCount
+                  ? `Tie (${yesCount} YES vs ${noCount} NO) — not elected unless resolved by guidelines.`
+                  : `NO (${noCount}) leads YES (${yesCount}).`,
+          candidates: [
+            {
+              candidateId: sole.id,
+              displayName: sole.displayName,
+              departmentCode: sole.departmentCode,
+              photoUrl: sole.photoUrl,
+              voteCount: yesCount,
+              percentage: yesPct,
+              yesCount,
+              yesPercentage: yesPct,
+              noCount,
+              noPercentage: noPct,
+              outcome,
+            },
+          ],
+        };
+      }
+      const counts = pos.candidates.map((c) => ({
+        candidate: c,
+        votes: posSels.filter((s) => s.choiceType === 'candidate' && s.candidateId === c.id).length,
+      }));
+      const validTotal = counts.reduce((sum, item) => sum + item.votes, 0);
+      const maxVotes = Math.max(0, ...counts.map((c) => c.votes));
+      const isTie = counts.filter((c) => c.votes === maxVotes && maxVotes > 0).length > 1;
+      return {
+        positionId: pos.positionId,
+        positionTitle: pos.title,
+        displayOrder: pos.displayOrder,
+        ballotMode: 'contested',
+        totalValidSelections: validTotal,
+        abstentionCount,
+        totalBallotsForPosition: posSels.length,
+        outcomeNote:
+          validTotal === 0
+            ? 'No valid votes cast yet for this position.'
+            : isTie
+              ? `Current tie at ${maxVotes} vote(s).`
+              : `${validTotal} valid vote(s) counted.`,
+        candidates: counts
+          .sort((a, b) => b.votes - a.votes)
+          .map(({ candidate, votes }) => ({
+            candidateId: candidate.id,
+            displayName: candidate.displayName,
+            departmentCode: candidate.departmentCode,
+            photoUrl: candidate.photoUrl,
+            voteCount: votes,
+            percentage: validTotal > 0 ? Number(((votes / validTotal) * 100).toFixed(1)) : 0,
+            yesCount: 0,
+            yesPercentage: 0,
+            noCount: 0,
+            noPercentage: 0,
+            outcome:
+              maxVotes === 0
+                ? 'not_elected'
+                : votes === maxVotes
+                  ? isTie
+                    ? 'tied'
+                    : election.status === 'voting_open'
+                      ? 'leading'
+                      : 'elected'
+                  : 'not_elected',
+          })),
+      };
+    });
+
+    return {
+      electionId: election.id,
+      electionTitle: election.title,
+      academicSession: election.academicSession,
+      electionStatus: election.status,
+      updatedAtIso: this.now().toISOString(),
+      totalSubmittedBallots,
+      turnoutPct:
+        totalEligible > 0
+          ? Number(((totalSubmittedBallots / totalEligible) * 100).toFixed(1))
+          : 0,
+      positions,
+    };
+  }
+
+  async getStudentLiveResultsAsync(
+    actor: AuthSessionUser,
+    electionId: string
+  ): Promise<import('../shared/types.ts').LiveElectionResultsReport> {
+    const base = this.getStudentLiveResults(actor, electionId);
+    if (!this.normalizedVotingStore) return base;
+    try {
+      const tallyRows = await this.normalizedVotingStore.getElectionTally(electionId);
+      if (!tallyRows.length) return base;
+      const updatedPositions = base.positions.map((pos) => {
+        const posRows = tallyRows.filter((r) => r.positionId === pos.positionId);
+        const abstentionCount = posRows
+          .filter((r) => r.choiceType === 'abstain')
+          .reduce((s, r) => s + r.selectionCount, 0);
+        if (pos.ballotMode === 'uncontested' && pos.candidates[0]) {
+          const yesCount = posRows
+            .filter((r) => r.choiceType === 'yes')
+            .reduce((s, r) => s + r.selectionCount, 0);
+          const noCount = posRows
+            .filter((r) => r.choiceType === 'no')
+            .reduce((s, r) => s + r.selectionCount, 0);
+          const decisive = yesCount + noCount;
+          const yesPct = decisive > 0 ? Number(((yesCount / decisive) * 100).toFixed(1)) : 0;
+          const noPct = decisive > 0 ? Number(((noCount / decisive) * 100).toFixed(1)) : 0;
+          const outcome: 'leading' | 'elected' | 'not_elected' | 'tied' =
+            decisive === 0
+              ? 'not_elected'
+              : yesCount > noCount
+                ? base.electionStatus === 'voting_open'
+                  ? 'leading'
+                  : 'elected'
+                : yesCount === noCount
+                  ? 'tied'
+                  : 'not_elected';
+          return {
+            ...pos,
+            totalValidSelections: decisive,
+            abstentionCount,
+            totalBallotsForPosition: decisive + abstentionCount,
+            candidates: [
+              {
+                ...pos.candidates[0],
+                voteCount: yesCount,
+                percentage: yesPct,
+                yesCount,
+                yesPercentage: yesPct,
+                noCount,
+                noPercentage: noPct,
+                outcome,
+              },
+            ],
+          };
+        }
+        const candCounts = pos.candidates.map((c) => {
+          const votes = posRows
+            .filter((r) => r.choiceType === 'candidate' && r.candidateId === c.candidateId)
+            .reduce((s, r) => s + r.selectionCount, 0);
+          return { c, votes };
+        });
+        const validTotal = candCounts.reduce((s, x) => s + x.votes, 0);
+        const maxVotes = Math.max(0, ...candCounts.map((x) => x.votes));
+        const isTie = candCounts.filter((x) => x.votes === maxVotes && maxVotes > 0).length > 1;
+        return {
+          ...pos,
+          totalValidSelections: validTotal,
+          abstentionCount,
+          totalBallotsForPosition: validTotal + abstentionCount,
+          candidates: candCounts
+            .sort((a, b) => b.votes - a.votes)
+            .map(({ c, votes }) => {
+              const outcome: 'leading' | 'elected' | 'not_elected' | 'tied' =
+                maxVotes === 0
+                  ? 'not_elected'
+                  : votes === maxVotes
+                    ? isTie
+                      ? 'tied'
+                      : base.electionStatus === 'voting_open'
+                        ? 'leading'
+                        : 'elected'
+                    : 'not_elected';
+              return {
+                ...c,
+                voteCount: votes,
+                percentage: validTotal > 0 ? Number(((votes / validTotal) * 100).toFixed(1)) : 0,
+                outcome,
+              };
+            }),
+        };
+      });
+      return { ...base, positions: updatedPositions };
+    } catch {
+      return base;
+    }
   }
 
   // ---- RESULTS RECONCILIATION, VERIFICATION & PUBLICATION ----
@@ -5705,6 +6302,12 @@ export class ElectionEngine {
   } {
     const NOT_FOUND_ERROR =
       'This matriculation number could not be verified against the official student register.';
+    if (this.getEffectiveRegistrationStatus() === 'closed') {
+      throw new DomainError(
+        'Student registration is currently closed. Existing student accounts can still sign in.',
+        403
+      );
+    }
     const normMatric = normalizeMatricNumber(input.matricNumber);
     if (!normMatric || /[%_\\]/.test(normMatric)) {
       this.recordRegistrationFailure(normMatric || 'INVALID', 'not_found');
@@ -5883,6 +6486,12 @@ export class ElectionEngine {
   }> {
     const NOT_FOUND_ERROR =
       'This matriculation number could not be verified against the official student register.';
+    if (this.getEffectiveRegistrationStatus() === 'closed') {
+      throw new DomainError(
+        'Student registration is currently closed. Existing student accounts can still sign in.',
+        403
+      );
+    }
     const normMatric = normalizeMatricNumber(input.matricNumber);
     const normEmail = (input.email ?? '').trim().toLowerCase();
     const cleanPhone = input.phone?.trim() || null;

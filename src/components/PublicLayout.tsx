@@ -22,6 +22,7 @@ export type AppRoute =
   | { page: 'login-candidate' }
   | { page: 'login-admin' }
   | { page: 'portal-student' }
+  | { page: 'voting' }
   | { page: 'vote' }
   | { page: 'student-verification' }
   | { page: 'vote-authenticate' }
@@ -121,6 +122,30 @@ export function PublicLayout({
                   </button>
                 );
               })}
+              {sessionUser && (sessionUser.kind === 'student' || sessionUser.kind === 'candidate') && (() => {
+                const active = route.page === 'voting' || route.page === 'vote';
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ page: 'voting' })}
+                    aria-current={active ? 'page' : undefined}
+                    className={`relative px-3.5 py-2 min-h-[44px] inline-flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer rounded-lg ${
+                      active
+                        ? 'text-[#1E822C] font-semibold'
+                        : 'text-[#1E822C] font-semibold hover:bg-[#EEF8F0]'
+                    }`}
+                  >
+                    Voting
+                    {active && (
+                      <motion.span
+                        layoutId="public-nav-indicator"
+                        transition={SPRING_SNAPPY}
+                        className="absolute inset-x-3.5 bottom-1.5 h-[2px] rounded-full bg-[#25A937]"
+                      />
+                    )}
+                  </button>
+                );
+              })()}
             </nav>
 
             {/* Zone 3: Signed-in user indicator or Voter Login CTA */}
@@ -188,6 +213,25 @@ export function PublicLayout({
                     </button>
                   );
                 })}
+                {sessionUser && (sessionUser.kind === 'student' || sessionUser.kind === 'candidate') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onNavigate({ page: 'voting' });
+                    }}
+                    className={`flex items-center justify-between w-full text-left px-3.5 min-h-[44px] text-sm rounded-[var(--radius-control)] transition-colors cursor-pointer ${
+                      route.page === 'voting' || route.page === 'vote'
+                        ? 'bg-[#EEF8F0] text-[#1E822C] font-bold'
+                        : 'font-semibold text-[#1E822C] hover:bg-[#EEF8F0]'
+                    }`}
+                  >
+                    <span>Voting</span>
+                    {(route.page === 'voting' || route.page === 'vote') && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#25A937]" />
+                    )}
+                  </button>
+                )}
                 <div className="pt-3 mt-3 border-t border-nuesa-border space-y-2">
                   {sessionUser ? (
                     <>

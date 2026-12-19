@@ -361,7 +361,7 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                       ) : state.accessCheck.allowed ? (
                         <button
                           type="button"
-                          onClick={() => onNavigate({ page: 'vote' })}
+                          onClick={() => onNavigate({ page: 'voting' })}
                           className="px-5 min-h-[44px] text-xs font-bold uppercase tracking-wide text-white bg-[#25A937] hover:bg-[#1E822C] rounded-md cursor-pointer inline-flex items-center gap-1.5"
                         >
                           <Vote className="w-4 h-4" />

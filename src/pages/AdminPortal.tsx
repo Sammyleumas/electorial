@@ -28,9 +28,11 @@ import {
   AdminPasswordChangeCard,
   AdminRolesTable,
 } from '../components/AdminPasswordManager.tsx';
+import { AdminRegistrationWindowControls } from '../components/AdminRegistrationWindowControls.tsx';
 import { AdminVerificationModule } from '../components/AdminVerificationModule.tsx';
 import { AdminVotingWindowControls } from '../components/AdminVotingWindowControls.tsx';
 import { NuesaLogo, StatusText } from '../components/Brand.tsx';
+import { LiveResultsBarGraphs } from '../components/LiveResultsBarGraphs.tsx';
 import { OfficialResultCertificate } from '../components/OfficialResultCertificate.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch, downloadAuthenticatedCsv, formatDateTime } from '../lib/api.ts';
@@ -61,6 +63,7 @@ type AdminSection =
   | 'schedule'
   | 'announcements'
   | 'departments'
+  | 'live-results'
   | 'results'
   | 'audit';
 
@@ -69,7 +72,9 @@ interface DashboardPayload {
   allElections: Election[];
   faculties: Faculty[];
   departments: Department[];
+  registrationStatus?: 'open' | 'closed';
   metrics: {
+    totalRegistered?: number;
     totalEligible: number;
     totalAccredited: number;
     accreditationRatePct: number;
@@ -239,8 +244,14 @@ export function AdminPortal({
     onDataChanged();
   };
 
+  const canViewLiveResults =
+    can('reconcile_results') || can('verify_results') || can('publish_results');
+
   const navItems: Array<{ id: AdminSection; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: 'Overview & Turnout', icon: LayoutDashboard },
+    ...(canViewLiveResults
+      ? [{ id: 'live-results' as const, label: 'Live Results', icon: BarChart3 }]
+      : []),
     { id: 'students', label: 'Student Register', icon: Users },
     ...(can('view_student_verification')
       ? [{ id: 'verification' as const, label: 'Student Accounts', icon: ShieldCheck }]
@@ -630,12 +641,32 @@ export function AdminPortal({
                       </p>
                       <h1 className="mt-1 text-2xl font-bold text-[#242424]">Operational Overview</h1>
                     </div>
-                    <p className="text-xs text-[#5C5C58]">
-                      Candidate standings are strictly hidden until voting closes.
-                    </p>
+                    {canViewLiveResults && (
+                      <button
+                        type="button"
+                        onClick={() => setSection('live-results')}
+                        className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] text-xs font-bold uppercase tracking-wide text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-lg cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <BarChart3 className="w-4 h-4" />
+                        View Live Results
+                      </button>
+                    )}
                   </div>
 
-                  {/* Prominent Open / Close Voting Controls */}
+                  {/* Independent Manual Student Registration Window Controls */}
+                  <AdminRegistrationWindowControls
+                    election={dashboard.election}
+                    serverTimeIso={dashboard.integrations.serverTimeIso}
+                    canControl={can('transition_election')}
+                    onUpdated={async (msg) => {
+                      flash(msg);
+                      await loadDashboard();
+                      onDataChanged();
+                    }}
+                    onError={(msg) => setError(msg)}
+                  />
+
+                  {/* Independent Manual Open / Close / Reopen Voting Controls */}
                   <AdminVotingWindowControls
                     election={dashboard.election}
                     serverTimeIso={dashboard.integrations.serverTimeIso}
@@ -648,13 +679,43 @@ export function AdminPortal({
                     onError={(msg) => setError(msg)}
                   />
 
-                  {/* 4 KPI Metrics */}
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  {/* KPI Metrics & OPEN/CLOSED Status Cards */}
+                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+                      <p className="text-xs text-[#5C5C58]">Registration Status</p>
+                      <p
+                        className={`mt-1.5 font-mono text-xl font-bold ${
+                          (dashboard.registrationStatus ?? dashboard.election.registrationStatus ?? 'open') === 'open'
+                            ? 'text-[#1E822C]'
+                            : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {(dashboard.registrationStatus ?? dashboard.election.registrationStatus ?? 'open') === 'open'
+                          ? 'OPEN'
+                          : 'CLOSED'}
+                      </p>
+                      <p className="mt-1 text-[11px] text-[#5C5C58]">Independent manual control</p>
+                    </div>
+                    <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+                      <p className="text-xs text-[#5C5C58]">Voting Status</p>
+                      <p
+                        className={`mt-1.5 font-mono text-xl font-bold ${
+                          dashboard.election.status === 'voting_open'
+                            ? 'text-[#1E822C]'
+                            : 'text-[#242424]'
+                        }`}
+                      >
+                        {dashboard.election.status === 'voting_open' ? 'OPEN' : 'CLOSED'}
+                      </p>
+                      <p className="mt-1 text-[11px] text-[#5C5C58]">
+                        {ELECTION_STATUS_LABELS[dashboard.election.status]}
+                      </p>
+                    </div>
                     {[
+                      ['Registered Students', dashboard.metrics.totalRegistered ?? 0, 'Created student accounts'],
                       ['Eligible Students', dashboard.metrics.totalEligible, 'Official register'],
                       ['Submitted Ballots', dashboard.metrics.totalVoted, 'Recorded securely & anonymously'],
                       ['Turnout Percentage', `${dashboard.metrics.turnoutPct}%`, `${dashboard.metrics.totalVoted} of ${dashboard.metrics.totalEligible} eligible`],
-                      ['Approved Candidates', dashboard.metrics.totalApprovedCandidates, `${dashboard.metrics.pendingApplications} pending review`],
                     ].map(([label, val, sub]) => (
                       <div key={label as string} className="bg-white border border-[#E5E5E2] rounded-lg p-5">
                         <p className="text-xs text-[#5C5C58]">{label as string}</p>
@@ -1045,6 +1106,17 @@ export function AdminPortal({
               {/* ELECTION LIFECYCLE & SETTINGS */}
               {section === 'schedule' && (
                 <div className="space-y-6">
+                  <AdminRegistrationWindowControls
+                    election={dashboard.election}
+                    serverTimeIso={dashboard.integrations.serverTimeIso}
+                    canControl={can('transition_election')}
+                    onUpdated={async (msg) => {
+                      flash(msg);
+                      await loadDashboard();
+                      onDataChanged();
+                    }}
+                    onError={(msg) => setError(msg)}
+                  />
                   <AdminVotingWindowControls
                     election={dashboard.election}
                     serverTimeIso={dashboard.integrations.serverTimeIso}
@@ -1249,6 +1321,11 @@ export function AdminPortal({
                     </table>
                   </div>
                 </div>
+              )}
+
+              {/* LIVE RESULTS BAR GRAPHS DASHBOARD */}
+              {section === 'live-results' && canViewLiveResults && (
+                <LiveResultsBarGraphs electionId={selectedElectionId} mode="admin" />
               )}
 
               {/* RESULTS RECONCILIATION & PUBLICATION */}

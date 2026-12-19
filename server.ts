@@ -1394,9 +1394,52 @@ export function createApp() {
   });
 
   app.post(
+    '/api/admin/elections/:id/open-registration',
+    requireAuth(['admin']),
+    rateLimit(15, 5 * 60 * 1000),
+    (req: AuthedRequest, res) => {
+      try {
+        const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+        res.setHeader('Cache-Control', 'no-store');
+        const election = electionEngine.openRegistrationWindow(req.sessionUser!, id);
+        res.json({
+          election,
+          registrationStatus: 'open',
+          serverTimeIso: new Date().toISOString(),
+          message: 'Student registration is now open. Eligible students can create accounts.',
+        });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/elections/:id/close-registration',
+    requireAuth(['admin']),
+    rateLimit(15, 5 * 60 * 1000),
+    (req: AuthedRequest, res) => {
+      try {
+        const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+        res.setHeader('Cache-Control', 'no-store');
+        const election = electionEngine.closeRegistrationWindow(req.sessionUser!, id);
+        res.json({
+          election,
+          registrationStatus: 'closed',
+          serverTimeIso: new Date().toISOString(),
+          message:
+            'Student registration is now closed. Existing student accounts remain usable.',
+        });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
     '/api/admin/elections/:id/open-voting',
     requireAuth(['admin']),
-    rateLimit(10, 5 * 60 * 1000),
+    rateLimit(15, 5 * 60 * 1000),
     (req: AuthedRequest, res) => {
       try {
         const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
@@ -1416,7 +1459,7 @@ export function createApp() {
   app.post(
     '/api/admin/elections/:id/close-voting',
     requireAuth(['admin']),
-    rateLimit(10, 5 * 60 * 1000),
+    rateLimit(15, 5 * 60 * 1000),
     (req: AuthedRequest, res) => {
       try {
         const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
@@ -1497,6 +1540,50 @@ export function createApp() {
   });
 
   // Results reconciliation, verification, publication & CSV/Excel export
+
+  // Live voting results — visible to BOTH authenticated students (during voting/published)
+  // and authorized administrators (full dashboard metrics + live graphs at all times)
+  app.get(
+    '/api/student/results/:electionId/live',
+    requireAuth(['student', 'candidate', 'admin']),
+    rateLimit(90, 60 * 1000),
+    async (req: AuthedRequest, res) => {
+      try {
+        const electionId = Array.isArray(req.params.electionId)
+          ? req.params.electionId[0]
+          : req.params.electionId;
+        res.setHeader('Cache-Control', 'no-store');
+        const live = await electionEngine.getStudentLiveResultsAsync(
+          req.sessionUser!,
+          electionId
+        );
+        res.json({ live });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.get(
+    '/api/admin/results/:electionId/live',
+    requireAuth(['admin']),
+    rateLimit(90, 60 * 1000),
+    async (req: AuthedRequest, res) => {
+      try {
+        const electionId = Array.isArray(req.params.electionId)
+          ? req.params.electionId[0]
+          : req.params.electionId;
+        res.setHeader('Cache-Control', 'no-store');
+        const live = await electionEngine.getAdminLiveResultsAsync(
+          req.sessionUser!,
+          electionId
+        );
+        res.json({ live });
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
 
   // Results reconciliation, verification, publication & CSV/Excel export
   app.get('/api/admin/results/:electionId', requireAuth(['admin']), (req: AuthedRequest, res) => {
