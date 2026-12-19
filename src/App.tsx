@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useState } from 'react';
+import { PreloaderScreen } from './components/PreloaderScreen.tsx';
 import { PublicLayout, type AppRoute } from './components/PublicLayout.tsx';
 import { apiFetch, setSessionToken } from './lib/api.ts';
 import { AdminPortal } from './pages/AdminPortal.tsx';
@@ -165,6 +166,11 @@ function AppInner() {
   const [overview, setOverview] = useState<PublicOverviewData | null>(null);
   const [featuredCandidates, setFeaturedCandidates] = useState<PublicCandidateProfile[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [preloaderDone, setPreloaderDone] = useState(false);
+
+  const handlePreloaderFinished = useCallback(() => {
+    setPreloaderDone(true);
+  }, []);
 
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next);
@@ -247,6 +253,8 @@ function AppInner() {
     navigate({ page: 'home' });
   };
 
+  const appReady = Boolean(overview && sessionChecked);
+
   if (loadError && !overview) {
     return (
       <div className="min-h-screen flex items-center justify-center p-6 bg-white text-[#242424]">
@@ -265,16 +273,11 @@ function AppInner() {
     );
   }
 
-  if (!overview || !sessionChecked) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-white text-sm text-[#5C5C58]">
-        Loading DEPT-VOTE…
-      </div>
-    );
-  }
+  const renderActiveView = (): ReactNode => {
+    if (!overview || !sessionChecked) return null;
 
-  // Authenticated full-screen portals
-  if (route.page === 'portal-student') {
+    // Authenticated full-screen portals
+    if (route.page === 'portal-student') {
     if (!sessionUser || sessionUser.kind !== 'student') {
       return (
         <PublicLayout
@@ -575,5 +578,18 @@ function AppInner() {
         />
       )}
     </PublicLayout>
+  );
+  };
+
+  return (
+    <>
+      {renderActiveView()}
+      {!preloaderDone && (
+        <PreloaderScreen
+          isReady={appReady}
+          onFinished={handlePreloaderFinished}
+        />
+      )}
+    </>
   );
 }

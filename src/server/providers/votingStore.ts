@@ -257,6 +257,14 @@ function mapRpcError(err: { code?: string; message?: string }): NormalizedStoreE
       'immutable'
     );
   }
+  if (err.code === '42883' && /gen_random_bytes|digest\(/i.test(msg)) {
+    console.error('[DEPT-VOTE Persistence] Database RPC missing pgcrypto search_path (run migration 015_fix_pgcrypto_search_path.sql):', msg);
+    return new NormalizedStoreError(
+      'Voting database setup needs a quick update before ballots can be submitted. Please ask the administrator to apply migration 015_fix_pgcrypto_search_path.sql in Supabase.',
+      503,
+      'rpc_pgcrypto_missing'
+    );
+  }
   return new NormalizedStoreError(msg, 500, 'db_transaction_error');
 }
 

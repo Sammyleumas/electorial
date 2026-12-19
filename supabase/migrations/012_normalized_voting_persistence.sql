@@ -230,7 +230,7 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_temp
+SET search_path = public, extensions, pg_temp
 AS $$
 DECLARE
   v_existing RECORD;
@@ -344,8 +344,11 @@ BEGIN
   END IF;
 
   -- 8. Record voter participation (WHO voted — zero candidate selections or ballot_id)
-  v_receipt := 'DV-' || upper(encode(gen_random_bytes(8), 'hex'));
-  v_receipt_hash := encode(digest(v_receipt, 'sha256'), 'hex');
+  v_receipt := 'DV-' || upper(
+    substr(replace(pg_catalog.gen_random_uuid()::text, '-', ''), 1, 12) ||
+    substr(replace(pg_catalog.gen_random_uuid()::text, '-', ''), 1, 4)
+  );
+  v_receipt_hash := encode(pg_catalog.sha256(convert_to(v_receipt, 'UTF8')), 'hex');
 
   INSERT INTO public.dv_voter_participation (
     id,
@@ -359,7 +362,9 @@ BEGIN
     receipt_code_hash,
     voted_at
   ) VALUES (
-    'vp_' || encode(gen_random_bytes(8), 'hex'),
+    'vp_' ||
+      substr(replace(pg_catalog.gen_random_uuid()::text, '-', ''), 1, 12) ||
+      substr(replace(pg_catalog.gen_random_uuid()::text, '-', ''), 1, 4),
     p_election_id,
     p_student_id,
     v_student.department_id,

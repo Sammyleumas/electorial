@@ -123,6 +123,222 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Preloader video-style motion (compositor-only: transform & opacity) */
+.dv-stage {
+  container-type: inline-size;
+}
+
+@keyframes dvQueueWalk {
+  0% {
+    transform: translate3d(-24cqw, 0, 0);
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  84% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(42cqw, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes dvStrideBob {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(-0.5deg);
+  }
+  25% {
+    transform: translate3d(0, -1.6%, 0) rotate(0.4deg);
+  }
+  50% {
+    transform: translate3d(0, 0.2%, 0) rotate(-0.3deg);
+  }
+  75% {
+    transform: translate3d(0, -1.4%, 0) rotate(0.5deg);
+  }
+}
+
+@keyframes dvShadowPulse {
+  0%, 100% {
+    transform: scaleX(1) scaleY(1);
+    opacity: 0.16;
+  }
+  25%, 75% {
+    transform: scaleX(0.9) scaleY(0.86);
+    opacity: 0.1;
+  }
+  50% {
+    transform: scaleX(1.02) scaleY(1);
+    opacity: 0.17;
+  }
+}
+
+@keyframes dvCastApproach {
+  0% {
+    transform: translate3d(-8cqw, 0, 0) rotate(0deg);
+    opacity: 0.85;
+  }
+  20% {
+    transform: translate3d(0cqw, 0, 0) rotate(0.6deg);
+    opacity: 1;
+  }
+  66% {
+    transform: translate3d(0cqw, 0, 0) rotate(1.3deg);
+    opacity: 1;
+  }
+  82% {
+    transform: translate3d(0cqw, 0, 0) rotate(0deg);
+    opacity: 1;
+  }
+  95%, 100% {
+    transform: translate3d(4cqw, 0, 0) rotate(0deg);
+    opacity: 0;
+  }
+}
+
+@keyframes dvBallotDrop {
+  0%, 34% {
+    transform: translate3d(0, -110%, 0) rotate(-14deg);
+    opacity: 0;
+  }
+  40% {
+    transform: translate3d(0, -45%, 0) rotate(-10deg);
+    opacity: 1;
+  }
+  58% {
+    transform: translate3d(0, 62%, 0) rotate(-2deg);
+    opacity: 1;
+  }
+  66% {
+    transform: translate3d(0, 128%, 0) rotate(0deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(0, 128%, 0) rotate(0deg);
+    opacity: 0;
+  }
+}
+
+@keyframes dvBurstPop {
+  0%, 56% {
+    transform: scale(0.35) translate3d(0, 10px, 0);
+    opacity: 0;
+  }
+  64% {
+    transform: scale(1.12) translate3d(0, -3px, 0);
+    opacity: 1;
+  }
+  76% {
+    transform: scale(1) translate3d(0, -6px, 0);
+    opacity: 0.9;
+  }
+  88%, 100% {
+    transform: scale(0.92) translate3d(0, -10px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes dvSlotConfirm {
+  0%, 57% {
+    transform: translate3d(0, 6px, 0) scale(0.7);
+    opacity: 0;
+  }
+  66% {
+    transform: translate3d(0, -16px, 0) scale(1);
+    opacity: 1;
+  }
+  82% {
+    transform: translate3d(0, -28px, 0) scale(1.04);
+    opacity: 0.85;
+  }
+  94%, 100% {
+    transform: translate3d(0, -34px, 0) scale(0.95);
+    opacity: 0;
+  }
+}
+
+@keyframes dvBoothAccentFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes dvFloorScroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-48px, 0, 0);
+  }
+}
+
+.dv-actor-bob {
+  animation: dvStrideBob 0.72s ease-in-out infinite;
+  transform-origin: bottom center;
+  will-change: transform;
+}
+
+.dv-actor-shadow {
+  animation: dvShadowPulse 0.72s ease-in-out infinite;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+.dv-queue-1 {
+  animation: dvQueueWalk 10.8s linear infinite;
+  animation-delay: -3.2s;
+  will-change: transform, opacity;
+}
+
+.dv-queue-2 {
+  animation: dvQueueWalk 10.8s linear infinite;
+  animation-delay: -6.2s;
+  will-change: transform, opacity;
+}
+
+.dv-queue-3 {
+  animation: dvQueueWalk 10.8s linear infinite;
+  animation-delay: -9.0s;
+  will-change: transform, opacity;
+}
+
+.dv-cast-hero {
+  animation: dvCastApproach 3.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  transform-origin: bottom center;
+  will-change: transform, opacity;
+}
+
+.dv-ballot-slip {
+  animation: dvBallotDrop 3.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.dv-burst-rays {
+  animation: dvBurstPop 3.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  transform-origin: bottom center;
+  will-change: transform, opacity;
+}
+
+.dv-slot-check {
+  animation: dvSlotConfirm 3.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.dv-accent-dot {
+  animation: dvBoothAccentFloat 3.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.dv-ground-dash {
+  animation: dvFloorScroll 1.2s linear infinite;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -131,6 +347,19 @@
   .editorial-card-interactive:hover {
     transform: none !important;
     transition: none !important;
+  }
+  .dv-actor-bob,
+  .dv-actor-shadow,
+  .dv-queue-1,
+  .dv-queue-2,
+  .dv-queue-3,
+  .dv-cast-hero,
+  .dv-ballot-slip,
+  .dv-burst-rays,
+  .dv-slot-check,
+  .dv-accent-dot,
+  .dv-ground-dash {
+    animation: none !important;
   }
 }
 
