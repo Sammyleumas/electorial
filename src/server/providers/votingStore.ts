@@ -127,6 +127,7 @@ export class NormalizedStoreError extends Error {
 
 export interface NormalizedVotingBackend {
   upsertStudents(rows: NormalizedStudentRow[]): Promise<void>;
+  findStudentByMatric?(matricNumber: string): Promise<NormalizedStudentRow | null>;
   listExistingStudentMatrics(): Promise<Set<string>>;
   insertStudentsSkipDuplicates(
     rows: NormalizedStudentRow[]
@@ -286,6 +287,33 @@ export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
       }
       throw mapRpcError(error);
     }
+  }
+
+  async findStudentByMatric(matricNumber: string): Promise<NormalizedStudentRow | null> {
+    const client = getSupabaseAdminClient();
+    if (!client) return null;
+    const normalized = matricNumber.trim().replace(/\s+/g, '').toUpperCase();
+    if (!normalized || /[%_\\]/.test(normalized)) return null;
+    const { data, error } = await client
+      .from('dv_students')
+      .select(
+        'id,matric_number,full_name,department_id,department_code,department_name,academic_level,verified_email,verified_phone,student_status,is_eligible'
+      )
+      .ilike('matric_number', normalized)
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      if (isSchemaMissingError(error)) {
+        this.schemaAvailable = false;
+        return null;
+      }
+      throw mapRpcError(error);
+    }
+    const row = (data as NormalizedStudentRow | null) ?? null;
+    if (!row || row.matric_number.trim().replace(/\s+/g, '').toUpperCase() !== normalized) {
+      return null;
+    }
+    return row;
   }
 
   async listExistingStudentMatrics(): Promise<Set<string>> {

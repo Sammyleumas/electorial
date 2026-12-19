@@ -20,14 +20,14 @@ interface LoginProps {
 interface VerifyStudentResult {
   verified: boolean;
   alreadyRegistered?: boolean;
+  registrationToken?: string;
   message?: string;
   student: {
-    fullName: string;
     matricNumber: string;
+    departmentId: string;
     departmentCode: string;
     departmentName: string;
     academicLevel: number;
-    facultyName?: string;
   };
 }
 
@@ -54,8 +54,10 @@ export function StudentOrCandidateLoginPage({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
-  // Step 1 registration fields
+  // Step 2 registration fields (student-entered profile name & locked department)
   const [fullName, setFullName] = useState('');
+  const [departmentId, setDepartmentId] = useState('');
+  const [registrationToken, setRegistrationToken] = useState<string | null>(null);
   const [verifiedStudent, setVerifiedStudent] = useState<VerifyStudentResult['student'] | null>(
     null
   );
@@ -96,6 +98,8 @@ export function StudentOrCandidateLoginPage({
     setOtpRequested(false);
     if (next !== 'signup') {
       setVerifiedStudent(null);
+      setRegistrationToken(null);
+      setDepartmentId('');
     }
   };
 
@@ -103,11 +107,10 @@ export function StudentOrCandidateLoginPage({
     e.preventDefault();
     resetMessages();
 
-    const cleanedName = fullName.trim().replace(/\s+/g, ' ');
     const cleanedMatric = matricNumber.trim().toUpperCase().replace(/\s+/g, '');
-    if (cleanedName.length < 2 || cleanedMatric.length < 5) {
+    if (cleanedMatric.length < 3) {
       setError(
-        'Student details could not be verified. Please check your full name and matriculation number.'
+        'This matriculation number could not be verified against the official student register.'
       );
       return;
     }
@@ -117,38 +120,45 @@ export function StudentOrCandidateLoginPage({
       const res = await apiFetch<VerifyStudentResult>('/api/auth/register/verify-student', {
         method: 'POST',
         body: {
-          fullName: cleanedName,
           matricNumber: cleanedMatric,
         },
       });
 
       if (res.alreadyRegistered) {
         setVerifiedStudent(null);
+        setRegistrationToken(null);
         setAlreadyRegisteredMsg(
           res.message ||
-            'An account already exists for this matriculation number. Please sign in or reset your password.'
+            'An account already exists for this matriculation number. Please sign in to access your dashboard.'
         );
         return;
       }
 
-      if (!res.verified || !res.student) {
+      if (!res.verified || !res.student || !res.registrationToken) {
         setError(
-          'Student details could not be verified. Please check your full name and matriculation number.'
+          'This matriculation number could not be verified against the official student register.'
         );
         return;
       }
 
       setVerifiedStudent(res.student);
+      setRegistrationToken(res.registrationToken);
       setMatricNumber(res.student.matricNumber);
-      setFullName(res.student.fullName);
-      setNotice('Student details verified. Create your password below to activate your account.');
+      setDepartmentId(res.student.departmentId);
+      setFullName('');
+      setNotice('Matriculation number verified. Complete the form below to create your account.');
     } catch (err) {
-      setVerifiedStudent(null);
-      setError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Student details could not be verified. Please check your full name and matriculation number.'
-      );
+          : 'This matriculation number could not be verified against the official student register.';
+      setVerifiedStudent(null);
+      setRegistrationToken(null);
+      if (/already exists/i.test(msg)) {
+        setAlreadyRegisteredMsg(msg);
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -157,10 +167,26 @@ export function StudentOrCandidateLoginPage({
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     resetMessages();
-    if (!verifiedStudent) return;
+    if (!verifiedStudent || !registrationToken) {
+      setError('Please verify your matriculation number first.');
+      return;
+    }
 
+    const cleanedFullName = fullName.trim().replace(/\s+/g, ' ');
+    if (cleanedFullName.length < 2) {
+      setError('Enter your full name (at least 2 characters).');
+      return;
+    }
+    if (departmentId !== verifiedStudent.departmentId) {
+      setError('Selected department does not match your official student register record.');
+      return;
+    }
     if (password.length < 10) {
       setError('Password must be at least 10 characters long.');
+      return;
+    }
+    if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[\d\W_]/.test(password)) {
+      setError('Password must include uppercase letters, lowercase letters, and a number or symbol.');
       return;
     }
     if (password !== confirmPassword) {
@@ -174,11 +200,12 @@ export function StudentOrCandidateLoginPage({
       const res = await apiFetch<{ token: string; user: AuthSessionUser }>(endpoint, {
         method: 'POST',
         body: {
+          registrationToken,
           matricNumber: verifiedStudent.matricNumber,
-          fullName: verifiedStudent.fullName,
+          fullName: cleanedFullName,
+          departmentId: verifiedStudent.departmentId,
           password,
           confirmPassword,
-          email: recoveryEmail.trim() || undefined,
         },
       });
       try {
@@ -315,8 +342,8 @@ export function StudentOrCandidateLoginPage({
             <p className="text-sm text-[#5C5C58]">
               {authTab === 'signup'
                 ? verifiedStudent
-                  ? 'Step 2 of 2 — Create your password'
-                  : 'Step 1 of 2 — Verify against the official register'
+                  ? 'Step 2 of 2 — Create your account'
+                  : 'Step 1 of 2 — Enter your matriculation number'
                 : authTab === 'recovery'
                   ? 'Reset your account password'
                   : 'Enter your matriculation number and password'}
@@ -464,27 +491,9 @@ export function StudentOrCandidateLoginPage({
             </form>
           )}
 
-          {/* REGISTRATION STEP 1 — VERIFY STUDENT DETAILS */}
+          {/* REGISTRATION STEP 1 — MATRICULATION NUMBER VERIFICATION */}
           {authTab === 'signup' && !verifiedStudent && (
             <form onSubmit={handleVerifyStudent} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="reg-fullname"
-                  className="block text-sm font-medium text-[#242424] mb-1.5"
-                >
-                  Full Name
-                </label>
-                <input
-                  id="reg-fullname"
-                  required
-                  autoComplete="name"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="As it appears on the official register"
-                  className="w-full px-4 min-h-[48px] text-base border border-[#D4D4D0] rounded-lg focus:outline-none focus:border-[#E7742B]"
-                />
-              </div>
-
               <div>
                 <label
                   htmlFor="reg-matric"
@@ -495,6 +504,7 @@ export function StudentOrCandidateLoginPage({
                 <input
                   id="reg-matric"
                   required
+                  autoComplete="username"
                   value={matricNumber}
                   onChange={(e) => setMatricNumber(e.target.value)}
                   placeholder="e.g. ENG/COE/2023/001"
@@ -508,23 +518,65 @@ export function StudentOrCandidateLoginPage({
                 className="w-full min-h-[50px] px-4 text-base font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-60 rounded-lg inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <UserCheck className="w-4 h-4" />
-                {loading ? 'Verifying…' : 'Verify Student Details'}
+                {loading ? 'Verifying…' : 'Verify Matriculation Number'}
               </button>
             </form>
           )}
 
-          {/* REGISTRATION STEP 2 — CREATE PASSWORD */}
+          {/* REGISTRATION STEP 2 — ACCOUNT CREATION */}
           {authTab === 'signup' && verifiedStudent && (
             <form onSubmit={handleCreateAccount} className="space-y-4">
               <div className="p-4 bg-[#F0FDF4] border border-[#25A937]/40 rounded-lg flex items-start gap-2.5 text-sm">
                 <CheckCircle2 className="w-5 h-5 text-[#25A937] shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <p className="font-bold text-[#242424] truncate">{verifiedStudent.fullName}</p>
-                  <p className="font-mono text-xs text-[#5C5C58]">{verifiedStudent.matricNumber}</p>
+                  <p className="font-mono font-bold text-[#242424]">
+                    {verifiedStudent.matricNumber}
+                  </p>
                   <p className="text-xs text-[#1E822C] mt-0.5">
-                    {verifiedStudent.departmentName} · {verifiedStudent.academicLevel} Level
+                    Verified · {verifiedStudent.departmentName} ({verifiedStudent.academicLevel} Level)
                   </p>
                 </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="reg-fullname"
+                  className="block text-sm font-medium text-[#242424] mb-1.5"
+                >
+                  Full Name
+                </label>
+                <input
+                  id="reg-fullname"
+                  required
+                  autoComplete="name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Enter your full name"
+                  className="w-full px-4 min-h-[48px] text-base border border-[#D4D4D0] rounded-lg focus:outline-none focus:border-[#E7742B]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="reg-department"
+                  className="block text-sm font-medium text-[#242424] mb-1.5"
+                >
+                  Department
+                </label>
+                <select
+                  id="reg-department"
+                  required
+                  value={departmentId}
+                  onChange={() => setDepartmentId(verifiedStudent.departmentId)}
+                  className="w-full px-4 min-h-[48px] text-base border border-[#D4D4D0] rounded-lg bg-[#F7F7F5] text-[#242424] focus:outline-none focus:border-[#E7742B]"
+                >
+                  <option value={verifiedStudent.departmentId}>
+                    {verifiedStudent.departmentCode} — {verifiedStudent.departmentName}
+                  </option>
+                </select>
+                <p className="text-xs text-[#5C5C58] mt-1">
+                  Locked to your official student register record.
+                </p>
               </div>
 
               <div>
@@ -532,7 +584,7 @@ export function StudentOrCandidateLoginPage({
                   htmlFor="reg-password"
                   className="block text-sm font-medium text-[#242424] mb-1.5"
                 >
-                  Create Password
+                  Password
                 </label>
                 <input
                   id="reg-password"
@@ -542,7 +594,7 @@ export function StudentOrCandidateLoginPage({
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 10 characters"
+                  placeholder="At least 10 characters (upper, lower, number/symbol)"
                   className="w-full px-4 min-h-[48px] text-base border border-[#D4D4D0] rounded-lg focus:outline-none focus:border-[#E7742B]"
                 />
               </div>
@@ -567,24 +619,6 @@ export function StudentOrCandidateLoginPage({
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="reg-recovery-email"
-                  className="block text-sm font-medium text-[#242424] mb-1.5"
-                >
-                  Recovery Email <span className="text-[#5C5C58] font-normal">(optional)</span>
-                </label>
-                <input
-                  id="reg-recovery-email"
-                  type="email"
-                  autoComplete="email"
-                  value={recoveryEmail}
-                  onChange={(e) => setRecoveryEmail(e.target.value)}
-                  placeholder="For password recovery only"
-                  className="w-full px-4 min-h-[48px] text-base border border-[#D4D4D0] rounded-lg focus:outline-none focus:border-[#E7742B]"
-                />
-              </div>
-
               <button
                 type="submit"
                 disabled={loading}
@@ -597,6 +631,9 @@ export function StudentOrCandidateLoginPage({
                 type="button"
                 onClick={() => {
                   setVerifiedStudent(null);
+                  setRegistrationToken(null);
+                  setDepartmentId('');
+                  setFullName('');
                   setPassword('');
                   setConfirmPassword('');
                   resetMessages();
@@ -604,7 +641,7 @@ export function StudentOrCandidateLoginPage({
                 className="w-full text-center text-xs text-[#5C5C58] hover:text-[#242424] hover:underline cursor-pointer inline-flex items-center justify-center gap-1"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                Change student details
+                Use a different matriculation number
               </button>
             </form>
           )}

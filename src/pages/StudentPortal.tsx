@@ -287,7 +287,7 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                   </div>
                   <dl className="divide-y divide-[#E5E5E2] text-xs">
                     {[
-                      ['Full Name', state.student.fullName],
+                      ['Account Name', state.account.profileName || state.student.fullName],
                       ['Matriculation No.', state.student.matricNumber],
                       [
                         'Department',

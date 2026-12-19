@@ -484,12 +484,15 @@ export class ElectionEngine {
   }
 
   /** Idempotently syncs students, accounts, and election eligibilities to normalized tables. */
-  async syncNormalizedIdentityAndEligibility(onlyStudentId?: string): Promise<void> {
+  async syncNormalizedIdentityAndEligibility(
+    onlyStudentId?: string,
+    options?: { skipStudentUpsert?: boolean }
+  ): Promise<void> {
     if (!this.normalizedVotingStore) return;
     const students = onlyStudentId
       ? this.students.filter((s) => s.id === onlyStudentId)
       : this.students;
-    if (students.length) {
+    if (students.length && !options?.skipStudentUpsert) {
       await this.normalizedVotingStore.upsertStudents(
         students.map((s) => ({
           id: s.id,
@@ -5679,63 +5682,63 @@ export class ElectionEngine {
   }
 
   /**
-   * Simplified Step 1 Identity Verification against the Official Student Register.
-   * - Normalizes matriculation number and full name.
-   * - Anti-enumeration: returns the exact generic failure message if matric is not found,
-   *   name does not match, or record is inactive/ineligible.
-   * - Only reveals duplicate account status after BOTH matric number and full name match.
+   * Simplified Step 1 Matriculation Number Verification against the official student register.
+   * - Normalizes harmless formatting differences (surrounding spaces and letter casing).
+   * - Does NOT compare a submitted full name against the official register name.
+   * - Does NOT expose the official student's full name, email, or phone number before account creation.
+   * - Distinguishes inactive, ineligible, and already-registered states with clear messages.
    */
   verifyStudentForRegistration(input: {
-    fullName: string;
     matricNumber: string;
+    fullName?: string;
   }): {
     verified: boolean;
     alreadyRegistered: boolean;
     student: {
-      fullName: string;
+      id: string;
       matricNumber: string;
+      departmentId: string;
       departmentCode: string;
       departmentName: string;
       academicLevel: number;
     };
   } {
-    const GENERIC_VERIFY_ERROR =
-      'Student details could not be verified. Please check your full name and matriculation number.';
+    const NOT_FOUND_ERROR =
+      'This matriculation number could not be verified against the official student register.';
     const normMatric = normalizeMatricNumber(input.matricNumber);
-    const normSubmittedName = normalizeName(input.fullName);
+    if (!normMatric || /[%_\\]/.test(normMatric)) {
+      this.recordRegistrationFailure(normMatric || 'INVALID', 'not_found');
+      throw new DomainError(NOT_FOUND_ERROR, 400);
+    }
 
     const engFaculty = this.faculties[0];
     const stu = this.students.find((s) => normalizeMatricNumber(s.matricNumber) === normMatric);
     if (!stu) {
       this.recordRegistrationFailure(normMatric, 'not_found');
-      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
-    }
-
-    if (normalizeName(stu.fullName) !== normSubmittedName) {
-      this.recordRegistrationFailure(normMatric, 'name_mismatch');
-      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
-    }
-
-    if (engFaculty && stu.facultyId !== engFaculty.id) {
-      this.recordRegistrationFailure(normMatric, 'ineligible_record');
-      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+      throw new DomainError(NOT_FOUND_ERROR, 400);
     }
 
     if ((stu.studentStatus ?? 'active') !== 'active') {
       this.recordRegistrationFailure(normMatric, 'inactive_record');
-      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+      throw new DomainError(
+        'This student record is currently inactive and cannot register. Please contact the Election Committee.',
+        403
+      );
     }
 
-    if (!stu.isEligible) {
+    if ((engFaculty && stu.facultyId !== engFaculty.id) || !stu.isEligible) {
       this.recordRegistrationFailure(normMatric, 'ineligible_record');
-      throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+      throw new DomainError(
+        'This student record is not currently eligible to register. Please contact the Election Committee.',
+        403
+      );
     }
 
     const existingAcc = this.studentAccounts.find((a) => a.studentId === stu.id);
     if (existingAcc) {
       this.recordRegistrationFailure(normMatric, 'already_registered');
       throw new DomainError(
-        'An account already exists for this matriculation number. Please sign in or use password recovery.',
+        'An account already exists for this matriculation number. Please sign in to access your dashboard.',
         409
       );
     }
@@ -5744,13 +5747,67 @@ export class ElectionEngine {
       verified: true,
       alreadyRegistered: false,
       student: {
-        fullName: stu.fullName,
+        id: stu.id,
         matricNumber: stu.matricNumber,
+        departmentId: stu.departmentId,
         departmentCode: stu.departmentCode,
         departmentName: stu.departmentName,
         academicLevel: stu.academicLevel,
       },
     };
+  }
+
+  /**
+   * Async Step 1 verification that checks the in-memory cache first and falls back to a
+   * single-row read-only lookup in `public.dv_students` when Supabase normalized DB is active.
+   */
+  async verifyStudentForRegistrationAsync(input: {
+    matricNumber: string;
+    fullName?: string;
+  }): Promise<{
+    verified: boolean;
+    alreadyRegistered: boolean;
+    student: {
+      id: string;
+      matricNumber: string;
+      departmentId: string;
+      departmentCode: string;
+      departmentName: string;
+      academicLevel: number;
+    };
+  }> {
+    const normMatric = normalizeMatricNumber(input.matricNumber);
+    const localMatch = this.students.find(
+      (s) => normalizeMatricNumber(s.matricNumber) === normMatric
+    );
+    if (!localMatch && this.normalizedVotingStore?.findStudentByMatric && normMatric) {
+      const remoteRow = await this.normalizedVotingStore
+        .findStudentByMatric(normMatric)
+        .catch(() => null);
+      if (remoteRow) {
+        const engFaculty = this.faculties[0];
+        const allowedStatuses = new Set(['active', 'deferred', 'graduated', 'suspended', 'withdrawn']);
+        const normalizedStatus = (
+          allowedStatuses.has(remoteRow.student_status) ? remoteRow.student_status : 'suspended'
+        ) as StudentRecord['studentStatus'];
+        this.students.push({
+          id: remoteRow.id,
+          matricNumber: remoteRow.matric_number,
+          fullName: remoteRow.full_name,
+          facultyId: engFaculty?.id ?? 'fac_eng',
+          departmentId: remoteRow.department_id,
+          departmentCode: remoteRow.department_code,
+          departmentName: remoteRow.department_name,
+          academicLevel: remoteRow.academic_level,
+          academicSession: this.elections[0]?.academicSession ?? '2025/2026',
+          studentStatus: normalizedStatus,
+          verifiedEmail: remoteRow.verified_email ?? '',
+          verifiedPhone: remoteRow.verified_phone,
+          isEligible: remoteRow.is_eligible,
+        });
+      }
+    }
+    return this.verifyStudentForRegistration(input);
   }
 
   /**
@@ -5795,22 +5852,26 @@ export class ElectionEngine {
   /**
    * Simplified Official-Register Student Account Registration.
    * - REQUIRES an existing, active, eligible record in the official student register.
-   * - Verifies normalized matriculation number AND normalized full name.
+   * - Does NOT require exact full-name matching against the official student register.
+   * - Saves the student-entered full name as the account profile name without modifying the official register.
+   * - Strictly locks the account department to the official register record (rejects mismatches).
    * - NEVER creates or modifies official student register records from public input.
-   * - Enforces minimum 10-character password and salted scrypt hashing.
+   * - Enforces strong password (min 10 chars, upper + lower + number/symbol) and salted scrypt hashing.
    * - Serializes concurrent requests with a per-matric lock to prevent duplicate accounts.
-   * - Automatically activates (`approved`) the account upon successful verification.
+   * - Automatically activates (`approved`) the account linked to the official student ID.
    */
   async registerStudentAccount(
     kind: 'student' | 'candidate',
     input: {
       matricNumber: string;
       password: string;
+      confirmPassword?: string;
       fullName?: string;
       email?: string;
       phone?: string | null;
       departmentId?: string;
       academicLevel?: number;
+      verifiedStudentId?: string;
     }
   ): Promise<{
     user: AuthSessionUser;
@@ -5820,14 +5881,27 @@ export class ElectionEngine {
     discrepancies: RegisterMatchDiscrepancy[];
     statusMessage: string;
   }> {
-    const GENERIC_VERIFY_ERROR =
-      'Student details could not be verified. Please check your full name and matriculation number.';
+    const NOT_FOUND_ERROR =
+      'This matriculation number could not be verified against the official student register.';
     const normMatric = normalizeMatricNumber(input.matricNumber);
     const normEmail = (input.email ?? '').trim().toLowerCase();
     const cleanPhone = input.phone?.trim() || null;
 
     if (!input.password || input.password.length < 10) {
       throw new DomainError('Password must be at least 10 characters long.', 400);
+    }
+    if (
+      !/[A-Z]/.test(input.password) ||
+      !/[a-z]/.test(input.password) ||
+      !/[\d\W_]/.test(input.password)
+    ) {
+      throw new DomainError(
+        'Password must include uppercase letters, lowercase letters, and a number or symbol.',
+        400
+      );
+    }
+    if (input.confirmPassword !== undefined && input.password !== input.confirmPassword) {
+      throw new DomainError('Passwords do not match.', 400);
     }
 
     if (this.activeRegistrationLocks.has(normMatric)) {
@@ -5842,28 +5916,38 @@ export class ElectionEngine {
       );
       if (!official) {
         this.recordRegistrationFailure(normMatric, 'not_found');
-        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+        throw new DomainError(NOT_FOUND_ERROR, 400);
       }
 
-      if (engFaculty && official.facultyId !== engFaculty.id) {
-        this.recordRegistrationFailure(normMatric, 'ineligible_record');
-        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+      if (input.verifiedStudentId && input.verifiedStudentId !== official.id) {
+        throw new DomainError(
+          'Verification token does not match the submitted matriculation number.',
+          403
+        );
       }
 
       if ((official.studentStatus ?? 'active') !== 'active') {
         this.recordRegistrationFailure(normMatric, 'inactive_record');
-        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+        throw new DomainError(
+          'This student record is currently inactive and cannot register. Please contact the Election Committee.',
+          403
+        );
       }
 
-      if (!official.isEligible) {
+      if ((engFaculty && official.facultyId !== engFaculty.id) || !official.isEligible) {
         this.recordRegistrationFailure(normMatric, 'ineligible_record');
-        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+        throw new DomainError(
+          'This student record is not currently eligible to register. Please contact the Election Committee.',
+          403
+        );
       }
 
-      // Verify full name matches the official student register record
-      if (!input.fullName || normalizeName(input.fullName) !== normalizeName(official.fullName)) {
-        this.recordRegistrationFailure(normMatric, 'name_mismatch');
-        throw new DomainError(GENERIC_VERIFY_ERROR, 400);
+      // Enforce official department lock — students cannot assign themselves to another department
+      if (input.departmentId && input.departmentId.trim() !== official.departmentId) {
+        throw new DomainError(
+          'Selected department does not match your official student register record.',
+          400
+        );
       }
 
       // Prevent duplicate account for this official student record
@@ -5871,7 +5955,7 @@ export class ElectionEngine {
       if (existingByStudent) {
         this.recordRegistrationFailure(normMatric, 'already_registered');
         throw new DomainError(
-          'An account already exists for this matriculation number. Please sign in or use password recovery.',
+          'An account already exists for this matriculation number. Please sign in to access your dashboard.',
           409
         );
       }
@@ -5890,6 +5974,11 @@ export class ElectionEngine {
         }
       }
 
+      const profileFullName =
+        input.fullName && input.fullName.trim().length >= 2
+          ? input.fullName.trim().replace(/\s+/g, ' ')
+          : official.fullName;
+
       const { hash, salt } = hashPasswordWithSalt(input.password);
       const nowIso = this.now().toISOString();
 
@@ -5904,9 +5993,9 @@ export class ElectionEngine {
         passwordSalt: salt,
         accountStatus: 'approved',
         registerMatchStatus: 'exact_match',
-        matchLabel: 'Verified against Official Student Register',
+        matchLabel: 'Verified against Official Student Register (Matriculation Number)',
         submittedSnapshot: {
-          fullName: official.fullName,
+          fullName: profileFullName,
           departmentId: official.departmentId,
           academicLevel: official.academicLevel,
           email: accountEmail || undefined,
@@ -5915,7 +6004,7 @@ export class ElectionEngine {
         discrepancies: [],
         assignedReviewerId: null,
         assignedReviewerName: 'Automatic Official Register Verification',
-        latestDecisionReason: 'Automatically activated after official register name and matriculation match.',
+        latestDecisionReason: 'Automatically activated after official register matriculation verification.',
         approvedById: 'auto_register_verified',
         approvedByName: 'Automatic Official Register Verification',
         approvedAt: nowIso,
@@ -5937,8 +6026,9 @@ export class ElectionEngine {
         }
       }
 
+      // Sync ONLY the new account and eligibility — never overwrite the official dv_students record
       if (this.normalizedVotingStore) {
-        await this.syncNormalizedIdentityAndEligibility(official.id);
+        await this.syncNormalizedIdentityAndEligibility(official.id, { skipStudentUpsert: true });
       }
 
       this.appendApprovalHistory({
@@ -5950,16 +6040,16 @@ export class ElectionEngine {
         action: 'registered',
         previousStatus: 'unregistered',
         newStatus: 'approved',
-        reason: 'Student identity verified against official register (full name + matriculation number). Account activated automatically.',
+        reason: 'Matriculation number verified against official register. Account activated automatically.',
       });
 
       this.recordAudit({
-        actorName: official.fullName,
+        actorName: profileFullName,
         actorRole: kind,
         action: 'student_account.auto_registered',
         targetType: 'student_account',
         targetId: account.id,
-        details: `Verified and auto-activated account for ${official.matricNumber} (${official.departmentCode}, ${official.academicLevel}L).`,
+        details: `Verified and auto-activated account for ${official.matricNumber} (${official.departmentCode}, ${official.academicLevel}L). Official register unchanged.`,
       });
 
       if (accountEmail) {
@@ -5968,7 +6058,7 @@ export class ElectionEngine {
           recipientLabel: official.matricNumber,
           email: accountEmail,
           title: 'Your DEPT-VOTE Student Account Is Active',
-          body: `Hello ${official.fullName}, your student account (${official.matricNumber}) has been verified against the official register and is now active.`,
+          body: `Hello ${profileFullName}, your student account (${official.matricNumber}) has been verified against the official register and is now active.`,
         });
       }
 
@@ -5976,7 +6066,7 @@ export class ElectionEngine {
         kind,
         id: official.id,
         accountId: account.id,
-        fullName: official.fullName,
+        fullName: profileFullName,
         email: account.email,
         matricNumber: official.matricNumber,
         departmentId: official.departmentId,
@@ -6092,7 +6182,7 @@ export class ElectionEngine {
       kind,
       id: official.id,
       accountId: account.id,
-      fullName: official.fullName,
+      fullName: account.submittedSnapshot?.fullName?.trim() || official.fullName,
       email: account.email,
       matricNumber: official.matricNumber,
       departmentId: official.departmentId,
@@ -6542,6 +6632,7 @@ export class ElectionEngine {
       account: account
         ? {
             id: account.id,
+            profileName: account.submittedSnapshot?.fullName?.trim() || student.fullName,
             email: account.email,
             phone: account.phone,
             emailVerified: account.emailVerified,

@@ -181,3 +181,69 @@ export function verifySessionToken(token: string | undefined): AuthSessionUser |
     return null;
   }
 }
+
+export interface RegistrationVerificationPayload {
+  studentId: string;
+  matricNumber: string;
+  departmentId: string;
+}
+
+interface SignedRegistrationTokenPayload extends RegistrationVerificationPayload {
+  purpose: 'student_registration';
+  iat: number;
+  exp: number;
+}
+
+export function signRegistrationToken(
+  data: RegistrationVerificationPayload,
+  ttlSeconds = 15 * 60
+): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload: SignedRegistrationTokenPayload = {
+    purpose: 'student_registration',
+    studentId: data.studentId,
+    matricNumber: data.matricNumber,
+    departmentId: data.departmentId,
+    iat: nowSec,
+    exp: nowSec + ttlSeconds,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyRegistrationToken(
+  token: string | undefined
+): RegistrationVerificationPayload | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+  try {
+    const payload = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as Partial<SignedRegistrationTokenPayload>;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.purpose !== 'student_registration') return null;
+    if (!payload.exp || payload.exp < nowSec) return null;
+    if (!payload.studentId || !payload.matricNumber || !payload.departmentId) return null;
+    return {
+      studentId: payload.studentId,
+      matricNumber: payload.matricNumber,
+      departmentId: payload.departmentId,
+    };
+  } catch {
+    return null;
+  }
+}
+

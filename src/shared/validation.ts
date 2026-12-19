@@ -328,22 +328,37 @@ export const recoveryActionSchema = z.object({
 // SIMPLIFIED OFFICIAL-REGISTER STUDENT REGISTRATION & LOGIN SCHEMAS
 // ============================================================================
 
+const normalizedMatricLookupSchema = z
+  .string()
+  .trim()
+  .transform((val) => val.replace(/\s+/g, '').toUpperCase())
+  .pipe(
+    z
+      .string()
+      .min(3, 'This matriculation number could not be verified against the official student register.')
+      .max(32, 'Matriculation number is too long')
+  );
+
+export const strongPasswordSchema = z
+  .string()
+  .min(10, 'Password must be at least 10 characters long.')
+  .max(128, 'Password is too long')
+  .refine((val) => /[A-Z]/.test(val) && /[a-z]/.test(val) && /[\d\W_]/.test(val), {
+    message: 'Password must include uppercase letters, lowercase letters, and a number or symbol.',
+  });
+
 export const studentVerifyIdentitySchema = z.object({
-  fullName: z
-    .string()
-    .trim()
-    .min(2, 'Enter your full name as listed in the official student register')
-    .max(120, 'Full name is too long'),
-  matricNumber: matricNumberSchema,
+  matricNumber: normalizedMatricLookupSchema,
 });
 
 export const studentRegisterSchema = z
   .object({
-    matricNumber: matricNumberSchema,
+    registrationToken: z.string().trim().min(10).max(2048).optional(),
+    matricNumber: normalizedMatricLookupSchema,
     fullName: z
       .string()
       .trim()
-      .min(2, 'Enter your full name as listed in the official student register')
+      .min(2, 'Enter your full name (at least 2 characters)')
       .max(120, 'Full name is too long')
       .optional(),
     email: z
@@ -354,10 +369,7 @@ export const studentRegisterSchema = z
       .transform((val) => val.toLowerCase())
       .optional()
       .or(z.literal('')),
-    password: z
-      .string()
-      .min(10, 'Password must be at least 10 characters long.')
-      .max(128, 'Password is too long'),
+    password: strongPasswordSchema,
     confirmPassword: z.string().max(128).optional(),
     phone: z
       .string()

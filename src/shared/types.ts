@@ -818,6 +818,7 @@ export interface StudentApprovalPortalState {
   student: StudentRecord;
   account: {
     id: string;
+    profileName?: string;
     email: string;
     phone: string | null;
     emailVerified: boolean;

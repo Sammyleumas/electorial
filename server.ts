@@ -5,9 +5,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   revokeSessionToken,
+  signRegistrationToken,
   signSessionToken,
+  verifyRegistrationToken,
   verifySessionToken,
 } from './src/server/crypto.ts';
+import { normalizeMatricNumber } from './src/server/approvalHelpers.ts';
 import { DomainError, electionEngine } from './src/server/engine.ts';
 import {
   confirmCandidatePhotoSignedUpload,
@@ -474,19 +477,37 @@ export function createApp() {
     '/api/auth/register/verify-student',
     rateLimit(25, 10 * 60 * 1000),
     rateLimitByAccount(12, 10 * 60 * 1000),
-    (req, res) => {
+    async (req, res) => {
       try {
         const parsed = studentVerifyIdentitySchema.safeParse(req.body);
         res.setHeader('Cache-Control', 'no-store');
         if (!parsed.success) {
           res.status(400).json({
             error:
-              'Student details could not be verified. Please check your full name and matriculation number.',
+              'This matriculation number could not be verified against the official student register.',
           });
           return;
         }
-        const result = electionEngine.verifyStudentForRegistration(parsed.data);
-        res.json(result);
+        const result = await electionEngine.verifyStudentForRegistrationAsync({
+          matricNumber: parsed.data.matricNumber,
+        });
+        const registrationToken = signRegistrationToken({
+          studentId: result.student.id,
+          matricNumber: result.student.matricNumber,
+          departmentId: result.student.departmentId,
+        });
+        res.json({
+          verified: true,
+          alreadyRegistered: false,
+          registrationToken,
+          student: {
+            matricNumber: result.student.matricNumber,
+            departmentId: result.student.departmentId,
+            departmentCode: result.student.departmentCode,
+            departmentName: result.student.departmentName,
+            academicLevel: result.student.academicLevel,
+          },
+        });
       } catch (err) {
         handleError(res, err);
       }
@@ -498,32 +519,88 @@ export function createApp() {
     res.setHeader('Cache-Control', 'no-store');
     res.status(410).json({
       error:
-        'Please enter your full name and matriculation number together and click "Verify Student Details".',
+        'Please enter your matriculation number and click "Verify Matriculation Number".',
     });
   });
 
   const handleStudentRegister =
     (kind: 'student' | 'candidate') => async (req: Request, res: Response) => {
       try {
+        res.setHeader('Cache-Control', 'no-store');
         const parsed = studentRegisterSchema.safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid registration details.' });
           return;
         }
-        const result = await electionEngine.registerStudentAccount(kind, parsed.data);
+        if (!parsed.data.registrationToken) {
+          res.status(400).json({
+            error: 'Please verify your matriculation number before creating your account.',
+          });
+          return;
+        }
+        const verified = verifyRegistrationToken(parsed.data.registrationToken);
+        if (!verified) {
+          res.status(400).json({
+            error: 'Your matriculation verification has expired. Please verify your matriculation number again.',
+          });
+          return;
+        }
+        if (normalizeMatricNumber(verified.matricNumber) !== normalizeMatricNumber(parsed.data.matricNumber)) {
+          res.status(403).json({
+            error: 'Verification token does not match the submitted matriculation number.',
+          });
+          return;
+        }
+        if (parsed.data.departmentId && parsed.data.departmentId !== verified.departmentId) {
+          res.status(400).json({
+            error: 'Selected department does not match your official student register record.',
+          });
+          return;
+        }
+        if (!parsed.data.fullName || parsed.data.fullName.trim().length < 2) {
+          res.status(400).json({
+            error: 'Enter your full name (at least 2 characters).',
+          });
+          return;
+        }
+        const result = await electionEngine.registerStudentAccount(kind, {
+          ...parsed.data,
+          matricNumber: verified.matricNumber,
+          departmentId: verified.departmentId,
+          verifiedStudentId: verified.studentId,
+        });
         const token = signSessionToken(result.user);
         emitSessionCookie(req, res, token);
-        res.setHeader('Cache-Control', 'no-store');
         res.status(201).json({ token, ...result });
       } catch (err) {
         handleError(res, err);
       }
     };
 
-  app.post('/api/auth/student/register', rateLimit(20, 10 * 60 * 1000), handleStudentRegister('student'));
-  app.post('/api/auth/candidate/register', rateLimit(20, 10 * 60 * 1000), handleStudentRegister('candidate'));
-  app.post('/api/auth/student/signup', rateLimit(20, 10 * 60 * 1000), handleStudentRegister('student'));
-  app.post('/api/auth/candidate/signup', rateLimit(20, 10 * 60 * 1000), handleStudentRegister('candidate'));
+  app.post(
+    '/api/auth/student/register',
+    rateLimit(20, 10 * 60 * 1000),
+    rateLimitByAccount(12, 10 * 60 * 1000),
+    handleStudentRegister('student')
+  );
+  app.post(
+    '/api/auth/candidate/register',
+    rateLimit(20, 10 * 60 * 1000),
+    rateLimitByAccount(12, 10 * 60 * 1000),
+    handleStudentRegister('candidate')
+  );
+  app.post(
+    '/api/auth/student/signup',
+    rateLimit(20, 10 * 60 * 1000),
+    rateLimitByAccount(12, 10 * 60 * 1000),
+    handleStudentRegister('student')
+  );
+  app.post(
+    '/api/auth/candidate/signup',
+    rateLimit(20, 10 * 60 * 1000),
+    rateLimitByAccount(12, 10 * 60 * 1000),
+    handleStudentRegister('candidate')
+  );
 
   const handleStudentLogin = (kind: 'student' | 'candidate') => (req: Request, res: Response) => {
     try {
