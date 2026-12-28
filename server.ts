@@ -73,6 +73,8 @@ import {
   studentOtpVerifySchema,
   studentPasswordLoginSchema,
   studentRegisterSchema,
+  studentRecoverByWordSchema,
+  studentSetRecoveryWordSchema,
   studentVerifyIdentitySchema,
 } from './src/shared/validation.ts';
 
@@ -488,14 +490,18 @@ export function createApp() {
         const parsed = studentVerifyIdentitySchema.safeParse(req.body);
         res.setHeader('Cache-Control', 'no-store');
         if (!parsed.success) {
+          const issueMsg = parsed.error.issues[0]?.message;
           res.status(400).json({
             error:
-              'This matriculation number could not be verified against the official student register.',
+              issueMsg && /one name/i.test(issueMsg)
+                ? issueMsg
+                : 'Your matriculation number and name could not be verified against the official student register.',
           });
           return;
         }
         const result = await electionEngine.verifyStudentForRegistrationAsync({
           matricNumber: parsed.data.matricNumber,
+          verificationName: parsed.data.verificationName,
         });
         const registrationToken = signRegistrationToken({
           studentId: result.student.id,
@@ -508,6 +514,7 @@ export function createApp() {
           registrationToken,
           student: {
             matricNumber: result.student.matricNumber,
+            fullName: result.student.fullName,
             departmentId: result.student.departmentId,
             departmentCode: result.student.departmentCode,
             departmentName: result.student.departmentName,
@@ -560,12 +567,6 @@ export function createApp() {
         if (parsed.data.departmentId && parsed.data.departmentId !== verified.departmentId) {
           res.status(400).json({
             error: 'Selected department does not match your official student register record.',
-          });
-          return;
-        }
-        if (!parsed.data.fullName || parsed.data.fullName.trim().length < 2) {
-          res.status(400).json({
-            error: 'Enter your full name (at least 2 characters).',
           });
           return;
         }
@@ -677,6 +678,50 @@ export function createApp() {
           return;
         }
         res.json(result);
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/auth/student/recover-by-word',
+    rateLimit(12, 10 * 60 * 1000),
+    rateLimitByAccount(8, 10 * 60 * 1000),
+    async (req: Request, res: Response) => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const parsed = studentRecoverByWordSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({
+            error: parsed.error.issues[0]?.message ?? 'Invalid recovery details.',
+          });
+          return;
+        }
+        const out = await electionEngine.recoverStudentPasswordByWord(parsed.data);
+        res.json(out);
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/student/recovery-word',
+    requireAuth(['student', 'candidate']),
+    rateLimit(15, 10 * 60 * 1000),
+    (req: AuthedRequest, res: Response) => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const parsed = studentSetRecoveryWordSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({
+            error: parsed.error.issues[0]?.message ?? 'Invalid recovery word details.',
+          });
+          return;
+        }
+        const out = electionEngine.setStudentRecoveryWord(req.sessionUser!.id, parsed.data);
+        res.json(out);
       } catch (err) {
         handleError(res, err);
       }

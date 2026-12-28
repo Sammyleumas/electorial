@@ -10,7 +10,7 @@
 
 CREATE TABLE IF NOT EXISTS public.dv_announcements (
   id                TEXT PRIMARY KEY,
-  election_id       TEXT REFERENCES public.dv_elections(id) ON DELETE CASCADE,
+  election_id       TEXT,
   title             TEXT NOT NULL,
   category          TEXT NOT NULL DEFAULT 'general'
                       CHECK (category IN ('general', 'registration', 'voting', 'results', 'important')),
@@ -45,7 +45,7 @@ CREATE INDEX IF NOT EXISTS idx_dv_announcements_election
 
 CREATE TABLE IF NOT EXISTS public.dv_notifications (
   id                TEXT PRIMARY KEY,
-  election_id       TEXT REFERENCES public.dv_elections(id) ON DELETE CASCADE,
+  election_id       TEXT,
   announcement_id   TEXT REFERENCES public.dv_announcements(id) ON DELETE SET NULL,
   channel           TEXT NOT NULL DEFAULT 'in_app'
                       CHECK (channel IN ('in_app', 'email', 'sms', 'push')),
@@ -117,7 +117,7 @@ CREATE INDEX IF NOT EXISTS idx_dv_notification_deliveries_notif
   ON public.dv_notification_deliveries (notification_id, channel);
 
 CREATE TABLE IF NOT EXISTS public.dv_result_reviews (
-  election_id       TEXT PRIMARY KEY REFERENCES public.dv_elections(id) ON DELETE CASCADE,
+  election_id       TEXT PRIMARY KEY,
   review_status     TEXT NOT NULL DEFAULT 'pending_review'
                       CHECK (review_status IN (
                         'pending_review',

@@ -105,12 +105,13 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(found.alreadyRegistered).toBe(false);
     expect(found.official?.departmentCode).toBe('CIE');
 
-    // Non-existent matric numbers are strictly rejected with the required verification message
+    // Non-existent matric numbers are strictly rejected with the generic anti-enumeration message
     expect(() =>
       engine.verifyStudentForRegistration({
         matricNumber: 'ENG/COE/2099/999',
+        verificationName: 'Zainab',
       })
-    ).toThrow('This matriculation number could not be verified against the official student register.');
+    ).toThrow('Your matriculation number and name could not be verified against the official student register.');
 
     await expect(
       engine.registerStudentAccount('student', {
@@ -120,14 +121,15 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       })
     ).rejects.toThrow('This matriculation number could not be verified against the official student register.');
 
-    // Valid matric with extra spaces & lowercase verifies WITHOUT checking full name and hides official fullName
+    // Valid matric with extra spaces & lowercase verifies using one matching name from the DB record and returns official fullName
     const verified = engine.verifyStudentForRegistration({
       matricNumber: '  eng/cie/2023/009 ',
+      verificationName: 'lawal',
     });
     expect(verified.verified).toBe(true);
     expect(verified.alreadyRegistered).toBe(false);
     expect(verified.student.departmentCode).toBe('CIE');
-    expect('fullName' in verified.student).toBe(false);
+    expect(verified.student.fullName).toBe('Zainab Lawal');
 
     const reg = await engine.registerStudentAccount('student', {
       matricNumber: 'eng/cie/2023/009',
@@ -178,14 +180,15 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(noEmail.user.email).toBe('david.ogunbiyi@nuesa.edu.ng');
   });
 
-  // 4. Duplicate account prevention (matric, email, and concurrent requests)
-  it('prevents duplicate student accounts by matriculation number, email address, or concurrent requests', async () => {
+  // 4. Duplicate account prevention (matric, email, phone, and concurrent requests)
+  it('prevents duplicate student accounts by matriculation number, email address, phone number, or concurrent requests', async () => {
     const { engine } = setupClaimedEngine();
     const [r1, r2] = await Promise.allSettled([
       engine.registerStudentAccount('student', {
         matricNumber: 'ENG/CIE/2023/009',
         fullName: 'Zainab Lawal',
         email: 'unique.zainab@yahoo.com',
+        phone: '+234 803 555 0199',
         password: 'StrongPassword#1',
       }),
       engine.registerStudentAccount('student', {
@@ -217,10 +220,20 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
         password: 'StrongPassword#1',
       })
     ).rejects.toThrow(/already|in use/i);
+
+    await expect(
+      engine.registerStudentAccount('student', {
+        matricNumber: 'ENG/CHE/2023/010',
+        fullName: 'Emeka Nwankwo',
+        email: 'emeka.unique@outlook.com',
+        phone: '2348035550199',
+        password: 'StrongPassword#1',
+      })
+    ).rejects.toThrow(/phone number already exists/i);
   });
 
-  // 5. Different profile name allowed without overwriting official register; department strictly locked
-  it('allows student-entered full name as profile name, locks department, and never overwrites official register records', async () => {
+  // 5. Official database full name is always used and shown; department strictly locked
+  it('always uses the official database full name, locks department, and never overwrites official register records', async () => {
     const { engine } = setupClaimedEngine();
     // Attempt to self-assign another department is strictly rejected
     await expect(
@@ -232,16 +245,16 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       })
     ).rejects.toThrow(/department does not match/i);
 
-    // Register with different spelling/capitalization — accepted, saved as profile name, official register untouched
+    // Even if client submits a different spelling/name, official database fullName is preserved and shown
     const res = await engine.registerStudentAccount('student', {
       matricNumber: 'ENG/CIE/2023/009',
       fullName: 'zainab  a. lawal',
       password: 'StrongPassword#1',
       academicLevel: 500,
     });
-    expect(res.user.fullName).toBe('zainab a. lawal');
+    expect(res.user.fullName).toBe('Zainab Lawal');
     const portal = engine.getStudentPortalState(res.user.id, 'elec_2026');
-    expect(portal.account.profileName).toBe('zainab a. lawal');
+    expect(portal.account.profileName).toBe('Zainab Lawal');
     // Official register record stays strictly untouched
     expect(portal.student.fullName).toBe('Zainab Lawal');
     expect(portal.student.academicLevel).toBe(300);
@@ -1565,13 +1578,15 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(() =>
       engine.verifyStudentForRegistration({
         matricNumber: 'ENG/COE/2099/888',
+        verificationName: 'Zainab',
       })
-    ).toThrow('This matriculation number could not be verified against the official student register.');
+    ).toThrow('Your matriculation number and name could not be verified against the official student register.');
 
-    // Inactive/ineligible verification failure is tracked without leaking PII
+    // Valid matric + matching single profile name succeeds without leaking PII
     expect(() =>
       engine.verifyStudentForRegistration({
         matricNumber: 'ENG/CIE/2023/009',
+        verificationName: 'Zainab',
       })
     ).not.toThrow();
 
@@ -1960,31 +1975,76 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       isEligible: false,
     });
 
-    // 1. Valid matriculation number (with spaces & lowercase) succeeds without name comparison
-    const verified = engine.verifyStudentForRegistration({ matricNumber: '  eng / cie / 2023 / 009 ' });
+    // 1. Valid matriculation number (with spaces & lowercase) + one name token succeeds (first OR surname)
+    const verified = engine.verifyStudentForRegistration({
+      matricNumber: '  eng / cie / 2023 / 009 ',
+      verificationName: '  zainab ',
+    });
     expect(verified.verified).toBe(true);
     expect(verified.student.matricNumber).toBe('ENG/CIE/2023/009');
     expect(verified.student.departmentId).toBe('dept_cve');
-    expect('fullName' in verified.student).toBe(false);
+    expect(verified.student.fullName).toBe('Zainab Lawal');
 
-    // 2. Invalid matriculation number returns exact required error message
+    // Surname also matches case-insensitively
+    expect(
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/CIE/2023/009',
+        verificationName: 'LAWAL',
+      }).verified
+    ).toBe(true);
+
+    // Partial substring and wrong name are rejected with identical generic message (anti-enumeration)
     expect(() =>
-      engine.verifyStudentForRegistration({ matricNumber: 'ENG/COE/2099/404' })
-    ).toThrow('This matriculation number could not be verified against the official student register.');
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/CIE/2023/009',
+        verificationName: 'Zai',
+      })
+    ).toThrow('Your matriculation number and name could not be verified against the official student register.');
+    expect(() =>
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/CIE/2023/009',
+        verificationName: 'Wrongname',
+      })
+    ).toThrow('Your matriculation number and name could not be verified against the official student register.');
+
+    // Multi-word input is rejected when single-name verification is required
+    expect(() =>
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/CIE/2023/009',
+        verificationName: 'Zainab Lawal',
+      })
+    ).toThrow(/only one name/i);
+
+    // 2. Invalid matriculation number returns exact same generic error message
+    expect(() =>
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/COE/2099/404',
+        verificationName: 'Zainab',
+      })
+    ).toThrow('Your matriculation number and name could not be verified against the official student register.');
 
     // Wildcard characters cannot bypass verification
     expect(() =>
-      engine.verifyStudentForRegistration({ matricNumber: '%' })
-    ).toThrow('This matriculation number could not be verified against the official student register.');
+      engine.verifyStudentForRegistration({
+        matricNumber: '%',
+        verificationName: '%',
+      })
+    ).toThrow('Your matriculation number and name could not be verified against the official student register.');
 
-    // 5. Inactive student is blocked with clear message
+    // 5. Inactive student is blocked with clear message AFTER name matches
     expect(() =>
-      engine.verifyStudentForRegistration({ matricNumber: 'ENG/MEE/2023/901' })
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/MEE/2023/901',
+        verificationName: 'Inactive',
+      })
     ).toThrow(/inactive/i);
 
-    // 6. Ineligible student is blocked with clear message
+    // 6. Ineligible student is blocked with clear message AFTER name matches
     expect(() =>
-      engine.verifyStudentForRegistration({ matricNumber: 'ENG/CHE/2023/902' })
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/CHE/2023/902',
+        verificationName: 'Ineligible',
+      })
     ).toThrow(/not currently eligible/i);
 
     // 7. Incorrect department is rejected on registration
@@ -2054,17 +2114,20 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       verifiedStudentId: verified.student.id,
     });
     expect(created.accountStatus).toBe('approved');
-    expect(created.user.fullName).toBe('ZAYNAB LAWAL-BELLO');
+    expect(created.user.fullName).toBe('Zainab Lawal');
     expect(created.user.departmentCode).toBe('CIE');
 
     const officialAfter = engine.getStudentPortalState(created.user.id, 'elec_2026');
     expect(officialAfter.student.fullName).toBe('Zainab Lawal');
-    expect(officialAfter.account.profileName).toBe('ZAYNAB LAWAL-BELLO');
+    expect(officialAfter.account.profileName).toBe('Zainab Lawal');
 
     // 4. Duplicate registration is blocked and directs student to Sign In
     expect(() =>
-      engine.verifyStudentForRegistration({ matricNumber: 'ENG/CIE/2023/009' })
-    ).toThrow(/already exists.*sign in/i);
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/CIE/2023/009',
+        verificationName: 'Zainab',
+      })
+    ).toThrow(/already exists.*one account/i);
     await expect(
       engine.registerStudentAccount('student', {
         matricNumber: 'ENG/CIE/2023/009',
@@ -2073,19 +2136,22 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
         password: 'AnotherStrong#1',
         confirmPassword: 'AnotherStrong#1',
       })
-    ).rejects.toThrow(/already exists.*sign in/i);
+    ).rejects.toThrow(/already exists.*one account/i);
 
-    // 9. Successful login after registration (normalizes matric casing/spaces) returns profile name
+    // 9. Successful login after registration (normalizes matric casing/spaces) returns official database fullName
     const loggedIn = engine.loginStudentWithPassword('student', {
       matricNumber: ' eng/cie/2023/009 ',
       password: 'StrongPassword#1',
     });
-    expect(loggedIn.fullName).toBe('ZAYNAB LAWAL-BELLO');
+    expect(loggedIn.fullName).toBe('Zainab Lawal');
     expect(loggedIn.matricNumber).toBe('ENG/CIE/2023/009');
     expect(loggedIn.departmentCode).toBe('CIE');
 
     // 10. Existing student login remains intact (with matric normalization & wrong-password rejection)
-    const secondVerified = engine.verifyStudentForRegistration({ matricNumber: 'ENG/AGE/2023/028' });
+    const secondVerified = engine.verifyStudentForRegistration({
+      matricNumber: 'ENG/AGE/2023/028',
+      verificationName: 'Akinola',
+    });
     const existingAccount = await engine.registerStudentAccount('student', {
       matricNumber: secondVerified.student.matricNumber,
       fullName: 'Ridwan Akinola',
@@ -2161,7 +2227,10 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     });
 
     // Register Voter 1 & Voter 2 while registration is open
-    const v1Check = engine.verifyStudentForRegistration({ matricNumber: 'ENG/MEE/2023/951' });
+    const v1Check = engine.verifyStudentForRegistration({
+      matricNumber: 'ENG/MEE/2023/951',
+      verificationName: 'Voter',
+    });
     const v1Acc = await engine.registerStudentAccount('student', {
       matricNumber: v1Check.student.matricNumber,
       fullName: 'Voter One',
@@ -2170,7 +2239,10 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       confirmPassword: 'VoterOnePass#2026',
       verifiedStudentId: v1Check.student.id,
     });
-    const v2Check = engine.verifyStudentForRegistration({ matricNumber: 'ENG/CIE/2023/952' });
+    const v2Check = engine.verifyStudentForRegistration({
+      matricNumber: 'ENG/CIE/2023/952',
+      verificationName: 'Two',
+    });
     await engine.registerStudentAccount('student', {
       matricNumber: v2Check.student.matricNumber,
       fullName: 'Voter Two',
@@ -2190,7 +2262,10 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
 
     // New registration rejected when registration is closed
     expect(() =>
-      engine.verifyStudentForRegistration({ matricNumber: 'ENG/AGE/2023/953' })
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/AGE/2023/953',
+        verificationName: 'Three',
+      })
     ).toThrow(/registration is currently closed/i);
 
     // Existing account can still sign in while registration is closed
@@ -2211,10 +2286,16 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(regReopened.registrationStatus).toBe('open');
     expect(engine.getPublicOverview().activeElection?.status).toBe('voting_open');
     expect(() =>
-      engine.verifyStudentForRegistration({ matricNumber: 'ENG/MEE/2023/951' })
+      engine.verifyStudentForRegistration({
+        matricNumber: 'ENG/MEE/2023/951',
+        verificationName: 'One',
+      })
     ).toThrow(/already exists/i);
     // Unregistered eligible student can register after reopening
-    const v3Check = engine.verifyStudentForRegistration({ matricNumber: 'ENG/AGE/2023/953' });
+    const v3Check = engine.verifyStudentForRegistration({
+      matricNumber: 'ENG/AGE/2023/953',
+      verificationName: 'Three',
+    });
     expect(v3Check.verified).toBe(true);
     await engine.registerStudentAccount('student', {
       matricNumber: v3Check.student.matricNumber,
@@ -2340,7 +2421,10 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       verifiedPhone: null,
       isEligible: true,
     });
-    const stuCheck = engine.verifyStudentForRegistration({ matricNumber: 'ENG/MEE/2023/981' });
+    const stuCheck = engine.verifyStudentForRegistration({
+      matricNumber: 'ENG/MEE/2023/981',
+      verificationName: 'Notif',
+    });
     const stuAcc = await engine.registerStudentAccount('student', {
       matricNumber: stuCheck.student.matricNumber,
       fullName: 'Notif Student',
@@ -2462,6 +2546,126 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(pushRemoved.subscribed).toBe(false);
     // In-app history preserved even after disabling push!
     expect(engine.getUserNotifications(stuAcc.user).notifications.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('39. forgotten password recovery via hashed recovery word (reset, anti-enumeration, lockout, portal update)', async () => {
+    const { engine, chair } = setupClaimedEngine();
+
+    engine.registerStudentForTest({
+      id: 'stu_rec_991',
+      matricNumber: 'ENG/COE/2023/991',
+      fullName: 'Adaeze Okonkwo',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_cpe',
+      departmentCode: 'COE',
+      departmentName: 'Computer Engineering',
+      academicLevel: 300,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: '',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+
+    const verified = engine.verifyStudentForRegistration({
+      matricNumber: 'ENG/COE/2023/991',
+      verificationName: 'Adaeze',
+    });
+
+    const created = await engine.registerStudentAccount('student', {
+      matricNumber: verified.student.matricNumber,
+      fullName: 'Adaeze Okonkwo',
+      departmentId: verified.student.departmentId,
+      password: 'OldPassword#2026',
+      confirmPassword: 'OldPassword#2026',
+      verifiedStudentId: verified.student.id,
+      recoveryWord: 'Sunflower2026',
+    });
+
+    // Portal state indicates recovery word is set without exposing any hash or plaintext word
+    const portalState = engine.getStudentPortalState(created.user.id, 'elec_2026');
+    expect(portalState.account.hasRecoveryWord).toBe(true);
+    expect(JSON.stringify(portalState)).not.toContain('Sunflower2026');
+    expect(JSON.stringify(portalState)).not.toContain('sunflower2026');
+
+    // Wrong recovery word and unknown matric return identical generic anti-enumeration error
+    await expect(
+      engine.recoverStudentPasswordByWord({
+        matricNumber: 'ENG/COE/2023/991',
+        recoveryWord: 'WrongWord',
+        newPassword: 'NewPassword#2026',
+        confirmPassword: 'NewPassword#2026',
+      })
+    ).rejects.toThrow('Invalid matriculation number or recovery word.');
+    await expect(
+      engine.recoverStudentPasswordByWord({
+        matricNumber: 'ENG/COE/2099/000',
+        recoveryWord: 'Sunflower2026',
+        newPassword: 'NewPassword#2026',
+        confirmPassword: 'NewPassword#2026',
+      })
+    ).rejects.toThrow('Invalid matriculation number or recovery word.');
+
+    // Correct recovery word (case-insensitive) resets password and invalidates old password
+    const reset = await engine.recoverStudentPasswordByWord({
+      matricNumber: ' eng/coe/2023/991 ',
+      recoveryWord: '  SUNFLOWER2026 ',
+      newPassword: 'NewPassword#2026',
+      confirmPassword: 'NewPassword#2026',
+    });
+    expect(reset.recovered).toBe(true);
+
+    expect(() =>
+      engine.loginStudentWithPassword('student', {
+        matricNumber: 'ENG/COE/2023/991',
+        password: 'OldPassword#2026',
+      })
+    ).toThrow();
+    const loginNew = engine.loginStudentWithPassword('student', {
+      matricNumber: 'ENG/COE/2023/991',
+      password: 'NewPassword#2026',
+    });
+    expect(loginNew.matricNumber).toBe('ENG/COE/2023/991');
+
+    // Audit log never contains plaintext recovery word or passwords
+    const logs = engine.getAdminAuditLogs(chair);
+    expect(logs.some((l) => l.action === 'student.password_recovered_by_word')).toBe(true);
+    expect(JSON.stringify(logs).toLowerCase()).not.toContain('sunflower2026');
+    expect(JSON.stringify(logs)).not.toContain('NewPassword#2026');
+
+    // Authenticated update requires correct current password
+    expect(() =>
+      engine.setStudentRecoveryWord(created.user.id, {
+        currentPassword: 'WrongCurrentPassword',
+        recoveryWord: 'NewSecretWord',
+      })
+    ).toThrow(/incorrect/i);
+
+    const updatedWord = engine.setStudentRecoveryWord(created.user.id, {
+      currentPassword: 'NewPassword#2026',
+      recoveryWord: 'EagleRidge',
+    });
+    expect(updatedWord.saved).toBe(true);
+
+    // Old recovery word no longer works; 5 consecutive failures lock out recovery
+    for (let i = 0; i < 4; i++) {
+      await expect(
+        engine.recoverStudentPasswordByWord({
+          matricNumber: 'ENG/COE/2023/991',
+          recoveryWord: 'Sunflower2026',
+          newPassword: 'AnotherPass#2026',
+          confirmPassword: 'AnotherPass#2026',
+        })
+      ).rejects.toThrow('Invalid matriculation number or recovery word.');
+    }
+    await expect(
+      engine.recoverStudentPasswordByWord({
+        matricNumber: 'ENG/COE/2023/991',
+        recoveryWord: 'Sunflower2026',
+        newPassword: 'AnotherPass#2026',
+        confirmPassword: 'AnotherPass#2026',
+      })
+    ).rejects.toThrow(/too many failed recovery attempts/i);
   });
 });
 

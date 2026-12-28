@@ -137,6 +137,8 @@ interface StudentAccountInternal {
   phoneVerified: boolean;
   passwordHash: string | null;
   passwordSalt: string | null;
+  recoveryWordHash?: string | null;
+  recoveryWordSalt?: string | null;
   accountStatus: StudentAccountStatus;
   registerMatchStatus: RegisterMatchStatus;
   matchLabel: string;
@@ -350,6 +352,7 @@ export class ElectionEngine {
   private otpChallenges: StudentOtpChallengeInternal[] = [];
   private anonymousBallotAuths: AnonymousBallotAuthInternal[] = [];
   private loginFailedBuckets = new Map<string, { attempts: number; lockedUntilMs: number | null }>();
+  private recoveryFailedBuckets = new Map<string, { attempts: number; lockedUntilMs: number | null }>();
   private registrationFailures: RegistrationFailureEntry[] = [];
   private duplicateMatricReports: DuplicateMatricReportEntry[] = [];
 
@@ -720,6 +723,7 @@ export class ElectionEngine {
         otpChallenges: this.otpChallenges,
         anonymousBallotAuths: this.anonymousBallotAuths,
         loginFailedBuckets: Array.from(this.loginFailedBuckets.entries()),
+        recoveryFailedBuckets: Array.from(this.recoveryFailedBuckets.entries()),
         registrationFailures: this.registrationFailures.slice(0, 200),
         duplicateMatricReports: this.duplicateMatricReports.slice(0, 200),
         publications: Array.from(this.publications.entries()),
@@ -802,6 +806,11 @@ export class ElectionEngine {
     if (Array.isArray(s.loginFailedBuckets)) {
       this.loginFailedBuckets = new Map(
         s.loginFailedBuckets as Array<[string, { attempts: number; lockedUntilMs: number | null }]>
+      );
+    }
+    if (Array.isArray(s.recoveryFailedBuckets)) {
+      this.recoveryFailedBuckets = new Map(
+        s.recoveryFailedBuckets as Array<[string, { attempts: number; lockedUntilMs: number | null }]>
       );
     }
     if (Array.isArray(s.registrationFailures)) {
@@ -7105,14 +7114,15 @@ export class ElectionEngine {
   }
 
   /**
-   * Simplified Step 1 Matriculation Number Verification against the official student register.
-   * - Normalizes harmless formatting differences (surrounding spaces and letter casing).
-   * - Does NOT compare a submitted full name against the official register name.
-   * - Does NOT expose the official student's full name, email, or phone number before account creation.
-   * - Distinguishes inactive, ineligible, and already-registered states with clear messages.
+   * Step 1 Identity Verification against the official student register.
+   * - Requires matriculation number + one exact name token from the official profile.
+   * - NEVER exposes student name, email, or phone on failed verification (anti-enumeration).
+   * - Returns the official database fullName ONLY after identity is verified.
+   * - Blocks already-registered students (strictly one account per student).
    */
   verifyStudentForRegistration(input: {
     matricNumber: string;
+    verificationName?: string;
     fullName?: string;
   }): {
     verified: boolean;
@@ -7120,14 +7130,15 @@ export class ElectionEngine {
     student: {
       id: string;
       matricNumber: string;
+      fullName: string;
       departmentId: string;
       departmentCode: string;
       departmentName: string;
       academicLevel: number;
     };
   } {
-    const NOT_FOUND_ERROR =
-      'This matriculation number could not be verified against the official student register.';
+    const GENERIC_ERROR =
+      'Your matriculation number and name could not be verified against the official student register.';
     if (this.getEffectiveRegistrationStatus() === 'closed') {
       throw new DomainError(
         'Student registration is currently closed. Existing student accounts can still sign in.',
@@ -7137,14 +7148,57 @@ export class ElectionEngine {
     const normMatric = normalizeMatricNumber(input.matricNumber);
     if (!normMatric || /[%_\\]/.test(normMatric)) {
       this.recordRegistrationFailure(normMatric || 'INVALID', 'not_found');
-      throw new DomainError(NOT_FOUND_ERROR, 400);
+      throw new DomainError(GENERIC_ERROR, 400);
+    }
+
+    const rawName = (input.verificationName ?? '').trim();
+    if (!rawName || /[%_\\]/.test(rawName)) {
+      this.recordRegistrationFailure(normMatric, 'name_mismatch');
+      throw new DomainError(
+        'Enter one name (first name, middle name, or surname) from your official student profile to verify your identity.',
+        400
+      );
+    }
+    if (/\s/.test(rawName)) {
+      this.recordRegistrationFailure(normMatric, 'name_mismatch');
+      throw new DomainError(
+        'Enter only one name (first name, middle name, or surname) from your official student profile.',
+        400
+      );
+    }
+    const cleanSubmitted = rawName
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '')
+      .toLowerCase();
+    if (cleanSubmitted.length < 2) {
+      this.recordRegistrationFailure(normMatric, 'name_mismatch');
+      throw new DomainError(GENERIC_ERROR, 400);
     }
 
     const engFaculty = this.faculties[0];
     const stu = this.students.find((s) => normalizeMatricNumber(s.matricNumber) === normMatric);
     if (!stu) {
       this.recordRegistrationFailure(normMatric, 'not_found');
-      throw new DomainError(NOT_FOUND_ERROR, 400);
+      throw new DomainError(GENERIC_ERROR, 400);
+    }
+
+    const normalizedOfficial = (stu.fullName ?? '')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    const spaceTokens = normalizedOfficial
+      .split(/[\s,.;:/()]+/)
+      .map((t) => t.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ''))
+      .filter((t) => t.length >= 2);
+    const subTokens = normalizedOfficial
+      .split(/[\s,.;:/()\-']+/)
+      .map((t) => t.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ''))
+      .filter((t) => t.length >= 2);
+    const allowedTokens = new Set([...spaceTokens, ...subTokens]);
+    if (!allowedTokens.has(cleanSubmitted)) {
+      this.recordRegistrationFailure(normMatric, 'name_mismatch');
+      throw new DomainError(GENERIC_ERROR, 400);
     }
 
     if ((stu.studentStatus ?? 'active') !== 'active') {
@@ -7163,11 +7217,15 @@ export class ElectionEngine {
       );
     }
 
-    const existingAcc = this.studentAccounts.find((a) => a.studentId === stu.id);
+    const existingAcc = this.studentAccounts.find((a) => {
+      if (a.studentId === stu.id) return true;
+      const linked = this.students.find((s) => s.id === a.studentId);
+      return linked ? normalizeMatricNumber(linked.matricNumber) === normMatric : false;
+    });
     if (existingAcc) {
       this.recordRegistrationFailure(normMatric, 'already_registered');
       throw new DomainError(
-        'An account already exists for this matriculation number. Please sign in to access your dashboard.',
+        'An account already exists for this matriculation number. Each student can only create one account — please sign in instead.',
         409
       );
     }
@@ -7178,6 +7236,7 @@ export class ElectionEngine {
       student: {
         id: stu.id,
         matricNumber: stu.matricNumber,
+        fullName: stu.fullName,
         departmentId: stu.departmentId,
         departmentCode: stu.departmentCode,
         departmentName: stu.departmentName,
@@ -7192,6 +7251,7 @@ export class ElectionEngine {
    */
   async verifyStudentForRegistrationAsync(input: {
     matricNumber: string;
+    verificationName?: string;
     fullName?: string;
   }): Promise<{
     verified: boolean;
@@ -7199,6 +7259,7 @@ export class ElectionEngine {
     student: {
       id: string;
       matricNumber: string;
+      fullName: string;
       departmentId: string;
       departmentCode: string;
       departmentName: string;
@@ -7236,7 +7297,20 @@ export class ElectionEngine {
         });
       }
     }
-    return this.verifyStudentForRegistration(input);
+    const verified = this.verifyStudentForRegistration(input);
+    if (this.normalizedVotingStore?.hasStudentAccountByStudentId) {
+      const existsRemotely = await this.normalizedVotingStore
+        .hasStudentAccountByStudentId(verified.student.id)
+        .catch(() => false);
+      if (existsRemotely) {
+        this.recordRegistrationFailure(normMatric, 'already_registered');
+        throw new DomainError(
+          'An account already exists for this matriculation number. Each student can only create one account — please sign in instead.',
+          409
+        );
+      }
+    }
+    return verified;
   }
 
   /**
@@ -7301,6 +7375,7 @@ export class ElectionEngine {
       departmentId?: string;
       academicLevel?: number;
       verifiedStudentId?: string;
+      recoveryWord?: string;
     }
   ): Promise<{
     user: AuthSessionUser;
@@ -7339,11 +7414,22 @@ export class ElectionEngine {
       throw new DomainError('Passwords do not match.', 400);
     }
 
-    if (this.activeRegistrationLocks.has(normMatric)) {
-      throw new DomainError('A registration request is already in progress for this matriculation number.', 409);
+    const normalizePhoneDigits = (raw: string | null | undefined): string =>
+      (raw ?? '').replace(/\D/g, '');
+    const normPhone = normalizePhoneDigits(cleanPhone);
+
+    const lockKeys = [`matric:${normMatric}`];
+    if (normEmail) lockKeys.push(`email:${normEmail}`);
+    if (normPhone.length >= 7) lockKeys.push(`phone:${normPhone}`);
+
+    if (lockKeys.some((k) => this.activeRegistrationLocks.has(k))) {
+      throw new DomainError(
+        'A registration request is already in progress with these details. Each student can only create one account.',
+        409
+      );
     }
 
-    this.activeRegistrationLocks.add(normMatric);
+    for (const k of lockKeys) this.activeRegistrationLocks.add(k);
     try {
       const engFaculty = this.faculties[0];
       const official = this.students.find(
@@ -7385,36 +7471,73 @@ export class ElectionEngine {
         );
       }
 
-      // Prevent duplicate account for this official student record
-      const existingByStudent = this.studentAccounts.find((a) => a.studentId === official.id);
+      // Strictly prevent duplicate account for this official student record / matriculation number
+      const existingByStudent = this.studentAccounts.find((a) => {
+        if (a.studentId === official.id) return true;
+        const linked = this.students.find((s) => s.id === a.studentId);
+        return linked ? normalizeMatricNumber(linked.matricNumber) === normMatric : false;
+      });
       if (existingByStudent) {
         this.recordRegistrationFailure(normMatric, 'already_registered');
         throw new DomainError(
-          'An account already exists for this matriculation number. Please sign in to access your dashboard.',
+          'An account already exists for this matriculation number. Each student can only create one account — please sign in instead.',
           409
         );
       }
 
-      // If student provided an email address for recovery, enforce uniqueness across accounts
-      const accountEmail = normEmail || official.verifiedEmail?.trim().toLowerCase() || '';
-      if (accountEmail) {
-        const existingByEmail = this.studentAccounts.find(
-          (a) => a.email && a.email.toLowerCase() === accountEmail
-        );
-        if (existingByEmail) {
+      // Cross-instance duplicate check against persistent Supabase store (if configured)
+      if (this.normalizedVotingStore?.hasStudentAccountByStudentId) {
+        const existsRemotely = await this.normalizedVotingStore
+          .hasStudentAccountByStudentId(official.id)
+          .catch(() => false);
+        if (existsRemotely) {
+          this.recordRegistrationFailure(normMatric, 'already_registered');
           throw new DomainError(
-            'An account with this email address already exists. Please sign in or use password recovery.',
+            'An account already exists for this matriculation number. Each student can only create one account — please sign in instead.',
             409
           );
         }
       }
 
-      const profileFullName =
-        input.fullName && input.fullName.trim().length >= 2
-          ? input.fullName.trim().replace(/\s+/g, ' ')
-          : official.fullName;
+      // Enforce email uniqueness across accounts
+      const accountEmail = normEmail || official.verifiedEmail?.trim().toLowerCase() || '';
+      if (accountEmail) {
+        const existingByEmail = this.studentAccounts.find(
+          (a) => a.email && a.email.trim().toLowerCase() === accountEmail
+        );
+        if (existingByEmail) {
+          throw new DomainError(
+            'An account with this email address already exists. Each student can only create one account — please sign in or use password recovery.',
+            409
+          );
+        }
+      }
+
+      // Enforce phone number uniqueness across accounts when provided
+      const effectivePhone = cleanPhone ?? official.verifiedPhone;
+      const effectivePhoneDigits = normalizePhoneDigits(effectivePhone);
+      if (effectivePhoneDigits.length >= 7) {
+        const existingByPhone = this.studentAccounts.find(
+          (a) => a.phone && normalizePhoneDigits(a.phone) === effectivePhoneDigits
+        );
+        if (existingByPhone) {
+          throw new DomainError(
+            'An account with this phone number already exists. Each student can only create one account — please sign in or use password recovery.',
+            409
+          );
+        }
+      }
+
+      // Always use the official full name from the student database record
+      const profileFullName = official.fullName.trim().replace(/\s+/g, ' ');
 
       const { hash, salt } = hashPasswordWithSalt(input.password);
+      const normalizedRecovery = (input.recoveryWord ?? '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+      const recoveryCred =
+        normalizedRecovery.length >= 3 ? hashPasswordWithSalt(normalizedRecovery) : null;
       const nowIso = this.now().toISOString();
 
       const account: StudentAccountInternal = {
@@ -7426,6 +7549,8 @@ export class ElectionEngine {
         phoneVerified: false,
         passwordHash: hash,
         passwordSalt: salt,
+        recoveryWordHash: recoveryCred?.hash ?? null,
+        recoveryWordSalt: recoveryCred?.salt ?? null,
         accountStatus: 'approved',
         registerMatchStatus: 'exact_match',
         matchLabel: 'Verified against Official Student Register (Matriculation Number)',
@@ -7533,7 +7658,7 @@ export class ElectionEngine {
         statusMessage: 'Your account has been created and activated. You can now access eligible elections.',
       };
     } finally {
-      this.activeRegistrationLocks.delete(normMatric);
+      for (const k of lockKeys) this.activeRegistrationLocks.delete(k);
     }
   }
 
@@ -7630,7 +7755,7 @@ export class ElectionEngine {
       kind,
       id: official.id,
       accountId: account.id,
-      fullName: account.submittedSnapshot?.fullName?.trim() || official.fullName,
+      fullName: official.fullName,
       email: account.email,
       matricNumber: official.matricNumber,
       departmentId: official.departmentId,
@@ -7932,6 +8057,186 @@ export class ElectionEngine {
   }
 
   /**
+   * Self-service forgotten password recovery using the memorable recovery word/name
+   * chosen at registration (stored strictly as a salted scrypt hash — never plaintext).
+   * Enforces identical anti-enumeration errors and a 5-attempt 15-minute lockout.
+   */
+  async recoverStudentPasswordByWord(input: {
+    matricNumber: string;
+    recoveryWord: string;
+    newPassword: string;
+    confirmPassword?: string;
+    kind?: 'student' | 'candidate';
+  }): Promise<{ recovered: boolean; message: string }> {
+    const GENERIC_ERROR = 'Invalid matriculation number or recovery word.';
+    const normMatric = normalizeMatricNumber(input.matricNumber);
+    const normWord = input.recoveryWord.trim().replace(/\s+/g, ' ').toLowerCase();
+
+    if (!normMatric || normWord.length < 3) {
+      throw new DomainError(GENERIC_ERROR, 400);
+    }
+    if (input.confirmPassword !== undefined && input.newPassword !== input.confirmPassword) {
+      throw new DomainError('Passwords do not match.', 400);
+    }
+    if (input.newPassword.length < 10) {
+      throw new DomainError('New password must be at least 10 characters long.', 400);
+    }
+
+    const bucketKey = `rec:${normMatric}`;
+    const nowMs = this.now().getTime();
+    const bucket = this.recoveryFailedBuckets.get(bucketKey);
+    if (bucket?.lockedUntilMs && bucket.lockedUntilMs > nowMs) {
+      throw new DomainError(
+        'Too many failed recovery attempts. Please wait 15 minutes before trying again.',
+        429
+      );
+    }
+
+    const recordFailure = () => {
+      const prev = this.recoveryFailedBuckets.get(bucketKey) ?? { attempts: 0, lockedUntilMs: null };
+      const attempts = prev.attempts + 1;
+      const lockedUntilMs = attempts >= 5 ? nowMs + 15 * 60 * 1000 : null;
+      this.recoveryFailedBuckets.set(bucketKey, { attempts, lockedUntilMs });
+      if (lockedUntilMs) {
+        throw new DomainError(
+          'Too many failed recovery attempts. Please wait 15 minutes before trying again.',
+          429
+        );
+      }
+      throw new DomainError(GENERIC_ERROR, 400);
+    };
+
+    const official = this.students.find((s) => normalizeMatricNumber(s.matricNumber) === normMatric);
+    const account = official
+      ? this.studentAccounts.find((a) => a.studentId === official.id)
+      : undefined;
+
+    if (!official || !account || !account.recoveryWordHash || !account.recoveryWordSalt) {
+      recordFailure();
+      return { recovered: false, message: GENERIC_ERROR };
+    }
+
+    const matches = verifyPasswordWithSalt(
+      normWord,
+      account.recoveryWordHash,
+      account.recoveryWordSalt
+    );
+    if (!matches) {
+      recordFailure();
+      return { recovered: false, message: GENERIC_ERROR };
+    }
+
+    if (account.accountStatus === 'revoked') {
+      throw new DomainError(
+        'Your student account has been revoked by the Election Committee.',
+        403
+      );
+    }
+
+    const prevHash = account.passwordHash;
+    const prevSalt = account.passwordSalt;
+    const { hash, salt } = hashPasswordWithSalt(input.newPassword);
+    account.passwordHash = hash;
+    account.passwordSalt = salt;
+    account.updatedAt = this.now().toISOString();
+
+    if (this.normalizedVotingStore) {
+      try {
+        await this.syncNormalizedIdentityAndEligibility(official.id, { skipStudentUpsert: true });
+      } catch (err) {
+        account.passwordHash = prevHash;
+        account.passwordSalt = prevSalt;
+        if (err instanceof NormalizedStoreError) {
+          throw new DomainError(err.message, err.statusCode);
+        }
+        throw err;
+      }
+    }
+
+    // Clear both recovery and login lockout buckets on verified reset
+    this.recoveryFailedBuckets.delete(bucketKey);
+    this.loginFailedBuckets.delete(normMatric);
+    if (account.email) this.loginFailedBuckets.delete(account.email.toLowerCase());
+
+    this.appendApprovalHistory({
+      studentAccountId: account.id,
+      student: official,
+      officerId: null,
+      officerName: official.fullName,
+      officerRole: 'student',
+      action: 'password_reset',
+      previousStatus: account.accountStatus,
+      newStatus: account.accountStatus,
+      reason: 'Completed forgotten password reset using recovery word.',
+    });
+
+    this.recordAudit({
+      actorId: official.id,
+      actorName: official.fullName,
+      actorRole: input.kind ?? 'student',
+      action: 'student.password_recovered_by_word',
+      targetType: 'student_account',
+      targetId: account.id,
+      details: `Account password reset via recovery word for ${official.matricNumber}.`,
+    });
+
+    return {
+      recovered: true,
+      message: 'Your password has been reset. You can now sign in with your new password.',
+    };
+  }
+
+  /**
+   * Lets an authenticated student/candidate set or change their memorable recovery word
+   * after confirming their current password. Never stores or logs the plaintext word.
+   */
+  setStudentRecoveryWord(
+    studentId: string,
+    input: { currentPassword: string; recoveryWord: string }
+  ): { saved: boolean; message: string } {
+    const account = this.studentAccounts.find((a) => a.studentId === studentId);
+    const official = this.students.find((s) => s.id === studentId);
+    if (!account || !official || !account.passwordHash || !account.passwordSalt) {
+      throw new DomainError('Student account not found.', 404);
+    }
+
+    const ok = verifyPasswordWithSalt(
+      input.currentPassword,
+      account.passwordHash,
+      account.passwordSalt
+    );
+    if (!ok) {
+      throw new DomainError('Current password is incorrect.', 401);
+    }
+
+    const normWord = input.recoveryWord.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (normWord.length < 3 || normWord.length > 48) {
+      throw new DomainError('Recovery word or name must be between 3 and 48 characters.', 400);
+    }
+
+    const { hash, salt } = hashPasswordWithSalt(normWord);
+    account.recoveryWordHash = hash;
+    account.recoveryWordSalt = salt;
+    account.updatedAt = this.now().toISOString();
+    this.recoveryFailedBuckets.delete(`rec:${normalizeMatricNumber(official.matricNumber)}`);
+
+    this.recordAudit({
+      actorId: official.id,
+      actorName: official.fullName,
+      actorRole: 'student',
+      action: 'student.recovery_word_updated',
+      targetType: 'student_account',
+      targetId: account.id,
+      details: `Updated hashed password recovery word for ${official.matricNumber}.`,
+    });
+
+    return {
+      saved: true,
+      message: 'Recovery word saved securely. Keep it somewhere easy for you to remember.',
+    };
+  }
+
+  /**
    * Central Server-Side Election Access Control Service (Section 11).
    * Strictly separates:
    *  - accountStatus (`pending_admin_approval` | `approved` | `rejected` | `suspended` | `revoked` | ...)
@@ -8080,11 +8385,12 @@ export class ElectionEngine {
       account: account
         ? {
             id: account.id,
-            profileName: account.submittedSnapshot?.fullName?.trim() || student.fullName,
+            profileName: student.fullName,
             email: account.email,
             phone: account.phone,
             emailVerified: account.emailVerified,
             phoneVerified: account.phoneVerified,
+            hasRecoveryWord: Boolean(account.recoveryWordHash && account.recoveryWordSalt),
             status: account.accountStatus,
             statusLabel: STUDENT_ACCOUNT_STATUS_LABELS[account.accountStatus],
             statusMessage,

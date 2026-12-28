@@ -69,6 +69,12 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
   const [corrNote, setCorrNote] = useState('');
   const [corrBusy, setCorrBusy] = useState(false);
 
+  // Recovery word state (existing accounts can set/update anytime)
+  const [rwCurrentPassword, setRwCurrentPassword] = useState('');
+  const [rwValue, setRwValue] = useState('');
+  const [rwBusy, setRwBusy] = useState(false);
+  const [rwOpen, setRwOpen] = useState(false);
+
   const loadState = useCallback(async () => {
     setLoading(true);
     try {
@@ -85,6 +91,35 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  const handleSaveRecoveryWord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (rwValue.trim().length < 3) {
+      setError('Recovery word or name must be at least 3 characters.');
+      return;
+    }
+    setRwBusy(true);
+    try {
+      const res = await apiFetch<{ saved: boolean; message: string }>('/api/student/recovery-word', {
+        method: 'POST',
+        body: {
+          currentPassword: rwCurrentPassword,
+          recoveryWord: rwValue.trim(),
+        },
+      });
+      setRwCurrentPassword('');
+      setRwValue('');
+      setRwOpen(false);
+      setNotice(res.message || 'Recovery word saved securely.');
+      await loadState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save recovery word.');
+    } finally {
+      setRwBusy(false);
+    }
+  };
 
   const handleSubmitCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,7 +158,7 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
             <div className="min-w-0">
               <p className="text-sm font-bold text-[#242424] truncate">DEPT-VOTE Student Portal</p>
               <p className="text-[11px] font-mono text-[#5C5C58] truncate">
-                {user.fullName} • {user.matricNumber}
+                {state?.student.fullName || user.fullName} • {user.matricNumber}
               </p>
             </div>
           </div>
@@ -289,7 +324,7 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                   </div>
                   <dl className="divide-y divide-[#E5E5E2] text-xs">
                     {[
-                      ['Account Name', state.account.profileName || state.student.fullName],
+                      ['Full Name', state.student.fullName],
                       ['Matriculation No.', state.student.matricNumber],
                       [
                         'Department',
@@ -299,6 +334,10 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                       ['Academic Session', state.student.academicSession || state.election.academicSession],
                       ['Academic Standing', (state.student.studentStatus || 'active').toUpperCase()],
                       ['Recovery Email', state.account.email || 'Not provided'],
+                      [
+                        'Recovery Word',
+                        state.account.hasRecoveryWord ? 'Set (encrypted)' : 'Not set yet',
+                      ],
                     ].map(([k, v]) => (
                       <div key={k} className="py-2.5 flex items-center justify-between gap-3">
                         <dt className="text-[#5C5C58]">{k}</dt>
@@ -306,13 +345,78 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
                       </div>
                     ))}
                   </dl>
-                  <button
-                    type="button"
-                    onClick={() => setTab('corrections')}
-                    className="text-xs font-semibold text-[#E7742B] hover:underline cursor-pointer"
-                  >
-                    Spot an error? Submit a Register Correction Request →
-                  </button>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setTab('corrections')}
+                      className="text-xs font-semibold text-[#E7742B] hover:underline cursor-pointer"
+                    >
+                      Spot an error? Submit a Register Correction Request →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRwOpen((prev) => !prev)}
+                      className="text-xs font-semibold text-[#25A937] hover:underline cursor-pointer"
+                    >
+                      {state.account.hasRecoveryWord ? 'Change Recovery Word' : 'Set Recovery Word'}
+                    </button>
+                  </div>
+
+                  {rwOpen && (
+                    <form
+                      onSubmit={(e) => void handleSaveRecoveryWord(e)}
+                      className="mt-3 p-4 bg-[#FAF9F6] rounded-xl space-y-3 text-xs"
+                    >
+                      <p className="font-bold text-[#242424]">
+                        {state.account.hasRecoveryWord
+                          ? 'Update Password Recovery Word'
+                          : 'Set Password Recovery Word'}
+                      </p>
+                      <p className="text-[#5C5C58] leading-relaxed">
+                        Choose a memorable word or name so you can reset your password anytime if you forget it. It is encrypted and never shown to anyone.
+                      </p>
+                      <div className="space-y-2.5">
+                        <input
+                          required
+                          type="password"
+                          autoComplete="current-password"
+                          value={rwCurrentPassword}
+                          onChange={(e) => setRwCurrentPassword(e.target.value)}
+                          placeholder="Confirm your current password"
+                          className="w-full px-3.5 min-h-[42px] text-sm rounded-lg bg-white text-[#242424]"
+                        />
+                        <input
+                          required
+                          minLength={3}
+                          maxLength={48}
+                          value={rwValue}
+                          onChange={(e) => setRwValue(e.target.value)}
+                          placeholder="New recovery word or name (min 3 characters)"
+                          className="w-full px-3.5 min-h-[42px] text-sm rounded-lg bg-white text-[#242424]"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={rwBusy}
+                          className="px-4 min-h-[40px] text-xs font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] rounded-lg cursor-pointer disabled:opacity-60"
+                        >
+                          {rwBusy ? 'Saving…' : 'Save Recovery Word'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRwOpen(false);
+                            setRwCurrentPassword('');
+                            setRwValue('');
+                          }}
+                          className="px-3 min-h-[40px] text-xs font-semibold text-[#5C5C58] hover:text-[#242424] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
 
                 <div className="space-y-4">

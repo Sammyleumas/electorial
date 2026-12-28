@@ -413,6 +413,15 @@ export const strongPasswordSchema = z
 
 export const studentVerifyIdentitySchema = z.object({
   matricNumber: normalizedMatricLookupSchema,
+  verificationName: z
+    .string()
+    .trim()
+    .min(2, 'Enter one name from your official student profile (at least 2 letters).')
+    .max(60, 'Enter only one name from your official student profile.')
+    .refine(
+      (val) => !/\s/.test(val.trim()),
+      'Enter only one name (first name, middle name, or surname) from your official student profile.'
+    ),
 });
 
 export const studentRegisterSchema = z
@@ -443,6 +452,13 @@ export const studentRegisterSchema = z
       .transform((val) => (val && val.length > 0 ? val : null)),
     departmentId: z.string().trim().max(64).optional(),
     academicLevel: z.coerce.number().int().optional(),
+    recoveryWord: z
+      .string()
+      .trim()
+      .min(3, 'Recovery word or name must be at least 3 characters.')
+      .max(48, 'Recovery word or name is too long (max 48 characters).')
+      .optional()
+      .or(z.literal('')),
   })
   .refine(
     (d) => d.confirmPassword === undefined || d.password === d.confirmPassword,
@@ -451,6 +467,35 @@ export const studentRegisterSchema = z
       path: ['confirmPassword'],
     }
   );
+
+export const studentRecoverByWordSchema = z
+  .object({
+    matricNumber: normalizedMatricLookupSchema,
+    recoveryWord: z
+      .string()
+      .trim()
+      .min(3, 'Enter the recovery word or name you set when registering.')
+      .max(48, 'Recovery word or name is too long.'),
+    newPassword: strongPasswordSchema,
+    confirmPassword: z.string().max(128).optional(),
+    kind: z.enum(['student', 'candidate']).optional(),
+  })
+  .refine(
+    (d) => d.confirmPassword === undefined || d.newPassword === d.confirmPassword,
+    {
+      message: 'Passwords do not match.',
+      path: ['confirmPassword'],
+    }
+  );
+
+export const studentSetRecoveryWordSchema = z.object({
+  currentPassword: z.string().min(1, 'Enter your current password to confirm this change.').max(128),
+  recoveryWord: z
+    .string()
+    .trim()
+    .min(3, 'Recovery word or name must be at least 3 characters.')
+    .max(48, 'Recovery word or name is too long (max 48 characters).'),
+});
 
 export const studentPasswordLoginSchema = z
   .object({

@@ -899,6 +899,7 @@ export interface StudentApprovalPortalState {
     phone: string | null;
     emailVerified: boolean;
     phoneVerified: boolean;
+    hasRecoveryWord?: boolean;
     status: StudentAccountStatus;
     statusLabel: string;
     statusMessage: string;

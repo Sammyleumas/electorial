@@ -128,6 +128,7 @@ export class NormalizedStoreError extends Error {
 export interface NormalizedVotingBackend {
   upsertStudents(rows: NormalizedStudentRow[]): Promise<void>;
   findStudentByMatric?(matricNumber: string): Promise<NormalizedStudentRow | null>;
+  hasStudentAccountByStudentId?(studentId: string): Promise<boolean>;
   listExistingStudentMatrics(): Promise<Set<string>>;
   insertStudentsSkipDuplicates(
     rows: NormalizedStudentRow[]
@@ -347,6 +348,25 @@ export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
       return null;
     }
     return row;
+  }
+
+  async hasStudentAccountByStudentId(studentId: string): Promise<boolean> {
+    const client = getSupabaseAdminClient();
+    if (!client || !studentId) return false;
+    const { data, error } = await client
+      .from('dv_student_accounts')
+      .select('id')
+      .eq('student_id', studentId)
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      if (isSchemaMissingError(error)) {
+        this.schemaAvailable = false;
+        return false;
+      }
+      throw mapRpcError(error);
+    }
+    return Boolean(data?.id);
   }
 
   async listExistingStudentMatrics(): Promise<Set<string>> {
