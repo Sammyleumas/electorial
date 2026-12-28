@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NuesaLogo } from '../components/Brand.tsx';
+import { ThemeToggle } from '../components/ThemeToggle.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch } from '../lib/api.ts';
 import type {
@@ -230,6 +231,7 @@ export function AdminStudentRegisterImportPage({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <ThemeToggle />
             <button
               type="button"
               onClick={() => onNavigate({ page: 'portal-admin' })}

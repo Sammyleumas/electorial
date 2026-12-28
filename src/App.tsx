@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useState } from 'react';
 import { PreloaderScreen } from './components/PreloaderScreen.tsx';
 import { PublicLayout, type AppRoute } from './components/PublicLayout.tsx';
+import { ThemeProvider } from './lib/theme.tsx';
 import { apiFetch, setSessionToken } from './lib/api.ts';
 import { AdminPortal } from './pages/AdminPortal.tsx';
 import { AdminStudentRegisterImportPage } from './pages/AdminStudentRegisterImportPage.tsx';
@@ -152,9 +153,11 @@ function toHash(route: AppRoute): string {
 
 export default function App() {
   return (
-    <AppErrorBoundary>
-      <AppInner />
-    </AppErrorBoundary>
+    <ThemeProvider>
+      <AppErrorBoundary>
+        <AppInner />
+      </AppErrorBoundary>
+    </ThemeProvider>
   );
 }
 

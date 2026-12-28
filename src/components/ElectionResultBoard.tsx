@@ -77,7 +77,7 @@ function CandidateAvatar({ name, photoUrl }: { name: string; photoUrl: string | 
   return (
     <div
       aria-hidden="true"
-      className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-full bg-gradient-to-br from-[#F4F4F0] to-[#E6E6E0] text-[#242424] font-bold text-xl flex items-center justify-center shrink-0 shadow-xs"
+      className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-full bg-gradient-to-br from-[#F4F4F0] to-[#E6E6E0] dark:from-[#232A36] dark:to-[#1B212B] text-[#242424] font-bold text-xl flex items-center justify-center shrink-0 shadow-xs"
     >
       {getInitials(name)}
     </div>

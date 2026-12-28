@@ -6,6 +6,7 @@ import { NuesaLogo } from './Brand.tsx';
 import { EASE_OUT_EXPO, PageTransition, SPRING_SNAPPY, TIMINGS } from './MotionPrimitives.tsx';
 import { NotificationBell } from './NotificationBell.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { ThemeToggle } from './ThemeToggle.tsx';
 
 export type AppRoute =
   | { page: 'home' }
@@ -157,6 +158,7 @@ export function PublicLayout({
               <div className="hidden lg:block">
                 <PWAInstallButton />
               </div>
+              <ThemeToggle />
               {sessionUser && <NotificationBell onNavigate={onNavigate} />}
               {sessionUser ? (
                 <button
@@ -241,6 +243,7 @@ export function PublicLayout({
                   </button>
                 )}
                 <div className="pt-3 mt-3 border-t border-nuesa-border space-y-2">
+                  <ThemeToggle showLabel />
                   {sessionUser ? (
                     <>
                       <button

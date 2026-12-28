@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
@@ -140,6 +141,343 @@ textarea:focus {
 hr {
   height: 0;
   background-color: transparent;
+}
+
+/* ============================================================================
+   DARK MODE THEME SYSTEM
+   Activated via `<html class="dark">` (persisted in localStorage).
+   Maintains NUESA orange & green identity, WCAG-friendly contrast, and borderless UI.
+   ============================================================================ */
+html.dark {
+  color-scheme: dark;
+  background-color: #0F1115;
+  color: #F3F4F6;
+  --color-nuesa-charcoal: #F3F4F6;
+  --color-nuesa-surface: #1B2029;
+  --color-nuesa-border: #2B3240;
+  --color-nuesa-muted: #B8BFCC;
+  --color-nuesa-cream: #151921;
+  --color-nuesa-orange-tint: #2B1F16;
+  --color-nuesa-green-tint: #14261B;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 20px -6px rgba(0, 0, 0, 0.45);
+  --shadow-card-hover: 0 4px 10px rgba(0, 0, 0, 0.42), 0 16px 34px -12px rgba(0, 0, 0, 0.58);
+  --shadow-nav: 0 6px 24px -14px rgba(0, 0, 0, 0.6);
+  --shadow-media: 0 18px 44px -18px rgba(0, 0, 0, 0.65), 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+html.dark body {
+  background-color: #0F1115;
+  color: #F3F4F6;
+}
+
+/* Ambient editorial gradient surfaces */
+html.dark .bg-editorial-hero {
+  background-color: #0F1115;
+  background-image:
+    radial-gradient(62% 56% at 88% 8%, rgba(231, 116, 43, 0.14) 0%, rgba(231, 116, 43, 0) 70%),
+    radial-gradient(48% 52% at 10% 18%, rgba(37, 169, 55, 0.09) 0%, rgba(37, 169, 55, 0) 68%),
+    linear-gradient(180deg, #12161D 0%, #0F1115 100%);
+}
+
+html.dark .bg-editorial-soft {
+  background-color: #141820;
+  background-image:
+    radial-gradient(50% 60% at 100% 0%, rgba(231, 116, 43, 0.09) 0%, rgba(231, 116, 43, 0) 70%),
+    linear-gradient(180deg, #141820 0%, #0F1115 100%);
+}
+
+html.dark .bg-editorial-header {
+  background-color: #141820;
+  background-image:
+    radial-gradient(58% 95% at 92% 0%, rgba(231, 116, 43, 0.12) 0%, rgba(231, 116, 43, 0) 70%),
+    radial-gradient(42% 85% at 6% 100%, rgba(37, 169, 55, 0.08) 0%, rgba(37, 169, 55, 0) 70%),
+    linear-gradient(180deg, #141820 0%, #0F1115 100%);
+}
+
+html.dark .bg-editorial-auth {
+  background-color: #101319;
+  background-image:
+    radial-gradient(55% 50% at 12% 10%, rgba(231, 116, 43, 0.13) 0%, rgba(231, 116, 43, 0) 68%),
+    radial-gradient(50% 50% at 90% 88%, rgba(37, 169, 55, 0.1) 0%, rgba(37, 169, 55, 0) 68%),
+    linear-gradient(180deg, #101319 0%, #0B0D11 100%);
+}
+
+html.dark .editorial-card {
+  background-color: #171B22;
+}
+
+/* Surface, tint, & high-contrast typography overrides (screen only so PDF print stays light) */
+@media screen {
+  /* Elevated white surfaces -> dark card surfaces */
+  html.dark .bg-white {
+    background-color: #171B22;
+  }
+  html.dark .bg-white\/70,
+  html.dark .bg-white\/75 {
+    background-color: rgba(23, 27, 34, 0.84);
+  }
+  html.dark .bg-white\/85 {
+    background-color: rgba(15, 17, 21, 0.88);
+  }
+  html.dark .bg-white\/90 {
+    background-color: rgba(20, 24, 32, 0.92);
+  }
+  html.dark .bg-white\/95 {
+    background-color: rgba(20, 24, 32, 0.96);
+  }
+
+  /* Gradient stop overrides so light gradient cards never stay white in dark mode */
+  html.dark .from-white {
+    --tw-gradient-from: #171B22;
+    --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
+  }
+  html.dark .via-white {
+    --tw-gradient-via: #171B22;
+    --tw-gradient-via-stops: var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-via) var(--tw-gradient-via-position), var(--tw-gradient-to) var(--tw-gradient-to-position);
+    --tw-gradient-stops: var(--tw-gradient-via-stops);
+  }
+  html.dark .to-white {
+    --tw-gradient-to: #171B22;
+    --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
+  }
+  html.dark .from-\[\#F4F4F0\] {
+    --tw-gradient-from: #232A36;
+  }
+  html.dark .to-\[\#E6E6E0\] {
+    --tw-gradient-to: #1B212B;
+  }
+
+  /* Keep dark charcoal buttons/banners dark so white text always pops cleanly */
+  html.dark .bg-nuesa-charcoal,
+  html.dark .bg-\[\#242424\] {
+    background-color: #2A3240;
+  }
+  html.dark .bg-\[\#242424\]\/75 {
+    background-color: rgba(42, 50, 64, 0.8);
+  }
+  html.dark .hover\:bg-black:hover,
+  html.dark .hover\:bg-\[\#3A3A36\]:hover {
+    background-color: #374151;
+  }
+
+  /* Page canvas & soft neutral surfaces */
+  html.dark .bg-\[\#F7F7F5\],
+  html.dark .bg-\[\#FAF9F6\],
+  html.dark .bg-\[\#FAFAF8\],
+  html.dark .bg-\[\#F8F8F6\],
+  html.dark .bg-\[\#F8F8F5\],
+  html.dark .bg-\[\#F6F6F3\],
+  html.dark .bg-\[\#F5F5F2\],
+  html.dark .bg-\[\#F5F4F0\],
+  html.dark .bg-\[\#F4F3EF\],
+  html.dark .bg-nuesa-cream\/80 {
+    background-color: #11151C;
+  }
+
+  /* Subtle nested surfaces, tracks, and chips */
+  html.dark .bg-\[\#F4F4F1\],
+  html.dark .bg-\[\#F4F4F0\],
+  html.dark .bg-\[\#F2F2EE\],
+  html.dark .bg-\[\#F0F0EC\],
+  html.dark .bg-\[\#EFEFEA\],
+  html.dark .bg-\[\#EEEEE9\],
+  html.dark .bg-\[\#ECECE8\],
+  html.dark .bg-\[\#EAEAE5\],
+  html.dark .bg-\[\#EAEAE4\],
+  html.dark .bg-\[\#E5E5E2\],
+  html.dark .bg-\[\#F3F4F6\],
+  html.dark .bg-\[\#F9FAFB\],
+  html.dark .bg-\[\#F1F5F9\],
+  html.dark .bg-\[\#F8FAFC\],
+  html.dark .bg-slate-50,
+  html.dark .bg-slate-100,
+  html.dark .bg-gray-50,
+  html.dark .bg-gray-100 {
+    background-color: #1F2530;
+  }
+
+  /* Semantic soft status tints tuned for dark mode */
+  html.dark .bg-\[\#F0FDF4\],
+  html.dark .bg-\[\#EEF8F0\],
+  html.dark .bg-\[\#ECFDF5\],
+  html.dark .bg-nuesa-green-tint,
+  html.dark .bg-nuesa-green-tint\/70,
+  html.dark .bg-emerald-50,
+  html.dark .bg-green-50 {
+    background-color: rgba(37, 169, 55, 0.16);
+  }
+  html.dark .bg-\[\#FEF2F2\],
+  html.dark .bg-\[\#FEE2E2\],
+  html.dark .bg-red-50,
+  html.dark .bg-rose-50 {
+    background-color: rgba(239, 68, 68, 0.17);
+  }
+  html.dark .bg-\[\#FFF7ED\],
+  html.dark .bg-\[\#FFF7F2\],
+  html.dark .bg-\[\#FFF8F4\],
+  html.dark .bg-\[\#FDF2EA\],
+  html.dark .bg-\[\#FDF2EA\]\/55,
+  html.dark .bg-\[\#FDF2EA\]\/65,
+  html.dark .bg-\[\#FFEDD5\],
+  html.dark .bg-nuesa-orange-tint,
+  html.dark .bg-orange-50 {
+    background-color: rgba(231, 116, 43, 0.16);
+  }
+  html.dark .bg-\[\#FFFBEB\],
+  html.dark .bg-\[\#FFFBEB\]\/40,
+  html.dark .bg-\[\#FEF3C7\],
+  html.dark .bg-amber-50,
+  html.dark .bg-yellow-50 {
+    background-color: rgba(245, 158, 11, 0.16);
+  }
+  html.dark .bg-\[\#EFF6FF\],
+  html.dark .bg-blue-50,
+  html.dark .bg-sky-50 {
+    background-color: rgba(59, 130, 246, 0.17);
+  }
+
+  /* Hover surface overrides */
+  html.dark .hover\:bg-white:hover {
+    background-color: #232A36;
+  }
+  html.dark .hover\:bg-\[\#F7F7F5\]:hover,
+  html.dark .hover\:bg-\[\#F7F7F5\]\/60:hover,
+  html.dark .hover\:bg-\[\#FAF9F6\]:hover,
+  html.dark .hover\:bg-\[\#FAFAF8\]:hover,
+  html.dark .hover\:bg-\[\#F4F4F1\]:hover,
+  html.dark .hover\:bg-\[\#F2F2EE\]:hover,
+  html.dark .hover\:bg-\[\#EFEFED\]:hover,
+  html.dark .hover\:bg-\[\#EEEEE9\]:hover,
+  html.dark .hover\:bg-\[\#EAEAE5\]:hover,
+  html.dark .hover\:bg-\[\#EAEAE4\]:hover,
+  html.dark .hover\:bg-nuesa-cream:hover,
+  html.dark .hover\:bg-nuesa-cream\/60:hover,
+  html.dark .hover\:bg-slate-50:hover,
+  html.dark .hover\:bg-gray-50:hover {
+    background-color: #28303E;
+  }
+  html.dark .hover\:bg-\[\#EEF8F0\]:hover,
+  html.dark .hover\:bg-\[\#DCF1E1\]:hover {
+    background-color: rgba(37, 169, 55, 0.24);
+  }
+  html.dark .hover\:bg-\[\#FEE2E2\]:hover {
+    background-color: rgba(239, 68, 68, 0.26);
+  }
+
+  /* Disabled button surfaces stay legible */
+  html.dark .disabled\:bg-\[\#E5E5E2\]:disabled {
+    background-color: #252C38;
+  }
+  html.dark .disabled\:text-\[\#5C5C58\]:disabled {
+    color: #9CA5B7;
+  }
+
+  /* Primary & secondary ink overrides — crisp, high-contrast legibility everywhere */
+  html.dark .text-\[\#1A1A18\],
+  html.dark .text-\[\#242424\],
+  html.dark .text-\[\#111111\],
+  html.dark .text-\[\#1F2937\],
+  html.dark .text-\[\#0F172A\],
+  html.dark .text-slate-900,
+  html.dark .text-slate-800,
+  html.dark .text-gray-900,
+  html.dark .text-gray-800 {
+    color: #F3F4F6;
+  }
+  html.dark .text-\[\#3A3A36\],
+  html.dark .text-\[\#4A4A46\],
+  html.dark .text-\[\#4B5563\],
+  html.dark .text-slate-700,
+  html.dark .text-gray-700 {
+    color: #E2E6EE;
+  }
+  html.dark .text-\[\#5C5C58\],
+  html.dark .text-\[\#5C5C58\]\/60,
+  html.dark .text-\[\#6B6B66\],
+  html.dark .text-\[\#7A7A74\],
+  html.dark .text-\[\#6B7280\],
+  html.dark .text-\[\#64748B\],
+  html.dark .text-slate-600,
+  html.dark .text-slate-500,
+  html.dark .text-gray-600,
+  html.dark .text-gray-500 {
+    color: #B8BFCC;
+  }
+  html.dark .hover\:text-\[\#242424\]:hover,
+  html.dark .hover\:text-nuesa-charcoal:hover {
+    color: #FFFFFF;
+  }
+
+  /* Bright, accessible semantic & brand accent inks on dark surfaces */
+  html.dark .text-\[\#1E822C\],
+  html.dark .text-\[\#166534\],
+  html.dark .text-emerald-700,
+  html.dark .text-green-700 {
+    color: #6EE787;
+  }
+  html.dark .text-\[\#25A937\],
+  html.dark .text-nuesa-green {
+    color: #4ADE80;
+  }
+  html.dark .text-\[\#B91C1C\],
+  html.dark .text-\[\#991B1B\],
+  html.dark .text-\[\#7F1D1D\],
+  html.dark .text-red-700 {
+    color: #FCA5A5;
+  }
+  html.dark .hover\:text-\[\#B91C1C\]:hover {
+    color: #FECACA;
+  }
+  html.dark .text-\[\#E7742B\],
+  html.dark .text-nuesa-orange {
+    color: #FB923C;
+  }
+  html.dark .text-\[\#9A3412\],
+  html.dark .text-\[\#C2410C\],
+  html.dark .text-\[\#C25A19\],
+  html.dark .text-\[\#C85A17\] {
+    color: #FDBA74;
+  }
+  html.dark .hover\:text-\[\#CF621E\]:hover,
+  html.dark .hover\:text-nuesa-orange-hover:hover {
+    color: #FDBA74;
+  }
+  html.dark .text-\[\#92400E\],
+  html.dark .text-\[\#B45309\],
+  html.dark .text-\[\#D97706\],
+  html.dark .text-amber-700 {
+    color: #FCD34D;
+  }
+  html.dark .text-\[\#1D4ED8\],
+  html.dark .text-\[\#2563EB\],
+  html.dark .text-blue-700 {
+    color: #93C5FD;
+  }
+  html.dark .text-\[\#0284C7\] {
+    color: #7DD3FC;
+  }
+
+  /* Dark form inputs & controls */
+  html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]):not(.bg-transparent),
+  html.dark select,
+  html.dark textarea {
+    background-color: #202632;
+    color: #F3F4F6;
+  }
+  html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]):not(.bg-transparent)::placeholder,
+  html.dark textarea::placeholder {
+    color: #949DB0;
+  }
+  html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]):not(.bg-transparent):focus,
+  html.dark select:focus,
+  html.dark textarea:focus {
+    background-color: #28303F;
+  }
+
+  /* Divide helpers in dark mode */
+  html.dark .divide-y > :not(:first-child) {
+    border-color: transparent;
+  }
 }
 
 .tabular-nums {

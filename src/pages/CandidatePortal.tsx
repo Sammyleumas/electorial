@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CandidatePortrait, NuesaLogo, StatusText } from '../components/Brand.tsx';
+import { ThemeToggle } from '../components/ThemeToggle.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch, formatDateTime } from '../lib/api.ts';
 import {
@@ -643,6 +644,7 @@ export function CandidatePortal({
             </span>
           </div>
           <div className="flex items-center gap-3 shrink-0">
+            <ThemeToggle />
             <span className="hidden md:inline text-xs text-[#5C5C58]">
               {activeElection.academicSession} ·{' '}
               <StatusText

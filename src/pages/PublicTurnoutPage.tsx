@@ -207,7 +207,7 @@ export function PublicTurnoutPage({ elections, sessionUser, onNavigate }: Public
                 </div>
               </StaggerItem>
               <StaggerItem>
-                <div className="editorial-card p-5 sm:p-6 space-y-1 h-full bg-gradient-to-br from-white to-nuesa-green-tint/50">
+                <div className="editorial-card p-5 sm:p-6 space-y-1 h-full bg-gradient-to-br from-white to-nuesa-green-tint/50 dark:from-[#171B22] dark:to-[#13261B]">
                   <p className="text-xs text-nuesa-muted">Ballots Cast</p>
                   <p className="font-mono text-3xl font-bold text-[#1E822C] tabular-nums">
                     {report.totals.votedCount}
@@ -216,7 +216,7 @@ export function PublicTurnoutPage({ elections, sessionUser, onNavigate }: Public
                 </div>
               </StaggerItem>
               <StaggerItem>
-                <div className="editorial-card p-5 sm:p-6 space-y-1 h-full bg-gradient-to-br from-white to-nuesa-orange-tint/60">
+                <div className="editorial-card p-5 sm:p-6 space-y-1 h-full bg-gradient-to-br from-white to-nuesa-orange-tint/60 dark:from-[#171B22] dark:to-[#2B1F16]">
                   <p className="text-xs text-nuesa-muted">Overall Turnout</p>
                   <p className="font-mono text-3xl font-bold text-nuesa-orange tabular-nums">
                     {report.totals.turnoutPct.toFixed(1)}%

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CandidatePortrait, NuesaLogo } from '../components/Brand.tsx';
+import { ThemeToggle } from '../components/ThemeToggle.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch, formatDateTime } from '../lib/api.ts';
 import {
@@ -203,6 +204,7 @@ export function VotingPortalPage({ user, onLogout, onNavigate }: VotingPortalPag
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            <ThemeToggle />
             <button
               type="button"
               onClick={() => onNavigate({ page: 'portal-student' })}

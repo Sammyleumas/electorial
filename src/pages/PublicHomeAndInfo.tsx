@@ -287,12 +287,12 @@ export function HomePage({
 
           <StaggerGroup className="mt-12 grid grid-cols-1 md:grid-cols-12 gap-5">
             <StaggerItem className="md:col-span-7">
-              <div className="editorial-card editorial-card-interactive p-7 sm:p-8 h-full flex flex-col justify-between bg-gradient-to-br from-white via-white to-nuesa-orange-tint/45">
+              <div className="editorial-card editorial-card-interactive p-7 sm:p-8 h-full flex flex-col justify-between bg-gradient-to-br from-white via-white to-nuesa-orange-tint/45 dark:from-[#171B22] dark:via-[#171B22] dark:to-[#2B1F16]">
                 <div>
-                  <span className="font-mono text-xs font-semibold tracking-wider text-nuesa-orange tabular-nums">
+                  <span className="font-mono text-xs font-semibold tracking-wider text-nuesa-orange dark:text-[#FB923C] tabular-nums">
                     01 / OPEN ACCESS
                   </span>
-                  <h3 className="mt-3 text-xl sm:text-2xl font-bold tracking-[-0.02em] text-nuesa-charcoal">
+                  <h3 className="mt-3 text-xl sm:text-2xl font-bold tracking-[-0.02em] text-nuesa-charcoal dark:text-[#F3F4F6]">
                     Review Cleared Candidates
                   </h3>
                   <p className="mt-2.5 text-sm sm:text-base text-nuesa-muted leading-relaxed max-w-lg">
@@ -355,12 +355,12 @@ export function HomePage({
             </StaggerItem>
 
             <StaggerItem className="md:col-span-7">
-              <div className="editorial-card editorial-card-interactive p-7 sm:p-8 h-full flex flex-col justify-between bg-gradient-to-br from-white via-white to-nuesa-green-tint/55">
+              <div className="editorial-card editorial-card-interactive p-7 sm:p-8 h-full flex flex-col justify-between bg-gradient-to-br from-white via-white to-nuesa-green-tint/55 dark:from-[#171B22] dark:via-[#171B22] dark:to-[#13261B]">
                 <div>
-                  <span className="font-mono text-xs font-semibold tracking-wider text-nuesa-green tabular-nums">
+                  <span className="font-mono text-xs font-semibold tracking-wider text-nuesa-green dark:text-[#4ADE80] tabular-nums">
                     04 / SECRET BALLOT
                   </span>
-                  <h3 className="mt-3 text-xl sm:text-2xl font-bold tracking-[-0.02em] text-nuesa-charcoal">
+                  <h3 className="mt-3 text-xl sm:text-2xl font-bold tracking-[-0.02em] text-nuesa-charcoal dark:text-[#F3F4F6]">
                     Cast Anonymous Ballot
                   </h3>
                   <p className="mt-2.5 text-sm sm:text-base text-nuesa-muted leading-relaxed max-w-lg">

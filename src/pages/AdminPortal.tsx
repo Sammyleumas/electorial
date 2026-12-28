@@ -36,6 +36,7 @@ import { NuesaLogo, StatusText } from '../components/Brand.tsx';
 import { ElectionReportsModule } from '../components/ElectionReportsModule.tsx';
 import { LiveResultsBarGraphs } from '../components/LiveResultsBarGraphs.tsx';
 import { NotificationBell } from '../components/NotificationBell.tsx';
+import { ThemeToggle } from '../components/ThemeToggle.tsx';
 import { OfficialResultCertificate } from '../components/OfficialResultCertificate.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { apiFetch, downloadAuthenticatedCsv, formatDateTime } from '../lib/api.ts';
@@ -587,6 +588,7 @@ export function AdminPortal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <ThemeToggle />
             <NotificationBell onNavigate={onNavigate} />
             {dashboard && (
               <select

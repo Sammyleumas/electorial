@@ -15,6 +15,7 @@ import { NuesaLogo } from '../components/Brand.tsx';
 import { NotificationBell } from '../components/NotificationBell.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
 import { RegistrationCountdown } from '../components/RegistrationCountdown.tsx';
+import { ThemeToggle } from '../components/ThemeToggle.tsx';
 import { apiFetch } from '../lib/api.ts';
 import type {
   AuthSessionUser,
@@ -163,6 +164,7 @@ export function StudentPortal({ user, onLogout, onNavigate }: Props) {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <ThemeToggle />
             <NotificationBell onNavigate={onNavigate} />
             <button
               type="button"
