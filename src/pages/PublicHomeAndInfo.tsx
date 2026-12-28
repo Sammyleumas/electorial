@@ -81,15 +81,11 @@ export function HomePage({
           facultyName={overview.faculty.name}
           tagline={overview.faculty.tagline}
         >
-          <div className="max-w-2xl space-y-5 sm:space-y-6">
+          <div className="max-w-xl space-y-4 sm:space-y-5">
             <HeroEntrance delay={0} y={10}>
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-white/80">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-white/85">
                 <span className="font-semibold text-white">
                   NUESA Faculty of Engineering
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
-                  {active?.academicSession ?? '2025/2026'} Session
                 </span>
                 {active && (
                   <>
@@ -109,26 +105,18 @@ export function HomePage({
             </HeroEntrance>
 
             <HeroEntrance delay={0.07} y={18}>
-              <h1 className="font-display text-[clamp(2.2rem,4.4vw,3.75rem)] font-bold tracking-[-0.03em] text-white leading-[1.06]">
-                Transparent electronic elections for every engineering student.
+              <h1 className="font-display text-[clamp(2.25rem,4.5vw,3.75rem)] font-bold tracking-[-0.03em] text-white leading-[1.06]">
+                Your Voice. Your Vote.
               </h1>
             </HeroEntrance>
 
             <HeroEntrance delay={0.14} y={16}>
-              <p className="text-base sm:text-[17px] text-white/85 leading-relaxed max-w-xl">
-                DEPT-VOTE manages candidate screening, official register verification,
-                administrator-controlled student approval, anonymous balloting, and audited result
-                publication across all six participating departments.
+              <p className="text-base sm:text-lg text-white/85 leading-relaxed">
+                Verified, anonymous elections across six departments.
               </p>
             </HeroEntrance>
 
-            <HeroEntrance delay={0.19} y={12}>
-              <p className="text-sm text-[#FDBA74] font-medium">
-                {overview.faculty.tagline}
-              </p>
-            </HeroEntrance>
-
-            <HeroEntrance delay={0.24} y={14}>
+            <HeroEntrance delay={0.2} y={14}>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
                   type="button"
