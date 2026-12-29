@@ -239,6 +239,15 @@ export const candidateReviewSchema = z.object({
   overrideLock: z.boolean().default(false),
 });
 
+export const candidateDeleteSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(6, 'Provide a written reason (at least 6 characters) to delete this candidate application.')
+    .max(800),
+  overrideLock: z.boolean().default(false),
+});
+
 export const candidateInternalNoteSchema = z.object({
   note: z.string().trim().min(3, 'Enter an internal note (min 3 characters).').max(1200),
 });

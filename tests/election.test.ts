@@ -2975,5 +2975,62 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       engine.getPublicCandidates({ electionId: 'elec_2026' }).some((c) => c.id === target.publishedCandidateId)
     ).toBe(false);
   });
+
+  it('42. allows authorized admin to delete candidate applications with a mandatory reason, enforces lock override & vote protection, and logs audit entry', async () => {
+    const { engine, chair, regOfficer } = setupClaimedEngine();
+    const apps = engine.getAdminApplications(chair, 'elec_2026');
+    const target = apps.find((a) => a.status === 'approved')!;
+    expect(target).toBeTruthy();
+
+    // Unauthorized role cannot delete
+    await expect(
+      engine.deleteCandidateApplication(regOfficer, target.id, {
+        reason: 'Unauthorized removal attempt',
+        overrideLock: false,
+      })
+    ).rejects.toMatchObject({ statusCode: 403 });
+
+    // Short reason rejected
+    await expect(
+      engine.deleteCandidateApplication(chair, target.id, {
+        reason: 'bad',
+        overrideLock: false,
+      })
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    // Locked list blocks delete without overrideLock (403) and with short reason (400)
+    engine.setCandidateListLocked(chair, 'elec_2026', true, 'Locked for test');
+    await expect(
+      engine.deleteCandidateApplication(chair, target.id, {
+        reason: 'Duplicate demo nomination entry',
+        overrideLock: false,
+      })
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      engine.deleteCandidateApplication(chair, target.id, {
+        reason: 'Too short',
+        overrideLock: true,
+      })
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    // Valid post-lock delete succeeds and removes from admin queue & public directory
+    const result = await engine.deleteCandidateApplication(chair, target.id, {
+      reason: 'Demo test candidate removed before voting',
+      overrideLock: true,
+    });
+    expect(result.deleted).toBe(true);
+    expect(result.applicationId).toBe(target.id);
+    expect(engine.getAdminApplications(chair, 'elec_2026').some((a) => a.id === target.id)).toBe(false);
+    expect(
+      engine.getPublicCandidates({ electionId: 'elec_2026' }).some((c) => c.id === target.publishedCandidateId)
+    ).toBe(false);
+
+    // Audit log preserves the written reason and candidate details
+    const auditLogs = engine.getAdminAuditLogs(chair);
+    const delAudit = auditLogs.find((l) => l.action === 'candidate.post_lock_application_deleted');
+    expect(delAudit).toBeTruthy();
+    expect(delAudit?.details).toContain('Demo test candidate removed before voting');
+    expect(delAudit?.details).toContain(target.applicationReference);
+  });
 });
 

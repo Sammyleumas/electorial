@@ -4730,6 +4730,123 @@ export class ElectionEngine {
     return this.projectApplicationForAdmin(app, true);
   }
 
+  async deleteCandidateApplication(
+    actor: AuthSessionUser,
+    applicationId: string,
+    input: { reason: string; overrideLock: boolean }
+  ): Promise<{
+    deleted: true;
+    applicationId: string;
+    applicationReference: string;
+    fullName: string;
+    positionTitle: string;
+    reason: string;
+  }> {
+    this.assertAdminPerm(actor, 'review_candidates');
+    const appIdx = this.applications.findIndex((a) => a.id === applicationId);
+    if (appIdx === -1) throw new DomainError('Candidate application not found.', 404);
+    const app = this.applications[appIdx];
+
+    if (actor.departmentId && app.departmentId !== actor.departmentId) {
+      throw new DomainError('Forbidden: application belongs to a department outside your role scope.', 403);
+    }
+
+    const cleanReason = sanitizePlainText(input.reason, 800);
+    if (cleanReason.length < 6) {
+      throw new DomainError(
+        'Provide a clear written reason (minimum 6 characters) to delete a candidate application.',
+        400
+      );
+    }
+
+    const election = this.elections.find((e) => e.id === app.electionId)!;
+    if (election.candidateListLocked) {
+      if (!input.overrideLock || !hasPermission(actor.role, 'override_locked_candidates')) {
+        throw new DomainError(
+          'Candidate list is locked. Post-lock deletion requires Election Chairperson or Super Admin override approval and a written reason (at least 10 characters).',
+          403
+        );
+      }
+      if (cleanReason.length < 10) {
+        throw new DomainError(
+          'Provide a documented reason (minimum 10 characters) for deleting a candidate application after locking.',
+          400
+        );
+      }
+    }
+
+    const cand = this.candidates.find((c) => c.applicationId === app.id);
+    if (cand) {
+      const hasLocalVotes = this.ballotSelections.some((s) => s.candidateId === cand.id);
+      if (hasLocalVotes) {
+        throw new DomainError(
+          'Cannot delete a candidate application that already has recorded votes. Use Disqualify instead to preserve ballot integrity.',
+          409
+        );
+      }
+      if (this.normalizedVotingStore?.getElectionTally) {
+        const tally = await this.normalizedVotingStore.getElectionTally(app.electionId);
+        const hasRemoteVotes = tally.some(
+          (row) => row.candidateId === cand.id && row.selectionCount > 0
+        );
+        if (hasRemoteVotes) {
+          throw new DomainError(
+            'Cannot delete a candidate application that already has recorded votes. Use Disqualify instead to preserve ballot integrity.',
+            409
+          );
+        }
+      }
+    }
+
+    const wasPublished = Boolean(cand?.isPublished || app.isPublished);
+    const prevStatus = app.status;
+
+    // Remove application, published candidate entry, revisions, and review records
+    this.applications.splice(appIdx, 1);
+    this.candidates = this.candidates.filter((c) => c.applicationId !== app.id);
+    this.applicationRevisions = this.applicationRevisions.filter((r) => r.applicationId !== app.id);
+    this.reviewRecords = this.reviewRecords.filter((r) => r.applicationId !== app.id);
+
+    // Keep ballotOrder contiguous for remaining candidates in the same position
+    const posCands = this.candidates
+      .filter((c) => c.electionId === app.electionId && c.positionId === app.positionId)
+      .sort((a, b) => a.ballotOrder - b.ballotOrder);
+    posCands.forEach((c, idx) => {
+      c.ballotOrder = idx + 1;
+    });
+
+    this.recordAudit({
+      electionId: app.electionId,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: election.candidateListLocked
+        ? 'candidate.post_lock_application_deleted'
+        : 'candidate.application_deleted',
+      targetType: 'candidate_application',
+      targetId: app.id,
+      details: `Deleted ${app.applicationReference} · ${app.fullName} (${app.matricNumber}, ${app.positionTitle}, previous status: ${prevStatus}${wasPublished ? ', was published' : ''}). Reason: ${cleanReason}`,
+    });
+
+    await this.dispatchNotification({
+      eventType: 'candidate_application_deleted',
+      recipientLabel: app.matricNumber,
+      email: app.email,
+      phone: app.phone,
+      title: 'Candidate Application Deleted',
+      body: `Your candidate application (${app.applicationReference}) for ${app.positionTitle} has been deleted by the Election Committee. Reason: ${cleanReason}`,
+    });
+
+    this.schedulePersist();
+    return {
+      deleted: true,
+      applicationId: app.id,
+      applicationReference: app.applicationReference,
+      fullName: app.fullName,
+      positionTitle: app.positionTitle,
+      reason: cleanReason,
+    };
+  }
+
   /** Separate official publication operation (approved candidate -> publicly visible in Phase 2 directory). */
   async publishCandidateApplication(
     actor: AuthSessionUser,

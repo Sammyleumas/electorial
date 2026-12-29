@@ -54,6 +54,7 @@ import {
   ballotSubmitSchema,
   candidateApplicationSchema,
   candidateBulkPublishSchema,
+  candidateDeleteSchema,
   candidateEligibilitySchema,
   candidateFlagCompletenessSchema,
   candidateInternalNoteSchema,
@@ -1455,6 +1456,27 @@ export function createApp() {
         parsed.data
       );
       res.json({ application });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.delete('/api/admin/applications/:id', requireAuth(['admin']), async (req: AuthedRequest, res) => {
+    try {
+      const parsed = candidateDeleteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message ?? 'A valid written reason is required to delete this application.',
+        });
+        return;
+      }
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const result = await electionEngine.deleteCandidateApplication(
+        req.sessionUser!,
+        id,
+        parsed.data
+      );
+      res.json(result);
     } catch (err) {
       handleError(res, err);
     }

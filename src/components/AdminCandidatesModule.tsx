@@ -8,6 +8,7 @@ import {
   Lock,
   MessageSquareLock,
   Search,
+  Trash2,
   Unlock,
   X,
 } from 'lucide-react';
@@ -107,6 +108,12 @@ export function AdminCandidatesModule({
   const [submitting, setSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [modalNotice, setModalNotice] = useState<string | null>(null);
+
+  // Delete application modal
+  const [deleteTarget, setDeleteTarget] = useState<CandidateApplication | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteOverrideLock, setDeleteOverrideLock] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Publication & Lock preview
   const [lockPreview, setLockPreview] = useState<CandidateLockPreview | null>(null);
@@ -265,6 +272,90 @@ export function AdminCandidatesModule({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Review action failed.';
       setModalError(msg);
+      onError(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openDeleteModal = (app: CandidateApplication, prefillReason = '') => {
+    setDeleteTarget(app);
+    setDeleteReason(prefillReason.trim());
+    setDeleteOverrideLock(false);
+    setDeleteError(null);
+  };
+
+  const executeDeleteApplication = async () => {
+    if (!deleteTarget) return;
+    setDeleteError(null);
+    onError('');
+
+    const cleanReason = deleteReason.trim();
+    if (election.candidateListLocked) {
+      if (!can('override_locked_candidates')) {
+        const msg =
+          'Candidate list is locked. Post-lock deletion requires Election Chairperson or Super Admin override approval.';
+        setDeleteError(msg);
+        onError(msg);
+        return;
+      }
+      if (!deleteOverrideLock) {
+        const msg =
+          'The candidate list is locked. Check "Authorize Chairperson post-lock override" and enter a reason (at least 10 characters) to delete this application.';
+        setDeleteError(msg);
+        onError(msg);
+        return;
+      }
+      if (cleanReason.length < 10) {
+        const msg =
+          'Provide a written reason (minimum 10 characters) for deleting a candidate application after locking.';
+        setDeleteError(msg);
+        onError(msg);
+        return;
+      }
+    } else if (cleanReason.length < 6) {
+      const msg = 'Provide a clear written reason (minimum 6 characters) to delete this candidate application.';
+      setDeleteError(msg);
+      onError(msg);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{
+        deleted: true;
+        applicationId: string;
+        applicationReference: string;
+        fullName: string;
+        positionTitle: string;
+        reason: string;
+      }>(`/api/admin/applications/${encodeURIComponent(deleteTarget.id)}`, {
+        method: 'DELETE',
+        body: {
+          reason: cleanReason,
+          overrideLock: deleteOverrideLock,
+        },
+      });
+      if (detailApp?.id === deleteTarget.id) {
+        setDetailApp(null);
+        setPendingConfirm(null);
+        setFeedbackText('');
+        setInternalNoteText('');
+        setOverrideLock(false);
+        setModalError(null);
+        setModalNotice(null);
+      }
+      setDeleteTarget(null);
+      setDeleteReason('');
+      setDeleteOverrideLock(false);
+      setDeleteError(null);
+      onFlash(
+        `Deleted application ${res.applicationReference} for ${res.fullName} (${res.positionTitle}). Reason recorded in audit trail.`
+      );
+      await Promise.all([loadQueue(), loadLockPreview(), onRefreshDashboard()]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to delete candidate application.';
+      setDeleteError(msg);
       onError(msg);
     } finally {
       setSubmitting(false);
@@ -610,13 +701,26 @@ export function AdminCandidatesModule({
                         )}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openDetail(app.id)}
-                          className="px-3 py-1.5 text-xs font-semibold text-[#242424] border border-[#E5E5E2] hover:border-[#242424] rounded-md cursor-pointer"
-                        >
-                          Review
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openDetail(app.id)}
+                            className="px-3 py-1.5 text-xs font-semibold text-[#242424] border border-[#E5E5E2] hover:border-[#242424] rounded-md cursor-pointer"
+                          >
+                            Review
+                          </button>
+                          {can('review_candidates') && (
+                            <button
+                              type="button"
+                              onClick={() => openDeleteModal(app)}
+                              title="Delete candidate application"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#B91C1C] border border-[#B91C1C]/35 hover:bg-[#FEF2F2] rounded-md cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1268,6 +1372,15 @@ export function AdminCandidatesModule({
                         >
                           Disqualify
                         </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => openDeleteModal(detailApp, feedbackText)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-[#B91C1C] border border-[#B91C1C]/45 bg-[#FEF2F2] hover:bg-[#FEE2E2] disabled:opacity-60 rounded-md cursor-pointer sm:ml-auto"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete Application
+                        </button>
                       </div>
                     )}
                   </div>
@@ -1380,6 +1493,134 @@ export function AdminCandidatesModule({
                 className="px-4 py-2 text-xs font-semibold text-white bg-[#242424] rounded-md cursor-pointer"
               >
                 {submitting ? 'Locking…' : 'Confirm Lock & Snapshot'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Candidate Application Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[60] bg-black/55 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white border border-[#E5E5E2] rounded-lg max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="font-mono text-[11px] text-[#B91C1C] font-semibold uppercase">
+                  Permanent Deletion · Audit Logged
+                </p>
+                <h2 className="text-base font-bold text-[#242424] mt-0.5">
+                  Delete Candidate Application?
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close delete dialog"
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError(null);
+                }}
+                className="p-1 text-[#5C5C58] hover:text-[#242424] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-xs space-y-0.5">
+              <p className="font-semibold text-[#242424]">
+                {deleteTarget.fullName} — {deleteTarget.positionTitle}
+              </p>
+              <p className="font-mono text-[#5C5C58]">
+                {deleteTarget.matricNumber} · {deleteTarget.applicationReference}
+              </p>
+              <p className="text-[#5C5C58]">
+                Current status:{' '}
+                <strong className="capitalize">{deleteTarget.status.replace(/_/g, ' ')}</strong>
+                {deleteTarget.isPublished ? ' (Currently published publicly)' : ''}
+              </p>
+            </div>
+
+            <p className="text-xs text-[#5C5C58]">
+              This permanently removes the candidate application and removes them from the public Candidates Directory if published. Your written reason will be saved in the audit log and sent to the applicant.
+            </p>
+
+            {election.candidateListLocked && (
+              can('override_locked_candidates') ? (
+                <label className="flex items-start gap-2.5 p-3 bg-[#FFFBEB] border border-[#D97706]/50 rounded-md text-xs text-[#92400E] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={deleteOverrideLock}
+                    onChange={(e) => {
+                      setDeleteOverrideLock(e.target.checked);
+                      if (e.target.checked) setDeleteError(null);
+                    }}
+                    className="mt-0.5 accent-[#E7742B] cursor-pointer"
+                  />
+                  <span>
+                    <strong>Candidate list is locked.</strong> Check to authorize Chairperson post-lock override (requires a written reason of at least 10 characters).
+                  </span>
+                </label>
+              ) : (
+                <div className="p-3 bg-[#FEF2F2] border border-[#B91C1C]/35 rounded-md text-xs text-[#991B1B]">
+                  <strong>Candidate list is locked.</strong> Only the Election Chairperson or Super Admin can delete candidate applications after locking.
+                </div>
+              )
+            )}
+
+            <div>
+              <label className="block text-xs font-medium text-[#242424] mb-1">
+                Reason for Deletion <span className="text-[#B91C1C]">*</span>
+              </label>
+              <textarea
+                rows={3}
+                value={deleteReason}
+                onChange={(e) => {
+                  setDeleteReason(e.target.value);
+                  if (deleteError) setDeleteError(null);
+                }}
+                placeholder={
+                  election.candidateListLocked
+                    ? 'Explain why this application is being deleted after locking (minimum 10 characters).'
+                    : 'Explain why this application is being deleted (minimum 6 characters).'
+                }
+                className="w-full px-3 py-2 text-xs border border-[#E5E5E2] rounded-md"
+              />
+              <p className="text-[11px] text-[#5C5C58] mt-1">
+                Minimum {election.candidateListLocked ? 10 : 6} characters required ({deleteReason.trim().length} entered).
+              </p>
+            </div>
+
+            {deleteError && (
+              <div
+                role="alert"
+                className="p-3 text-xs font-medium text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/40 rounded-md"
+              >
+                {deleteError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError(null);
+                }}
+                className="px-3.5 py-2 text-xs font-medium bg-white border border-[#E5E5E2] rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  submitting ||
+                  (election.candidateListLocked && !can('override_locked_candidates'))
+                }
+                onClick={() => void executeDeleteApplication()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 rounded-md cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {submitting ? 'Deleting…' : 'Delete Permanently'}
               </button>
             </div>
           </div>
