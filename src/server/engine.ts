@@ -253,9 +253,11 @@ interface ApprovedCandidateRecord {
 
 export class DomainError extends Error {
   statusCode: number;
-  constructor(message: string, statusCode = 400) {
+  retryAfterSeconds?: number;
+  constructor(message: string, statusCode = 400, retryAfterSeconds?: number) {
     super(message);
     this.statusCode = statusCode;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -2179,6 +2181,12 @@ export class ElectionEngine {
     return (tokenVersion ?? 0) === current;
   }
 
+  isStudentAccountPresent(studentId: string, accountId?: string): boolean {
+    return this.studentAccounts.some(
+      (a) => a.studentId === studentId && (!accountId || a.id === accountId)
+    );
+  }
+
   authenticateAdmin(email: string, passcode: string): AuthSessionUser {
     this.syncSuperAdminEmailFromEnv();
     const normalizedEmail = email.trim().toLowerCase();
@@ -2192,18 +2200,21 @@ export class ElectionEngine {
     const nowMs = this.now().getTime();
     const personal = this.adminCredentials.get(account.id);
     const attemptState = personal ?? this.adminBootstrapAttempts.get(account.id);
+    const LOCKOUT_MS = 5 * 60 * 1000;
     if (attemptState?.lockedUntilMs && attemptState.lockedUntilMs > nowMs) {
-      const minsLeft = Math.max(1, Math.ceil((attemptState.lockedUntilMs - nowMs) / 60_000));
+      const retryAfterSeconds = Math.max(1, Math.ceil((attemptState.lockedUntilMs - nowMs) / 1000));
+      const minsLeft = Math.max(1, Math.ceil(retryAfterSeconds / 60));
       throw new DomainError(
         `Officer account temporarily locked after repeated failed attempts. Try again in ${minsLeft} minute(s) or contact the Super Admin.`,
-        429
+        429,
+        retryAfterSeconds
       );
     }
 
     const valid = this.verifyAdminPasswordForAccount(account.id, passcode);
     if (!valid) {
       const nextAttempts = (attemptState?.failedAttempts ?? 0) + 1;
-      const lockedUntilMs = nextAttempts >= 5 ? nowMs + 15 * 60 * 1000 : null;
+      const lockedUntilMs = nextAttempts >= 5 ? nowMs + LOCKOUT_MS : null;
       if (personal) {
         personal.failedAttempts = nextAttempts;
         personal.lockedUntilMs = lockedUntilMs;
@@ -2217,13 +2228,14 @@ export class ElectionEngine {
         lockedUntilMs ? 'high' : 'warning',
         'admin_auth',
         lockedUntilMs
-          ? `Officer account ${normalizedEmail} locked for 15 minutes after 5 failed sign-in attempts.`
+          ? `Officer account ${normalizedEmail} locked for 5 minutes after 5 failed sign-in attempts.`
           : `Failed login attempt for officer ${normalizedEmail}.`
       );
       if (lockedUntilMs) {
         throw new DomainError(
-          'Too many failed sign-in attempts. Officer account locked for 15 minutes. Contact the Super Admin for a manual reset.',
-          429
+          'Too many failed sign-in attempts. Officer account locked for 5 minutes. Contact the Super Admin for a manual reset.',
+          429,
+          Math.ceil(LOCKOUT_MS / 1000)
         );
       }
       throw new DomainError('Invalid officer credentials.', 401);
@@ -7684,10 +7696,11 @@ export class ElectionEngine {
 
     const bucket = this.loginFailedBuckets.get(bucketKey);
     if (bucket?.lockedUntilMs && bucket.lockedUntilMs > nowMs) {
-      const waitSec = Math.ceil((bucket.lockedUntilMs - nowMs) / 1000);
+      const waitSec = Math.max(1, Math.ceil((bucket.lockedUntilMs - nowMs) / 1000));
       throw new DomainError(
         `Too many failed sign-in attempts. Please wait ${waitSec}s or use password recovery.`,
-        429
+        429,
+        waitSec
       );
     }
 
@@ -7709,23 +7722,39 @@ export class ElectionEngine {
     if (accountKey) {
       const acctBucket = this.loginFailedBuckets.get(accountKey);
       if (acctBucket?.lockedUntilMs && acctBucket.lockedUntilMs > nowMs) {
-        const waitSec = Math.ceil((acctBucket.lockedUntilMs - nowMs) / 1000);
+        const waitSec = Math.max(1, Math.ceil((acctBucket.lockedUntilMs - nowMs) / 1000));
         throw new DomainError(
           `Too many failed sign-in attempts. Please wait ${waitSec}s or use password recovery.`,
-          429
+          429,
+          waitSec
         );
       }
     }
 
     if (!account || !account.passwordHash || !account.passwordSalt) {
-      this.recordFailedStudentLogin(bucketKey, nowMs);
+      const lockedSec = this.recordFailedStudentLogin(bucketKey, nowMs);
+      if (lockedSec) {
+        throw new DomainError(
+          `Too many failed sign-in attempts. Please wait ${lockedSec}s or use password recovery.`,
+          429,
+          lockedSec
+        );
+      }
       throw new DomainError(GENERIC_ERR, 401);
     }
 
     const valid = verifyPasswordWithSalt(input.password, account.passwordHash, account.passwordSalt);
     if (!valid) {
-      this.recordFailedStudentLogin(bucketKey, nowMs);
-      if (accountKey) this.recordFailedStudentLogin(accountKey, nowMs);
+      const lockedSec = this.recordFailedStudentLogin(bucketKey, nowMs);
+      const acctLockedSec = accountKey ? this.recordFailedStudentLogin(accountKey, nowMs) : null;
+      const waitSec = lockedSec ?? acctLockedSec;
+      if (waitSec) {
+        throw new DomainError(
+          `Too many failed sign-in attempts. Please wait ${waitSec}s or use password recovery.`,
+          429,
+          waitSec
+        );
+      }
       throw new DomainError(GENERIC_ERR, 401);
     }
 
@@ -7766,18 +7795,21 @@ export class ElectionEngine {
     };
   }
 
-  private recordFailedStudentLogin(normEmail: string, nowMs: number): void {
+  private recordFailedStudentLogin(normEmail: string, nowMs: number): number | null {
+    const LOCKOUT_MS = 5 * 60 * 1000;
     const prev = this.loginFailedBuckets.get(normEmail) ?? { attempts: 0, lockedUntilMs: null };
     const nextAttempts = prev.attempts + 1;
-    const lockedUntilMs = nextAttempts >= 5 ? nowMs + 15 * 60 * 1000 : null;
+    const lockedUntilMs = nextAttempts >= 5 ? nowMs + LOCKOUT_MS : null;
     this.loginFailedBuckets.set(normEmail, { attempts: nextAttempts, lockedUntilMs });
     if (lockedUntilMs) {
       this.recordAlert(
         'warning',
         'student_auth_lockout',
-        `Account sign-in temporarily locked after ${nextAttempts} failed password attempts (${maskEmail(normEmail)}).`
+        `Account sign-in temporarily locked for 5 minutes after ${nextAttempts} failed password attempts (${maskEmail(normEmail)}).`
       );
+      return Math.ceil(LOCKOUT_MS / 1000);
     }
+    return null;
   }
 
   /**
@@ -8014,8 +8046,8 @@ export class ElectionEngine {
     }
 
     if (input.purpose === 'password_recovery') {
-      if (!input.newPassword || input.newPassword.length < 8) {
-        throw new DomainError('Provide a new password of at least 8 characters.', 400);
+      if (!input.newPassword || input.newPassword.length < 6) {
+        throw new DomainError('New password must be at least 6 characters long.', 400);
       }
       const { hash, salt } = hashPasswordWithSalt(input.newPassword);
       account.passwordHash = hash;
@@ -8078,29 +8110,34 @@ export class ElectionEngine {
     if (input.confirmPassword !== undefined && input.newPassword !== input.confirmPassword) {
       throw new DomainError('Passwords do not match.', 400);
     }
-    if (input.newPassword.length < 10) {
-      throw new DomainError('New password must be at least 10 characters long.', 400);
+    if (input.newPassword.length < 6) {
+      throw new DomainError('New password must be at least 6 characters long.', 400);
     }
 
     const bucketKey = `rec:${normMatric}`;
     const nowMs = this.now().getTime();
+    const RECOVERY_LOCKOUT_MS = 5 * 60 * 1000;
     const bucket = this.recoveryFailedBuckets.get(bucketKey);
     if (bucket?.lockedUntilMs && bucket.lockedUntilMs > nowMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((bucket.lockedUntilMs - nowMs) / 1000));
+      const minsLeft = Math.max(1, Math.ceil(retryAfterSeconds / 60));
       throw new DomainError(
-        'Too many failed recovery attempts. Please wait 15 minutes before trying again.',
-        429
+        `Too many failed recovery attempts. Please wait ${minsLeft} minute(s) before trying again.`,
+        429,
+        retryAfterSeconds
       );
     }
 
     const recordFailure = () => {
       const prev = this.recoveryFailedBuckets.get(bucketKey) ?? { attempts: 0, lockedUntilMs: null };
       const attempts = prev.attempts + 1;
-      const lockedUntilMs = attempts >= 5 ? nowMs + 15 * 60 * 1000 : null;
+      const lockedUntilMs = attempts >= 5 ? nowMs + RECOVERY_LOCKOUT_MS : null;
       this.recoveryFailedBuckets.set(bucketKey, { attempts, lockedUntilMs });
       if (lockedUntilMs) {
         throw new DomainError(
-          'Too many failed recovery attempts. Please wait 15 minutes before trying again.',
-          429
+          'Too many failed recovery attempts. Please wait 5 minutes before trying again.',
+          429,
+          Math.ceil(RECOVERY_LOCKOUT_MS / 1000)
         );
       }
       throw new DomainError(GENERIC_ERROR, 400);
@@ -9123,6 +9160,125 @@ export class ElectionEngine {
     }
 
     return this.buildStudentVerificationRow(student, election);
+  }
+
+  /**
+   * Deletes a student's login account so the student can re-register again.
+   *
+   * Security invariants:
+   * - Official student register record (`this.students` / `dv_students`) is NEVER deleted.
+   * - Submitted ballots and voter participation records (`this.participations` / `dv_voter_participation`)
+   *   are NEVER deleted, so re-registering cannot allow duplicate voting.
+   * - Plaintext passwords and recovery words are never logged.
+   */
+  async adminDeleteStudentAccount(
+    actor: AuthSessionUser,
+    studentId: string,
+    input: { reason: string; electionId?: string }
+  ): Promise<{
+    deleted: true;
+    studentId: string;
+    matricNumber: string;
+    hadVoted: boolean;
+    row: StudentVerificationRowView;
+  }> {
+    if (actor.kind !== 'admin' || !actor.role) {
+      throw new DomainError(
+        'Forbidden: only authorized Election Committee officers may delete student accounts.',
+        403
+      );
+    }
+    if (
+      !hasPermission(actor.role, 'approve_students') &&
+      !hasPermission(actor.role, 'suspend_student_accounts')
+    ) {
+      throw new DomainError(
+        `Forbidden: role "${actor.role}" lacks permission to delete student accounts.`,
+        403
+      );
+    }
+
+    const student = this.students.find((s) => s.id === studentId);
+    if (!student) throw new DomainError('Official student record not found.', 404);
+    if (actor.departmentId && student.departmentId !== actor.departmentId) {
+      throw new DomainError('Forbidden: student is outside your assigned department scope.', 403);
+    }
+
+    const reasonClean = (input.reason ?? '').trim();
+    if (reasonClean.length < 6) {
+      throw new DomainError(
+        'A documented audit reason (at least 6 characters) is required to delete a student account.',
+        400
+      );
+    }
+
+    const accountIdx = this.studentAccounts.findIndex((a) => a.studentId === student.id);
+    if (accountIdx === -1) {
+      throw new DomainError('This student does not have a registered account to delete.', 404);
+    }
+    const account = this.studentAccounts[accountIdx];
+    const prevStatus = account.accountStatus;
+
+    const election = this.elections.find((e) => e.id === (input.electionId || this.elections[0]?.id));
+    if (!election) throw new DomainError('Election not found.', 404);
+
+    // Remove only the login account in memory (rollback if remote delete fails).
+    this.studentAccounts.splice(accountIdx, 1);
+    if (this.normalizedVotingStore?.deleteStudentAccount) {
+      try {
+        await this.normalizedVotingStore.deleteStudentAccount(account.id, student.id);
+      } catch (err) {
+        this.studentAccounts.splice(accountIdx, 0, account);
+        if (err instanceof NormalizedStoreError) {
+          throw new DomainError(err.message, err.statusCode);
+        }
+        throw err;
+      }
+    }
+
+    // Clear any stale login/recovery lockouts so the student can immediately re-register and sign in.
+    const normMatric = normalizeMatricNumber(student.matricNumber);
+    this.loginFailedBuckets.delete(normMatric);
+    this.loginFailedBuckets.delete(`acct:${account.id}`);
+    if (account.email) this.loginFailedBuckets.delete(account.email.toLowerCase());
+    this.recoveryFailedBuckets.delete(`rec:${normMatric}`);
+
+    const hadVoted = this.participations.some(
+      (p) => p.electionId === election.id && p.studentId === student.id
+    );
+
+    this.appendApprovalHistory({
+      studentAccountId: account.id,
+      student,
+      officerId: actor.id,
+      officerName: actor.fullName,
+      officerRole: actor.role,
+      action: 'deleted',
+      previousStatus: prevStatus,
+      newStatus: 'unregistered',
+      reason: reasonClean,
+    });
+
+    this.recordAudit({
+      electionId: election.id,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role,
+      action: 'student_account.deleted',
+      targetType: 'student_account',
+      targetId: account.id,
+      details: `${student.matricNumber}: login account deleted (${prevStatus} -> unregistered) so student can re-register. Register record preserved. Prior vote preserved: ${hadVoted ? 'yes' : 'no'}. Reason: ${reasonClean}`,
+    });
+
+    this.schedulePersist();
+
+    return {
+      deleted: true,
+      studentId: student.id,
+      matricNumber: student.matricNumber,
+      hadVoted,
+      row: this.buildStudentVerificationRow(student, election),
+    };
   }
 
   private syncAccreditationAndEligibilityOnApproval(

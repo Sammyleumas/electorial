@@ -134,6 +134,7 @@ export interface NormalizedVotingBackend {
     rows: NormalizedStudentRow[]
   ): Promise<{ inserted: number; skipped: number }>;
   upsertStudentAccounts(rows: NormalizedStudentAccountRow[]): Promise<void>;
+  deleteStudentAccount?(accountId: string, studentId: string): Promise<void>;
   upsertEligibilities(rows: NormalizedEligibilityRow[]): Promise<void>;
   saveBallotAuthorization(input: {
     tokenHash: string;
@@ -488,6 +489,31 @@ export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
     }
   }
 
+  async deleteStudentAccount(accountId: string, studentId: string): Promise<void> {
+    const client = getSupabaseAdminClient();
+    if (!client) return;
+    const { error } = await client
+      .from('dv_student_accounts')
+      .delete()
+      .eq('student_id', studentId);
+    if (error) {
+      if (isSchemaMissingError(error)) {
+        this.schemaAvailable = false;
+        return;
+      }
+      throw mapRpcError(error);
+    }
+    if (accountId) {
+      const { error: idErr } = await client
+        .from('dv_student_accounts')
+        .delete()
+        .eq('id', accountId);
+      if (idErr && !isSchemaMissingError(idErr)) {
+        throw mapRpcError(idErr);
+      }
+    }
+  }
+
   async upsertEligibilities(rows: NormalizedEligibilityRow[]): Promise<void> {
     if (!rows.length) return;
     const client = getSupabaseAdminClient();
@@ -735,6 +761,13 @@ export class InMemoryTransactionalVotingStore implements NormalizedVotingBackend
 
   async upsertStudentAccounts(rows: NormalizedStudentAccountRow[]): Promise<void> {
     for (const r of rows) this.accounts.set(r.student_id, { ...r });
+  }
+
+  async deleteStudentAccount(accountId: string, studentId: string): Promise<void> {
+    this.accounts.delete(studentId);
+    for (const [k, row] of this.accounts.entries()) {
+      if (row.id === accountId) this.accounts.delete(k);
+    }
   }
 
   async upsertEligibilities(rows: NormalizedEligibilityRow[]): Promise<void> {

@@ -759,7 +759,8 @@ export type StudentApprovalActionType =
   | 'suspended'
   | 'restored'
   | 'revoked'
-  | 'password_reset';
+  | 'password_reset'
+  | 'deleted';
 
 export interface StudentApprovalHistoryEntry {
   id: string;

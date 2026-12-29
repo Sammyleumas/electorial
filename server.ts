@@ -108,8 +108,13 @@ function rateLimit(maxRequests: number, windowMs: number) {
     pruneBucketMap(ipBuckets, now - windowMs);
     const recent = (ipBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
     if (recent.length >= maxRequests) {
+      const oldest = recent[0] ?? now;
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      const minsLeft = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+      res.setHeader('Retry-After', String(retryAfterSeconds));
       res.status(429).json({
-        error: 'Too many requests from this network address. Please wait before retrying.',
+        error: `Too many requests from this network address. Please wait ${minsLeft} minute(s) before retrying.`,
+        retryAfterSeconds,
       });
       return;
     }
@@ -131,8 +136,13 @@ function rateLimitByAccount(maxRequests: number, windowMs: number) {
     pruneBucketMap(accountBuckets, now - windowMs);
     const recent = (accountBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
     if (recent.length >= maxRequests) {
+      const oldest = recent[0] ?? now;
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      const minsLeft = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+      res.setHeader('Retry-After', String(retryAfterSeconds));
       res.status(429).json({
-        error: 'Too many verification attempts for this account. Temporary cooldown active.',
+        error: `Too many verification attempts for this account. Please wait ${minsLeft} minute(s) before retrying.`,
+        retryAfterSeconds,
       });
       return;
     }
@@ -226,6 +236,20 @@ function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
         return;
       }
     }
+    if (
+      (user.kind === 'student' || user.kind === 'candidate') &&
+      !electionEngine.isStudentAccountPresent(user.id, user.accountId)
+    ) {
+      if (shouldSyncRemote) {
+        await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
+      }
+      if (!electionEngine.isStudentAccountPresent(user.id, user.accountId)) {
+        res.status(401).json({
+          error: 'This account is no longer active. Please register again or contact the Election Committee.',
+        });
+        return;
+      }
+    }
     if (allowedKinds && !allowedKinds.includes(user.kind)) {
       res.status(403).json({ error: 'Your account role does not have access to this portal.' });
       return;
@@ -261,6 +285,14 @@ function assertSameOriginIfCookieAuth(req: Request, res: Response): boolean {
 
 function handleError(res: Response, err: unknown) {
   if (err instanceof DomainError) {
+    if (err.retryAfterSeconds && err.retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(Math.ceil(err.retryAfterSeconds)));
+      res.status(err.statusCode).json({
+        error: err.message,
+        retryAfterSeconds: Math.ceil(err.retryAfterSeconds),
+      });
+      return;
+    }
     res.status(err.statusCode).json({ error: err.message });
     return;
   }
@@ -483,8 +515,8 @@ export function createApp() {
   // ==========================================================================
   app.post(
     '/api/auth/register/verify-student',
-    rateLimit(25, 10 * 60 * 1000),
-    rateLimitByAccount(12, 10 * 60 * 1000),
+    rateLimit(25, 5 * 60 * 1000),
+    rateLimitByAccount(12, 5 * 60 * 1000),
     async (req, res) => {
       try {
         const parsed = studentVerifyIdentitySchema.safeParse(req.body);
@@ -586,26 +618,26 @@ export function createApp() {
 
   app.post(
     '/api/auth/student/register',
-    rateLimit(20, 10 * 60 * 1000),
-    rateLimitByAccount(12, 10 * 60 * 1000),
+    rateLimit(20, 5 * 60 * 1000),
+    rateLimitByAccount(12, 5 * 60 * 1000),
     handleStudentRegister('student')
   );
   app.post(
     '/api/auth/candidate/register',
-    rateLimit(20, 10 * 60 * 1000),
-    rateLimitByAccount(12, 10 * 60 * 1000),
+    rateLimit(20, 5 * 60 * 1000),
+    rateLimitByAccount(12, 5 * 60 * 1000),
     handleStudentRegister('candidate')
   );
   app.post(
     '/api/auth/student/signup',
-    rateLimit(20, 10 * 60 * 1000),
-    rateLimitByAccount(12, 10 * 60 * 1000),
+    rateLimit(20, 5 * 60 * 1000),
+    rateLimitByAccount(12, 5 * 60 * 1000),
     handleStudentRegister('student')
   );
   app.post(
     '/api/auth/candidate/signup',
-    rateLimit(20, 10 * 60 * 1000),
-    rateLimitByAccount(12, 10 * 60 * 1000),
+    rateLimit(20, 5 * 60 * 1000),
+    rateLimitByAccount(12, 5 * 60 * 1000),
     handleStudentRegister('candidate')
   );
 
@@ -641,7 +673,7 @@ export function createApp() {
 
   app.post(
     '/api/auth/student/otp/request',
-    rateLimit(15, 10 * 60 * 1000),
+    rateLimit(15, 5 * 60 * 1000),
     async (req: Request, res: Response) => {
       try {
         const parsed = studentOtpRequestSchema.safeParse(req.body);
@@ -660,7 +692,7 @@ export function createApp() {
 
   app.post(
     '/api/auth/student/otp/verify',
-    rateLimit(25, 10 * 60 * 1000),
+    rateLimit(25, 5 * 60 * 1000),
     (req: Request, res: Response) => {
       try {
         const parsed = studentOtpVerifySchema.safeParse(req.body);
@@ -686,8 +718,8 @@ export function createApp() {
 
   app.post(
     '/api/auth/student/recover-by-word',
-    rateLimit(12, 10 * 60 * 1000),
-    rateLimitByAccount(8, 10 * 60 * 1000),
+    rateLimit(12, 5 * 60 * 1000),
+    rateLimitByAccount(8, 5 * 60 * 1000),
     async (req: Request, res: Response) => {
       try {
         res.setHeader('Cache-Control', 'no-store');
@@ -709,7 +741,7 @@ export function createApp() {
   app.post(
     '/api/student/recovery-word',
     requireAuth(['student', 'candidate']),
-    rateLimit(15, 10 * 60 * 1000),
+    rateLimit(15, 5 * 60 * 1000),
     (req: AuthedRequest, res: Response) => {
       try {
         res.setHeader('Cache-Control', 'no-store');
@@ -728,7 +760,7 @@ export function createApp() {
     }
   );
 
-  app.post('/api/auth/admin/claim', rateLimit(10, 10 * 60 * 1000), async (req, res) => {
+  app.post('/api/auth/admin/claim', rateLimit(10, 5 * 60 * 1000), async (req, res) => {
     try {
       const parsed = adminClaimSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -879,7 +911,7 @@ export function createApp() {
   app.post(
     '/api/student/correction-requests',
     requireAuth(['student']),
-    rateLimit(12, 15 * 60 * 1000),
+    rateLimit(12, 5 * 60 * 1000),
     (req: AuthedRequest, res) => {
       try {
         const parsed = studentCorrectionRequestSchema.safeParse(req.body);
@@ -2006,6 +2038,36 @@ export function createApp() {
           electionId
         );
         res.json(out);
+      } catch (err) {
+        handleError(res, err);
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/student-verification/:studentId/account',
+    requireAuth(['admin']),
+    async (req: AuthedRequest, res) => {
+      try {
+        const studentId = Array.isArray(req.params.studentId)
+          ? req.params.studentId[0]
+          : req.params.studentId;
+        const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+        if (reason.length < 6) {
+          res.status(400).json({
+            error: 'A documented audit reason (at least 6 characters) is required to delete a student account.',
+          });
+          return;
+        }
+        const electionId =
+          typeof req.body?.electionId === 'string' && req.body.electionId.trim()
+            ? req.body.electionId.trim()
+            : undefined;
+        const result = await electionEngine.adminDeleteStudentAccount(req.sessionUser!, studentId, {
+          reason,
+          electionId,
+        });
+        res.json(result);
       } catch (err) {
         handleError(res, err);
       }

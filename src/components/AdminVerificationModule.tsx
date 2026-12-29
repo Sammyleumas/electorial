@@ -9,6 +9,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -86,6 +87,7 @@ export function AdminVerificationModule({
   // Detail / side-by-side comparison modal
   const [selectedRow, setSelectedRow] = useState<StudentVerificationRowView | null>(null);
   const [decisionReason, setDecisionReason] = useState('');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [eligChoice, setEligChoice] = useState<ElectionEligibilityStatus>('eligible');
   const [eligReason, setEligReason] = useState('');
@@ -193,6 +195,38 @@ export function AdminVerificationModule({
       await loadDashboard();
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to record approval decision.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const runDeleteAccount = async (studentId: string) => {
+    if (decisionReason.trim().length < 6) {
+      onError('Provide a clear audit reason (minimum 6 characters) before deleting this account.');
+      return;
+    }
+    onError(null);
+    setActionBusy(true);
+    try {
+      const res = await apiFetch<{
+        deleted: boolean;
+        matricNumber: string;
+        hadVoted: boolean;
+      }>(`/api/admin/student-verification/${encodeURIComponent(studentId)}/account`, {
+        method: 'DELETE',
+        body: { reason: decisionReason.trim(), electionId },
+      });
+      setDecisionReason('');
+      setConfirmDeleteOpen(false);
+      setSelectedRow(null);
+      onNotice(
+        res.hadVoted
+          ? `Login account for ${res.matricNumber} deleted so they can re-register. Their official record and submitted vote status remain permanently preserved.`
+          : `Login account for ${res.matricNumber} deleted. The official student register record is kept intact so they can re-register immediately.`
+      );
+      await loadDashboard();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to delete student account.');
     } finally {
       setActionBusy(false);
     }
@@ -555,6 +589,7 @@ export function AdminVerificationModule({
                           onClick={() => {
                             setSelectedRow(row);
                             setDecisionReason('');
+                            setConfirmDeleteOpen(false);
                             setEligChoice(row.eligibilityStatus);
                             setEligReason('');
                           }}
@@ -1081,7 +1116,10 @@ export function AdminVerificationModule({
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedRow(null)}
+                onClick={() => {
+                  setSelectedRow(null);
+                  setConfirmDeleteOpen(false);
+                }}
                 className="p-1 text-[#5C5C58] hover:text-[#242424] cursor-pointer"
                 aria-label="Close modal"
               >
@@ -1259,6 +1297,63 @@ export function AdminVerificationModule({
                     </>
                   )}
                 </div>
+
+                {/* Delete Login Account (Allow Re-Registration) */}
+                {(canApprove || canSuspend) && (
+                  <div className="pt-3 mt-2 border-t border-[#E5E5E2]">
+                    {!confirmDeleteOpen ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] text-[#5C5C58]">
+                          Need this student to start registration again? Delete only their login account.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => setConfirmDeleteOpen(true)}
+                          className="px-3 py-1.5 text-xs font-semibold text-[#B91C1C] border border-[#B91C1C]/50 hover:bg-[#FEF2F2] rounded inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete Account
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="p-3.5 bg-[#FEF2F2] border border-[#B91C1C]/40 rounded-md space-y-2.5 text-xs">
+                        <p className="font-bold text-[#991B1B] flex items-center gap-1.5">
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Confirm Account Deletion for Re-Registration
+                        </p>
+                        <p className="text-[#7F1D1D] leading-relaxed">
+                          This deletes only the login account for{' '}
+                          <strong className="font-mono">{selectedRow.matricNumber}</strong> so they
+                          can register again immediately. Their official student register record is
+                          kept intact.
+                          {selectedRow.participationStatus === 'vote_submitted'
+                            ? ' Because this student has already voted, their ballot and voted status remain permanently preserved (they cannot vote a second time).'
+                            : ' If they have already voted in any election, their ballot and voted status remain permanently preserved.'}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => void runDeleteAccount(selectedRow.studentId)}
+                            className="px-3.5 py-2 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 rounded cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {actionBusy ? 'Deleting…' : 'Yes, Delete Account'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => setConfirmDeleteOpen(false)}
+                            className="px-3.5 py-2 text-xs font-medium text-[#242424] bg-white border border-[#D4D4D0] rounded cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

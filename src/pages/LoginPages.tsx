@@ -1,6 +1,9 @@
 import {
   ArrowLeft,
   CheckCircle2,
+  Clock,
+  Eye,
+  EyeOff,
   Lock,
   ShieldCheck,
   UserCheck,
@@ -9,7 +12,7 @@ import {
 import { useEffect, useState } from 'react';
 import { NuesaLogo } from '../components/Brand.tsx';
 import type { AppRoute } from '../components/PublicLayout.tsx';
-import { apiFetch, setSessionToken } from '../lib/api.ts';
+import { ApiError, apiFetch, setSessionToken } from '../lib/api.ts';
 import type { AuthSessionUser } from '../shared/types.ts';
 
 interface LoginProps {
@@ -41,6 +44,129 @@ function readRememberedMatric(): string {
   } catch {
     return '';
   }
+}
+
+function formatCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function extractRetrySeconds(err: unknown): number | null {
+  if (err instanceof ApiError) {
+    if (err.retryAfterSeconds && err.retryAfterSeconds > 0) {
+      return Math.ceil(err.retryAfterSeconds);
+    }
+    if (err.status === 429) {
+      const secMatch = err.message.match(/(\d+)\s*s\b/i);
+      if (secMatch) return Math.max(1, Number.parseInt(secMatch[1], 10));
+      const minMatch = err.message.match(/(\d+)\s*minute/i);
+      if (minMatch) return Math.max(1, Number.parseInt(minMatch[1], 10) * 60);
+      return 5 * 60;
+    }
+  }
+  return null;
+}
+
+function useCooldownTimer(onExpired?: () => void) {
+  const [endsAtMs, setEndsAtMs] = useState<number | null>(null);
+  const [totalSeconds, setTotalSeconds] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+
+  useEffect(() => {
+    if (!endsAtMs) {
+      setSecondsLeft(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((endsAtMs - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (remaining === 0) {
+        setEndsAtMs(null);
+        setTotalSeconds(0);
+        onExpired?.();
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [endsAtMs, onExpired]);
+
+  const start = (seconds: number) => {
+    const clamped = Math.max(1, Math.ceil(seconds));
+    setTotalSeconds(clamped);
+    setSecondsLeft(clamped);
+    setEndsAtMs(Date.now() + clamped * 1000);
+  };
+
+  const clear = () => {
+    setEndsAtMs(null);
+    setTotalSeconds(0);
+    setSecondsLeft(0);
+  };
+
+  return { secondsLeft, totalSeconds, start, clear };
+}
+
+function CooldownBanner({
+  secondsLeft,
+  totalSeconds,
+  message,
+}: {
+  secondsLeft: number;
+  totalSeconds: number;
+  message: string;
+}) {
+  const pct = totalSeconds > 0 ? Math.min(100, Math.max(0, (secondsLeft / totalSeconds) * 100)) : 0;
+  return (
+    <div
+      role="alert"
+      className="p-3.5 text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-lg space-y-2.5"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <p className="leading-snug">{message}</p>
+        <span className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#B91C1C] text-white font-mono text-sm font-bold tabular-nums">
+          <Clock className="w-3.5 h-3.5" />
+          {formatCountdown(secondsLeft)}
+        </span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-[#B91C1C]/15 overflow-hidden">
+        <div
+          className="h-full bg-[#B91C1C] transition-[width] duration-1000 ease-linear"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <p className="text-xs text-[#991B1B]">
+        You can try again automatically when the countdown reaches <span className="font-mono font-semibold">00:00</span>.
+      </p>
+    </div>
+  );
+}
+
+interface PasswordInputProps
+  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> {}
+
+function PasswordInput({ className = '', ...props }: PasswordInputProps) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="relative">
+      <input
+        {...props}
+        type={visible ? 'text' : 'password'}
+        className={`${className} pr-12`}
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((prev) => !prev)}
+        aria-label={visible ? 'Hide password' : 'Show password'}
+        title={visible ? 'Hide password' : 'Show password'}
+        className="absolute inset-y-0 right-0 w-11 flex items-center justify-center text-[#5C5C58] hover:text-[#242424] rounded-r-lg cursor-pointer transition-colors"
+      >
+        {visible ? <EyeOff className="w-[18px] h-[18px]" /> : <Eye className="w-[18px] h-[18px]" />}
+      </button>
+    </div>
+  );
 }
 
 export function StudentOrCandidateLoginPage({
@@ -81,6 +207,18 @@ export function StudentOrCandidateLoginPage({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const cooldown = useCooldownTimer(() => {
+    setError(null);
+  });
+
+  const handleRequestError = (err: unknown, fallback: string) => {
+    const msg = err instanceof Error ? err.message : fallback;
+    const retrySec = extractRetrySeconds(err);
+    if (retrySec) {
+      cooldown.start(retrySec);
+    }
+    setError(msg);
+  };
 
   const isStudent = mode === 'student';
 
@@ -192,7 +330,10 @@ export function StudentOrCandidateLoginPage({
       if (/already exists/i.test(msg)) {
         setAlreadyRegisteredMsg(msg);
       } else {
-        setError(msg);
+        handleRequestError(
+          err,
+          'Your matriculation number and name could not be verified against the official student register.'
+        );
       }
     } finally {
       setLoading(false);
@@ -253,7 +394,7 @@ export function StudentOrCandidateLoginPage({
       setSessionToken(res.token);
       onSuccess(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create account.');
+      handleRequestError(err, 'Unable to create account.');
     } finally {
       setLoading(false);
     }
@@ -286,7 +427,7 @@ export function StudentOrCandidateLoginPage({
       setSessionToken(res.token);
       onSuccess(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid matriculation number or password.');
+      handleRequestError(err, 'Invalid matriculation number or password.');
     } finally {
       setLoading(false);
     }
@@ -315,7 +456,7 @@ export function StudentOrCandidateLoginPage({
       setOtpRequested(true);
       setNotice(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send reset code.');
+      handleRequestError(err, 'Unable to send reset code.');
     } finally {
       setLoading(false);
     }
@@ -330,12 +471,8 @@ export function StudentOrCandidateLoginPage({
       setError('Enter your matriculation number and the recovery word or name you saved.');
       return;
     }
-    if (password.length < 10) {
-      setError('New password must be at least 10 characters long.');
-      return;
-    }
-    if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[\d\W_]/.test(password)) {
-      setError('Password must include uppercase letters, lowercase letters, and a number or symbol.');
+    if (password.length < 6) {
+      setError('New password must be at least 6 characters long.');
       return;
     }
     if (password !== confirmPassword) {
@@ -362,7 +499,7 @@ export function StudentOrCandidateLoginPage({
         res.message || 'Your password has been reset. You can now sign in with your new password.'
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid matriculation number or recovery word.');
+      handleRequestError(err, 'Invalid matriculation number or recovery word.');
     } finally {
       setLoading(false);
     }
@@ -371,8 +508,8 @@ export function StudentOrCandidateLoginPage({
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     resetMessages();
-    if (password.length < 10) {
-      setError('New password must be at least 10 characters long.');
+    if (password.length < 6) {
+      setError('New password must be at least 6 characters long.');
       return;
     }
     if (password !== confirmPassword) {
@@ -397,7 +534,7 @@ export function StudentOrCandidateLoginPage({
       switchTab('login');
       setNotice(res.message || 'Password updated. Sign in with your matriculation number and new password.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reset password.');
+      handleRequestError(err, 'Unable to reset password.');
     } finally {
       setLoading(false);
     }
@@ -464,14 +601,20 @@ export function StudentOrCandidateLoginPage({
           )}
 
           {/* Alerts */}
-          {error && (
+          {cooldown.secondsLeft > 0 ? (
+            <CooldownBanner
+              secondsLeft={cooldown.secondsLeft}
+              totalSeconds={cooldown.totalSeconds}
+              message={error || 'Too many requests. Please wait before trying again.'}
+            />
+          ) : error ? (
             <div
               role="alert"
               className="p-3.5 text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-lg"
             >
               {error}
             </div>
-          )}
+          ) : null}
           {alreadyRegisteredMsg && (
             <div
               role="status"
@@ -542,10 +685,9 @@ export function StudentOrCandidateLoginPage({
                     Forgot password?
                   </button>
                 </div>
-                <input
+                <PasswordInput
                   id="login-password"
                   required
-                  type="password"
                   autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -556,10 +698,14 @@ export function StudentOrCandidateLoginPage({
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || cooldown.secondsLeft > 0}
                 className="w-full min-h-[50px] px-4 text-base font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
               >
-                {loading ? 'Signing In…' : 'Sign In'}
+                {cooldown.secondsLeft > 0
+                  ? `Try Again in ${formatCountdown(cooldown.secondsLeft)}`
+                  : loading
+                  ? 'Signing In…'
+                  : 'Sign In'}
               </button>
 
               <p className="text-center text-sm text-[#5C5C58]">
@@ -642,11 +788,15 @@ export function StudentOrCandidateLoginPage({
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || cooldown.secondsLeft > 0}
                 className="w-full min-h-[50px] px-4 text-base font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-60 rounded-lg inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <UserCheck className="w-4 h-4" />
-                {loading ? 'Verifying…' : 'Verify Identity'}
+                {cooldown.secondsLeft > 0
+                  ? `Try Again in ${formatCountdown(cooldown.secondsLeft)}`
+                  : loading
+                  ? 'Verifying…'
+                  : 'Verify Identity'}
               </button>
             </form>
           )}
@@ -717,11 +867,10 @@ export function StudentOrCandidateLoginPage({
                 >
                   Password
                 </label>
-                <input
+                <PasswordInput
                   id="reg-password"
                   required
                   minLength={10}
-                  type="password"
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -737,11 +886,10 @@ export function StudentOrCandidateLoginPage({
                 >
                   Confirm Password
                 </label>
-                <input
+                <PasswordInput
                   id="reg-confirm-password"
                   required
                   minLength={10}
-                  type="password"
                   autoComplete="new-password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
@@ -774,10 +922,14 @@ export function StudentOrCandidateLoginPage({
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || cooldown.secondsLeft > 0}
                 className="w-full min-h-[50px] px-4 text-base font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
               >
-                {loading ? 'Creating Account…' : 'Create Account'}
+                {cooldown.secondsLeft > 0
+                  ? `Try Again in ${formatCountdown(cooldown.secondsLeft)}`
+                  : loading
+                  ? 'Creating Account…'
+                  : 'Create Account'}
               </button>
 
               <button
@@ -883,15 +1035,14 @@ export function StudentOrCandidateLoginPage({
                     >
                       New Password
                     </label>
-                    <input
+                    <PasswordInput
                       id="rec-word-pass"
                       required
-                      minLength={10}
-                      type="password"
+                      minLength={6}
                       autoComplete="new-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="At least 10 characters (upper, lower, number/symbol)"
+                      placeholder="At least 6 characters"
                       className="w-full px-4 min-h-[48px] text-base border border-[#D4D4D0] rounded-lg focus:outline-none focus:border-[#E7742B]"
                     />
                   </div>
@@ -902,11 +1053,10 @@ export function StudentOrCandidateLoginPage({
                     >
                       Confirm New Password
                     </label>
-                    <input
+                    <PasswordInput
                       id="rec-word-confirm"
                       required
-                      minLength={10}
-                      type="password"
+                      minLength={6}
                       autoComplete="new-password"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
@@ -916,10 +1066,14 @@ export function StudentOrCandidateLoginPage({
                   </div>
                   <button
                     type="submit"
-                    disabled={loading}
+                    disabled={loading || cooldown.secondsLeft > 0}
                     className="w-full min-h-[50px] text-base font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-60 rounded-lg cursor-pointer"
                   >
-                    {loading ? 'Resetting Password…' : 'Reset My Password'}
+                    {cooldown.secondsLeft > 0
+                      ? `Try Again in ${formatCountdown(cooldown.secondsLeft)}`
+                      : loading
+                      ? 'Resetting Password…'
+                      : 'Reset My Password'}
                   </button>
                 </form>
               ) : (
@@ -943,11 +1097,15 @@ export function StudentOrCandidateLoginPage({
                       />
                       <button
                         type="button"
-                        disabled={loading}
+                        disabled={loading || cooldown.secondsLeft > 0}
                         onClick={() => void handleRequestRecoveryOtp()}
-                        className="px-4 min-h-[46px] text-xs font-semibold text-white bg-[#242424] hover:bg-black rounded-lg shrink-0 cursor-pointer"
+                        className="px-4 min-h-[46px] text-xs font-semibold text-white bg-[#242424] hover:bg-black disabled:opacity-60 rounded-lg shrink-0 cursor-pointer"
                       >
-                        {otpRequested ? 'Resend' : 'Send Code'}
+                        {cooldown.secondsLeft > 0
+                          ? formatCountdown(cooldown.secondsLeft)
+                          : otpRequested
+                          ? 'Resend'
+                          : 'Send Code'}
                       </button>
                     </div>
                   </div>
@@ -974,15 +1132,16 @@ export function StudentOrCandidateLoginPage({
                       htmlFor="rec-pass"
                       className="block text-sm font-medium text-[#242424] mb-1.5"
                     >
-                      New Password (min 10 characters)
+                      New Password (min 6 characters)
                     </label>
-                    <input
+                    <PasswordInput
                       id="rec-pass"
                       required
-                      minLength={10}
-                      type="password"
+                      minLength={6}
+                      autoComplete="new-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
+                      placeholder="At least 6 characters"
                       className="w-full px-4 min-h-[46px] text-base border border-[#D4D4D0] rounded-lg focus:outline-none focus:border-[#E7742B]"
                     />
                   </div>
@@ -993,22 +1152,27 @@ export function StudentOrCandidateLoginPage({
                     >
                       Confirm New Password
                     </label>
-                    <input
+                    <PasswordInput
                       id="rec-confirm"
                       required
-                      minLength={10}
-                      type="password"
+                      minLength={6}
+                      autoComplete="new-password"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter your new password"
                       className="w-full px-4 min-h-[46px] text-base border border-[#D4D4D0] rounded-lg focus:outline-none focus:border-[#E7742B]"
                     />
                   </div>
                   <button
                     type="submit"
-                    disabled={loading}
-                    className="w-full min-h-[48px] text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] rounded-lg cursor-pointer"
+                    disabled={loading || cooldown.secondsLeft > 0}
+                    className="w-full min-h-[48px] text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-60 rounded-lg cursor-pointer"
                   >
-                    {loading ? 'Updating…' : 'Reset Password'}
+                    {cooldown.secondsLeft > 0
+                      ? `Try Again in ${formatCountdown(cooldown.secondsLeft)}`
+                      : loading
+                      ? 'Updating…'
+                      : 'Reset Password'}
                   </button>
                 </form>
               )}
@@ -1062,6 +1226,18 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const cooldown = useCooldownTimer(() => {
+    setError(null);
+  });
+
+  const handleAdminError = (err: unknown, fallback: string) => {
+    const msg = err instanceof Error ? err.message : fallback;
+    const retrySec = extractRetrySeconds(err);
+    if (retrySec) {
+      cooldown.start(retrySec);
+    }
+    setError(msg);
+  };
 
   useEffect(() => {
     apiFetch<{ requiresInitialClaim: boolean }>('/api/auth/admin/status')
@@ -1090,7 +1266,7 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
       setConfirmPasscode('');
       setNotice('Committee passcode saved securely (scrypt-hashed). Sign in with your officer email below.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to claim passcode.');
+      handleAdminError(err, 'Unable to claim passcode.');
     } finally {
       setLoading(false);
     }
@@ -1113,7 +1289,7 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
       setSessionToken(res.token);
       onSuccess(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid officer credentials.');
+      handleAdminError(err, 'Invalid officer credentials.');
     } finally {
       setLoading(false);
     }
@@ -1132,11 +1308,17 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
           </p>
         </div>
 
-        {error && (
+        {cooldown.secondsLeft > 0 ? (
+          <CooldownBanner
+            secondsLeft={cooldown.secondsLeft}
+            totalSeconds={cooldown.totalSeconds}
+            message={error || 'Too many failed sign-in attempts. Please wait before trying again.'}
+          />
+        ) : error ? (
           <div className="p-3 text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-md">
             {error}
           </div>
-        )}
+        ) : null}
         {notice && (
           <div className="p-3 text-xs text-[#1E822C] bg-[#F0FDF4] border border-[#25A937]/40 rounded-md">
             {notice}
@@ -1158,10 +1340,9 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
               <label className="block text-xs font-medium text-[#242424] mb-1.5">
                 Choose Committee Passcode (min 8 chars)
               </label>
-              <input
+              <PasswordInput
                 required
                 minLength={8}
-                type="password"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
                 className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
@@ -1171,10 +1352,9 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
               <label className="block text-xs font-medium text-[#242424] mb-1.5">
                 Confirm Passcode
               </label>
-              <input
+              <PasswordInput
                 required
                 minLength={8}
-                type="password"
                 value={confirmPasscode}
                 onChange={(e) => setConfirmPasscode(e.target.value)}
                 className="w-full px-3 py-2.5 text-sm border border-[#E5E5E2] rounded-md focus:border-[#E7742B]"
@@ -1182,10 +1362,14 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
             </div>
             <button
               type="submit"
-              disabled={loading}
-              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#242424] hover:bg-black rounded-md cursor-pointer"
+              disabled={loading || cooldown.secondsLeft > 0}
+              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#242424] hover:bg-black disabled:opacity-60 rounded-md cursor-pointer"
             >
-              {loading ? 'Securing…' : 'Set Initial Admin Passcode'}
+              {cooldown.secondsLeft > 0
+                ? `Try Again in ${formatCountdown(cooldown.secondsLeft)}`
+                : loading
+                ? 'Securing…'
+                : 'Set Initial Admin Passcode'}
             </button>
           </form>
         ) : (
@@ -1208,9 +1392,8 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
               <label className="block text-xs font-medium text-[#242424] mb-1.5">
                 Officer Password
               </label>
-              <input
+              <PasswordInput
                 required
-                type="password"
                 autoComplete="current-password"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
@@ -1223,11 +1406,15 @@ export function AdminLoginPage({ onSuccess, onNavigate }: LoginProps) {
             </div>
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || cooldown.secondsLeft > 0}
               className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#242424] hover:bg-black disabled:opacity-60 rounded-md inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               <Lock className="w-4 h-4" />
-              {loading ? 'Signing In…' : 'Sign In to Admin Console'}
+              {cooldown.secondsLeft > 0
+                ? `Try Again in ${formatCountdown(cooldown.secondsLeft)}`
+                : loading
+                ? 'Signing In…'
+                : 'Sign In to Admin Console'}
             </button>
           </form>
         )}

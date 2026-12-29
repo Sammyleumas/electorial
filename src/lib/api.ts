@@ -23,6 +23,17 @@ export function getBrowserDeviceFingerprint(): string {
   return parts.join('|').slice(0, 200);
 }
 
+export class ApiError extends Error {
+  status: number;
+  retryAfterSeconds?: number;
+  constructor(message: string, status: number, retryAfterSeconds?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
 export async function apiFetch<T>(
   url: string,
   options?: {
@@ -47,13 +58,26 @@ export async function apiFetch<T>(
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
+    let retryAfterSeconds: number | undefined;
     try {
-      const errData = (await res.json()) as { error?: string };
+      const errData = (await res.json()) as { error?: string; retryAfterSeconds?: number };
       if (errData?.error) message = errData.error;
+      if (typeof errData?.retryAfterSeconds === 'number' && Number.isFinite(errData.retryAfterSeconds) && errData.retryAfterSeconds > 0) {
+        retryAfterSeconds = Math.ceil(errData.retryAfterSeconds);
+      }
     } catch {
       // ignore non-JSON body
     }
-    throw new Error(message);
+    if (retryAfterSeconds === undefined) {
+      const retryHeader = res.headers.get('Retry-After');
+      if (retryHeader) {
+        const parsed = Number.parseInt(retryHeader, 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          retryAfterSeconds = parsed;
+        }
+      }
+    }
+    throw new ApiError(message, res.status, retryAfterSeconds);
   }
 
   return (await res.json()) as T;

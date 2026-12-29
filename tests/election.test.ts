@@ -424,7 +424,7 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     });
     expect(okByMatric.email).toBe('zainab.auth@gmail.com');
 
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       expect(() =>
         engine.loginStudentWithPassword('student', {
           matricNumber: 'ENG/CIE/2023/009',
@@ -433,7 +433,15 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       ).toThrow('Invalid matriculation number or password.');
     }
 
-    // 6th attempt returns rate-limit lockout (429) even with correct password
+    // 5th failed attempt immediately triggers 5-minute rate-limit lockout (429) with retryAfterSeconds
+    expect(() =>
+      engine.loginStudentWithPassword('student', {
+        matricNumber: 'ENG/CIE/2023/009',
+        password: 'WrongPassword!',
+      })
+    ).toThrow(/too many failed/i);
+
+    // Subsequent attempt while locked still returns 429 even with correct password
     expect(() =>
       engine.loginStudentWithPassword('student', {
         email: 'zainab.auth@gmail.com',
@@ -2606,6 +2614,30 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
       })
     ).rejects.toThrow('Invalid matriculation number or recovery word.');
 
+    // 5-character password is rejected; 6-character password is accepted
+    await expect(
+      engine.recoverStudentPasswordByWord({
+        matricNumber: 'ENG/COE/2023/991',
+        recoveryWord: 'Sunflower2026',
+        newPassword: 'abc12',
+        confirmPassword: 'abc12',
+      })
+    ).rejects.toThrow(/at least 6 characters/i);
+
+    const shortReset = await engine.recoverStudentPasswordByWord({
+      matricNumber: 'ENG/COE/2023/991',
+      recoveryWord: 'Sunflower2026',
+      newPassword: 'abc123',
+      confirmPassword: 'abc123',
+    });
+    expect(shortReset.recovered).toBe(true);
+    expect(
+      engine.loginStudentWithPassword('student', {
+        matricNumber: 'ENG/COE/2023/991',
+        password: 'abc123',
+      }).matricNumber
+    ).toBe('ENG/COE/2023/991');
+
     // Correct recovery word (case-insensitive) resets password and invalidates old password
     const reset = await engine.recoverStudentPasswordByWord({
       matricNumber: ' eng/coe/2023/991 ',
@@ -2665,7 +2697,174 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
         newPassword: 'AnotherPass#2026',
         confirmPassword: 'AnotherPass#2026',
       })
-    ).rejects.toThrow(/too many failed recovery attempts/i);
+    ).rejects.toMatchObject({
+      statusCode: 429,
+      retryAfterSeconds: 300,
+      message: expect.stringMatching(/too many failed recovery attempts/i),
+    });
+  });
+
+  it('40. admin can delete a student login account so they can re-register while preserving official register and prior votes', async () => {
+    const { InMemoryTransactionalVotingStore } = await import('../src/server/providers/votingStore.ts');
+    const votingStore = new InMemoryTransactionalVotingStore();
+
+    const { engine, chair } = setupClaimedEngine();
+    const election = engine.getPublicOverview().activeElection!;
+    transitionToVotingOpen(engine, chair);
+    engine.setNormalizedVotingBackend(votingStore);
+    await engine.backfillNormalizedVotingStore();
+
+    const resultsOfficer = {
+      kind: 'admin' as const,
+      id: 'adm_res_test',
+      fullName: 'Results Officer',
+      email: 'results-test@nuesa.edu.ng',
+      role: 'results_officer' as const,
+    };
+
+    engine.registerStudentForTest({
+      id: 'stu_del_700',
+      matricNumber: 'ENG/COE/2023/700',
+      fullName: 'Chinedu Okafor',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_cpe',
+      departmentCode: 'COE',
+      departmentName: 'Computer Engineering',
+      academicLevel: 300,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: '',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+
+    const v1 = engine.verifyStudentForRegistration({
+      matricNumber: 'ENG/COE/2023/700',
+      verificationName: 'Chinedu',
+    });
+    const reg1 = await engine.registerStudentAccount('student', {
+      matricNumber: v1.student.matricNumber,
+      fullName: 'Chinedu Okafor',
+      departmentId: v1.student.departmentId,
+      password: 'FirstPassword#2026',
+      confirmPassword: 'FirstPassword#2026',
+      verifiedStudentId: v1.student.id,
+      recoveryWord: 'MangoTree26',
+    });
+
+    expect(engine.isStudentAccountPresent(reg1.user.id, reg1.user.accountId)).toBe(true);
+
+    // Unauthorized role blocked
+    await expect(
+      engine.adminDeleteStudentAccount(resultsOfficer, reg1.user.id, {
+        reason: 'Trying without permission',
+      })
+    ).rejects.toMatchObject({ statusCode: 403 });
+
+    // Audit reason required (min 6 chars)
+    await expect(
+      engine.adminDeleteStudentAccount(chair, reg1.user.id, {
+        reason: 'abc',
+      })
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    // Approve account and cast a ballot so we can prove deletion never allows double voting
+    await engine.adminReviewStudentAccount(chair, reg1.user.id, {
+      action: 'approve',
+      reason: 'Verified against official register',
+    });
+    await engine.backfillNormalizedVotingStore();
+    const ballot = engine.buildDynamicBallot(election.id);
+    const selections = ballot.map((pos) =>
+      pos.mode === 'uncontested'
+        ? { positionId: pos.positionId, choiceType: 'yes' as const, candidateId: pos.candidates[0].id }
+        : { positionId: pos.positionId, choiceType: 'candidate' as const, candidateId: pos.candidates[0].id }
+    );
+    const auth = await engine.issueAnonymousBallotAuthorizationAsync(reg1.user.id, election.id);
+    await engine.submitAnonymousBallot({
+      authenticatedStudentId: reg1.user.id,
+      electionId: election.id,
+      authorizationToken: auth.authorizationToken,
+      idempotencyKey: 'idem-delete-reregister-700',
+      selections,
+    });
+
+    // Authorized admin deletes the login account
+    const delRes = await engine.adminDeleteStudentAccount(chair, reg1.user.id, {
+      reason: 'Student requested fresh login credentials',
+    });
+    expect(delRes.deleted).toBe(true);
+    expect(delRes.hadVoted).toBe(true);
+    expect(delRes.row.accountStatus).toBe('unregistered');
+    expect(engine.isStudentAccountPresent(reg1.user.id, reg1.user.accountId)).toBe(false);
+    expect(votingStore.accounts.has(reg1.user.id)).toBe(false);
+
+    // Audit log captures deletion without secrets
+    const auditLogs = engine.getAdminAuditLogs(chair);
+    expect(auditLogs.some((l) => l.action === 'student_account.deleted')).toBe(true);
+    expect(JSON.stringify(auditLogs)).not.toContain('FirstPassword#2026');
+    expect(JSON.stringify(auditLogs).toLowerCase()).not.toContain('mangotree26');
+
+    // Old login fails immediately
+    expect(() =>
+      engine.loginStudentWithPassword('student', {
+        matricNumber: 'ENG/COE/2023/700',
+        password: 'FirstPassword#2026',
+      })
+    ).toThrow();
+
+    // Official register record is intact so student can immediately re-verify & re-register
+    const v2 = engine.verifyStudentForRegistration({
+      matricNumber: 'ENG/COE/2023/700',
+      verificationName: 'Okafor',
+    });
+    expect(v2.verified).toBe(true);
+    expect(v2.alreadyRegistered).toBeFalsy();
+
+    const reg2 = await engine.registerStudentAccount('student', {
+      matricNumber: v2.student.matricNumber,
+      fullName: 'Chinedu Okafor',
+      departmentId: v2.student.departmentId,
+      password: 'BrandNewPass#2026',
+      confirmPassword: 'BrandNewPass#2026',
+      verifiedStudentId: v2.student.id,
+      recoveryWord: 'BlueRiver26',
+    });
+    expect(engine.isStudentAccountPresent(reg2.user.id, reg2.user.accountId)).toBe(true);
+
+    // Even after admin re-approves the new account, student CANNOT vote a second time!
+    await engine.adminReviewStudentAccount(chair, reg2.user.id, {
+      action: 'approve',
+      reason: 'Re-approved after re-registration',
+    });
+    const postReRegState = engine.getStudentPortalState(reg2.user.id, election.id);
+    expect(postReRegState.accessCheck.hasVoted).toBe(true);
+    expect(postReRegState.accessCheck.participationStatus).toBe('vote_submitted');
+    await expect(
+      engine.issueAnonymousBallotAuthorizationAsync(reg2.user.id, election.id)
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    // Verify 5-minute login lockout returns retryAfterSeconds = 300
+    for (let i = 0; i < 4; i++) {
+      expect(() =>
+        engine.loginStudentWithPassword('student', {
+          matricNumber: 'ENG/COE/2023/700',
+          password: 'WrongPassword1!',
+        })
+      ).toThrow();
+    }
+    try {
+      engine.loginStudentWithPassword('student', {
+        matricNumber: 'ENG/COE/2023/700',
+        password: 'WrongPassword1!',
+      });
+      throw new Error('Expected lockout error');
+    } catch (err) {
+      expect(err).toMatchObject({
+        statusCode: 429,
+        retryAfterSeconds: 300,
+      });
+    }
   });
 });
 

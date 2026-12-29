@@ -411,6 +411,11 @@ export const strongPasswordSchema = z
     message: 'Password must include uppercase letters, lowercase letters, and a number or symbol.',
   });
 
+export const recoveryPasswordSchema = z
+  .string()
+  .min(6, 'New password must be at least 6 characters long.')
+  .max(128, 'Password is too long');
+
 export const studentVerifyIdentitySchema = z.object({
   matricNumber: normalizedMatricLookupSchema,
   verificationName: z
@@ -476,7 +481,7 @@ export const studentRecoverByWordSchema = z
       .trim()
       .min(3, 'Enter the recovery word or name you set when registering.')
       .max(48, 'Recovery word or name is too long.'),
-    newPassword: strongPasswordSchema,
+    newPassword: recoveryPasswordSchema,
     confirmPassword: z.string().max(128).optional(),
     kind: z.enum(['student', 'candidate']).optional(),
   })
@@ -547,7 +552,7 @@ export const studentOtpVerifySchema = z.object({
     .regex(/^\d{6}$/, 'Enter the 6-digit verification code'),
   newPassword: z
     .string()
-    .min(10, 'New password must be at least 10 characters long.')
+    .min(6, 'New password must be at least 6 characters long.')
     .max(128)
     .optional(),
 });
