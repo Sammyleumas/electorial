@@ -3081,5 +3081,99 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     // Missing both locally and remotely -> false
     expect(await engine.isStudentAccountPresentAsync('stu_missing_999', 'acc_missing_999')).toBe(false);
   });
+
+  it('44. accepts 2-digit year matric numbers for candidate applications and syncs student login & password recovery via remote store', async () => {
+    const { matricNumberSchema, candidateApplicationSchema } = await import('../src/shared/validation.ts');
+    expect(matricNumberSchema.parse('eng/coe/22/008')).toBe('ENG/COE/22/008');
+    expect(matricNumberSchema.parse('  ENG/COE/21/029  ')).toBe('ENG/COE/21/029');
+    expect(matricNumberSchema.parse('ENG/COE/2023/001')).toBe('ENG/COE/2023/001');
+    expect(matricNumberSchema.parse('ENG/EEE/22/010')).toBe('ENG/EEE/22/010');
+
+    const candValid = candidateApplicationSchema.safeParse({
+      electionId: 'elec_2026',
+      positionId: 'pos_pres',
+      matricNumber: 'ENG/COE/22/008',
+      phone: '09078076906',
+      email: 'candidate@example.com',
+      biography: 'Dedicated Computer Engineering student ready to serve the faculty.',
+      manifestoSummary: 'Building better labs, welfare, and transparency for all students.',
+      manifestoFull:
+        'My manifesto focuses on upgrading lab resources, strengthening academic mentorship, transparent student budgets, and responsive representation for every department.',
+      declarationAccepted: true,
+      submitNow: true,
+    });
+    expect(candValid.success).toBe(true);
+
+    // Remote-backed login succeeds even when account exists only in dv_student_accounts
+    const { engine } = setupClaimedEngine();
+    const { InMemoryTransactionalVotingStore } = await import('../src/server/providers/votingStore.ts');
+    const { hashPasswordWithSalt } = await import('../src/server/crypto.ts');
+    const votingStore = new InMemoryTransactionalVotingStore();
+    engine.setNormalizedVotingBackend(votingStore);
+
+    engine.registerStudentForTest({
+      id: 'stu_login_22008',
+      matricNumber: 'ENG/COE/22/008',
+      fullName: 'ABIODUN, Samuel Feranmi',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_cpe',
+      departmentCode: 'COE',
+      departmentName: 'Computer Engineering',
+      academicLevel: 400,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: '',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+
+    const initialCred = hashPasswordWithSalt('InitialPass#1');
+    await votingStore.upsertStudentAccounts([
+      {
+        id: 'acc_login_22008',
+        student_id: 'stu_login_22008',
+        email: null,
+        phone: null,
+        password_hash: initialCred.hash,
+        password_salt: initialCred.salt,
+        account_status: 'approved',
+        email_verified: false,
+        phone_verified: false,
+        approved_by_id: null,
+        approved_at: null,
+      },
+    ]);
+
+    const loggedIn = await engine.loginStudentWithPasswordAsync('candidate', {
+      matricNumber: ' eng/coe/22/008 ',
+      password: 'InitialPass#1',
+    });
+    expect(loggedIn.matricNumber).toBe('ENG/COE/22/008');
+    expect(loggedIn.fullName).toBe('ABIODUN, Samuel Feranmi');
+
+    // Simulate password updated remotely in dv_student_accounts (stale local hash)
+    const updatedCred = hashPasswordWithSalt('NewPass1');
+    await votingStore.upsertStudentAccounts([
+      {
+        id: 'acc_login_22008',
+        student_id: 'stu_login_22008',
+        email: null,
+        phone: null,
+        password_hash: updatedCred.hash,
+        password_salt: updatedCred.salt,
+        account_status: 'approved',
+        email_verified: false,
+        phone_verified: false,
+        approved_by_id: null,
+        approved_at: null,
+      },
+    ]);
+
+    const reloggedIn = await engine.loginStudentWithPasswordAsync('student', {
+      matricNumber: 'ENG/COE/22/008',
+      password: 'NewPass1',
+    });
+    expect(reloggedIn.matricNumber).toBe('ENG/COE/22/008');
+  });
 });
 

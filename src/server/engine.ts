@@ -3521,7 +3521,7 @@ export class ElectionEngine {
     if (!student) {
       throw new DomainError('Student record not found in the official register.', 404);
     }
-    if (student.matricNumber.toUpperCase() !== payload.matricNumber.trim().toUpperCase()) {
+    if (normalizeMatricNumber(student.matricNumber) !== normalizeMatricNumber(payload.matricNumber)) {
       throw new DomainError('Matriculation number must match your authenticated official register record.', 403);
     }
     if (!student.isEligible) {
@@ -7955,6 +7955,97 @@ export class ElectionEngine {
     };
   }
 
+  /**
+   * Async login wrapper that checks Supabase `dv_student_accounts` whenever the
+   * local in-memory snapshot is missing a student account or holds a stale password hash.
+   */
+  async loginStudentWithPasswordAsync(
+    kind: 'student' | 'candidate',
+    input: { matricNumber?: string; email?: string; password: string }
+  ): Promise<AuthSessionUser> {
+    if (this.normalizedVotingStore) {
+      const normMatric = input.matricNumber ? normalizeMatricNumber(input.matricNumber) : '';
+      const normEmail = input.email ? input.email.trim().toLowerCase() : '';
+      const matchedStudent = normMatric
+        ? this.students.find((s) => normalizeMatricNumber(s.matricNumber) === normMatric)
+        : undefined;
+      const localAcc = matchedStudent
+        ? this.studentAccounts.find((a) => a.studentId === matchedStudent.id)
+        : normEmail
+          ? this.studentAccounts.find((a) => a.email && a.email.toLowerCase() === normEmail)
+          : undefined;
+
+      // Only hit Supabase if missing locally or if password doesn't match local hash
+      const localPasswordOk =
+        localAcc && localAcc.passwordHash && localAcc.passwordSalt
+          ? verifyPasswordWithSalt(input.password, localAcc.passwordHash, localAcc.passwordSalt)
+          : false;
+
+      if (!localAcc || !localPasswordOk) {
+        try {
+          const remoteRow = matchedStudent && this.normalizedVotingStore.getStudentAccountByStudentId
+            ? await this.normalizedVotingStore.getStudentAccountByStudentId(matchedStudent.id)
+            : normEmail && this.normalizedVotingStore.getStudentAccountByEmail
+              ? await this.normalizedVotingStore.getStudentAccountByEmail(normEmail)
+              : null;
+          if (remoteRow && remoteRow.password_hash && remoteRow.password_salt) {
+            const official = this.students.find((s) => s.id === remoteRow.student_id);
+            if (official) {
+              const nowIso = this.now().toISOString();
+              if (!localAcc) {
+                this.studentAccounts.push({
+                  id: remoteRow.id,
+                  studentId: remoteRow.student_id,
+                  email: remoteRow.email ?? '',
+                  phone: remoteRow.phone ?? null,
+                  emailVerified: remoteRow.email_verified,
+                  phoneVerified: remoteRow.phone_verified,
+                  passwordHash: remoteRow.password_hash,
+                  passwordSalt: remoteRow.password_salt,
+                  recoveryWordHash: null,
+                  recoveryWordSalt: null,
+                  accountStatus: remoteRow.account_status,
+                  registerMatchStatus: 'exact_match',
+                  matchLabel: 'Verified against Official Student Register (Matriculation Number)',
+                  submittedSnapshot: {
+                    fullName: official.fullName,
+                    departmentId: official.departmentId,
+                    academicLevel: official.academicLevel,
+                    email: remoteRow.email ?? undefined,
+                    phone: remoteRow.phone ?? undefined,
+                  },
+                  discrepancies: [],
+                  assignedReviewerId: null,
+                  assignedReviewerName: 'Automatic Official Register Verification',
+                  latestDecisionReason: 'Synchronized from database.',
+                  approvedById: remoteRow.approved_by_id ?? 'auto_register_verified',
+                  approvedByName: 'Automatic Official Register Verification',
+                  approvedAt: remoteRow.approved_at ?? nowIso,
+                  recommendation: null,
+                  registeredAt: remoteRow.approved_at ?? nowIso,
+                  updatedAt: nowIso,
+                });
+              } else if (
+                remoteRow.password_hash !== localAcc.passwordHash &&
+                verifyPasswordWithSalt(input.password, remoteRow.password_hash, remoteRow.password_salt)
+              ) {
+                localAcc.id = remoteRow.id;
+                localAcc.passwordHash = remoteRow.password_hash;
+                localAcc.passwordSalt = remoteRow.password_salt;
+                localAcc.accountStatus = remoteRow.account_status;
+                localAcc.updatedAt = nowIso;
+              }
+            }
+          }
+        } catch {
+          // Fall through to standard login check below
+        }
+      }
+    }
+
+    return this.loginStudentWithPassword(kind, input);
+  }
+
   private recordFailedStudentLogin(normEmail: string, nowMs: number): number | null {
     const LOCKOUT_MS = 5 * 60 * 1000;
     const prev = this.loginFailedBuckets.get(normEmail) ?? { attempts: 0, lockedUntilMs: null };
@@ -8377,6 +8468,7 @@ export class ElectionEngine {
       details: `Account password reset via recovery word for ${official.matricNumber}.`,
     });
 
+    this.schedulePersist();
     return {
       recovered: true,
       message: 'Your password has been reset. You can now sign in with your new password.',
@@ -8427,6 +8519,7 @@ export class ElectionEngine {
       details: `Updated hashed password recovery word for ${official.matricNumber}.`,
     });
 
+    this.schedulePersist();
     return {
       saved: true,
       message: 'Recovery word saved securely. Keep it somewhere easy for you to remember.',

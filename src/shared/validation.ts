@@ -1,17 +1,21 @@
 import { z } from 'zod';
 
-export const MATRIC_NUMBER_REGEX = /^ENG\/(COE|CHE|AGE|CIE|MEE|EEE)\/\d{4}\/\d{2,6}$/i;
+export const MATRIC_NUMBER_REGEX = /^ENG\/(COE|CHE|AGE|CIE|MEE|EEE)\/\d{2,4}\/\d{2,6}$/i;
 
 export const matricNumberSchema = z
   .string()
   .trim()
-  .min(12, 'Use format ENG/DEPT/YEAR/NUMBER (e.g. ENG/COE/2023/001)')
-  .max(32, 'Matriculation number is too long')
-  .regex(
-    MATRIC_NUMBER_REGEX,
-    'Invalid matric number format. Use ENG/COE/YEAR/NUMBER, ENG/CHE/YEAR/NUMBER, ENG/AGE/YEAR/NUMBER, ENG/CIE/YEAR/NUMBER, or ENG/MEE/YEAR/NUMBER.'
-  )
-  .transform((val) => val.toUpperCase());
+  .transform((val) => val.replace(/\s+/g, '').toUpperCase())
+  .pipe(
+    z
+      .string()
+      .min(10, 'Use format ENG/DEPT/YEAR/NUMBER (e.g. ENG/COE/22/008 or ENG/COE/2023/001)')
+      .max(32, 'Matriculation number is too long')
+      .regex(
+        MATRIC_NUMBER_REGEX,
+        'Invalid matric number format. Use ENG/COE/YEAR/NUMBER, ENG/CHE/YEAR/NUMBER, ENG/AGE/YEAR/NUMBER, ENG/CIE/YEAR/NUMBER, ENG/MEE/YEAR/NUMBER, or ENG/EEE/YEAR/NUMBER.'
+      )
+  );
 
 export const studentLoginSchema = z.object({
   matricNumber: matricNumberSchema,

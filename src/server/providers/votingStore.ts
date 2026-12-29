@@ -129,6 +129,8 @@ export interface NormalizedVotingBackend {
   upsertStudents(rows: NormalizedStudentRow[]): Promise<void>;
   findStudentByMatric?(matricNumber: string): Promise<NormalizedStudentRow | null>;
   hasStudentAccountByStudentId?(studentId: string): Promise<boolean>;
+  getStudentAccountByStudentId?(studentId: string): Promise<NormalizedStudentAccountRow | null>;
+  getStudentAccountByEmail?(email: string): Promise<NormalizedStudentAccountRow | null>;
   listRegisteredStudentAccounts?(): Promise<
     Map<string, { id: string; accountStatus: StudentAccountStatus; email: string | null }>
   >;
@@ -371,6 +373,72 @@ export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
       throw mapRpcError(error);
     }
     return Boolean(data?.id);
+  }
+
+  async getStudentAccountByStudentId(studentId: string): Promise<NormalizedStudentAccountRow | null> {
+    const client = getSupabaseAdminClient();
+    if (!client) return null;
+    const { data, error } = await client
+      .from('dv_student_accounts')
+      .select('id,student_id,email,phone,password_hash,password_salt,account_status,email_verified,phone_verified,approved_by_id,approved_at')
+      .eq('student_id', studentId)
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      if (isSchemaMissingError(error)) {
+        this.schemaAvailable = false;
+        return null;
+      }
+      throw mapRpcError(error);
+    }
+    if (!data) return null;
+    return {
+      id: String(data.id),
+      student_id: String(data.student_id),
+      email: typeof data.email === 'string' ? data.email : null,
+      phone: typeof data.phone === 'string' ? data.phone : null,
+      password_hash: typeof data.password_hash === 'string' ? data.password_hash : null,
+      password_salt: typeof data.password_salt === 'string' ? data.password_salt : null,
+      account_status: (typeof data.account_status === 'string' ? data.account_status : 'approved') as StudentAccountStatus,
+      email_verified: Boolean(data.email_verified),
+      phone_verified: Boolean(data.phone_verified),
+      approved_by_id: typeof data.approved_by_id === 'string' ? data.approved_by_id : null,
+      approved_at: typeof data.approved_at === 'string' ? data.approved_at : null,
+    };
+  }
+
+  async getStudentAccountByEmail(email: string): Promise<NormalizedStudentAccountRow | null> {
+    const client = getSupabaseAdminClient();
+    if (!client) return null;
+    const normEmail = email.trim().toLowerCase();
+    if (!normEmail) return null;
+    const { data, error } = await client
+      .from('dv_student_accounts')
+      .select('id,student_id,email,phone,password_hash,password_salt,account_status,email_verified,phone_verified,approved_by_id,approved_at')
+      .eq('email', normEmail)
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      if (isSchemaMissingError(error)) {
+        this.schemaAvailable = false;
+        return null;
+      }
+      throw mapRpcError(error);
+    }
+    if (!data) return null;
+    return {
+      id: String(data.id),
+      student_id: String(data.student_id),
+      email: typeof data.email === 'string' ? data.email : null,
+      phone: typeof data.phone === 'string' ? data.phone : null,
+      password_hash: typeof data.password_hash === 'string' ? data.password_hash : null,
+      password_salt: typeof data.password_salt === 'string' ? data.password_salt : null,
+      account_status: (typeof data.account_status === 'string' ? data.account_status : 'approved') as StudentAccountStatus,
+      email_verified: Boolean(data.email_verified),
+      phone_verified: Boolean(data.phone_verified),
+      approved_by_id: typeof data.approved_by_id === 'string' ? data.approved_by_id : null,
+      approved_at: typeof data.approved_at === 'string' ? data.approved_at : null,
+    };
   }
 
   async listRegisteredStudentAccounts(): Promise<
@@ -822,6 +890,21 @@ export class InMemoryTransactionalVotingStore implements NormalizedVotingBackend
 
   async hasStudentAccountByStudentId(studentId: string): Promise<boolean> {
     return this.accounts.has(studentId);
+  }
+
+  async getStudentAccountByStudentId(studentId: string): Promise<NormalizedStudentAccountRow | null> {
+    const row = this.accounts.get(studentId);
+    return row ? { ...row } : null;
+  }
+
+  async getStudentAccountByEmail(email: string): Promise<NormalizedStudentAccountRow | null> {
+    const normEmail = email.trim().toLowerCase();
+    for (const row of this.accounts.values()) {
+      if (row.email && row.email.trim().toLowerCase() === normEmail) {
+        return { ...row };
+      }
+    }
+    return null;
   }
 
   async listRegisteredStudentAccounts(): Promise<

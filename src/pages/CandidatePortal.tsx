@@ -286,7 +286,7 @@ export function CandidatePortal({
     applicationId: editingAppId,
     electionId: activeElection.id,
     positionId,
-    matricNumber: matricInput.trim(),
+    matricNumber: (matricInput || user.matricNumber || '').replace(/\s+/g, '').toUpperCase(),
     phone,
     email,
     photoUrl,

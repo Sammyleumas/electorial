@@ -646,7 +646,7 @@ export function createApp() {
     handleStudentRegister('candidate')
   );
 
-  const handleStudentLogin = (kind: 'student' | 'candidate') => (req: Request, res: Response) => {
+  const handleStudentLogin = (kind: 'student' | 'candidate') => async (req: Request, res: Response) => {
     try {
       const parsed = studentPasswordLoginSchema.safeParse(req.body);
       res.setHeader('Cache-Control', 'no-store');
@@ -654,7 +654,13 @@ export function createApp() {
         res.status(400).json({ error: 'Invalid matriculation number or password.' });
         return;
       }
-      const user = electionEngine.loginStudentWithPassword(kind, parsed.data);
+      if (
+        (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production') &&
+        isSupabaseConfigured()
+      ) {
+        await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
+      }
+      const user = await electionEngine.loginStudentWithPasswordAsync(kind, parsed.data);
       const token = signSessionToken(user);
       emitSessionCookie(req, res, token);
       res.json({ token, user });
@@ -735,6 +741,12 @@ export function createApp() {
           });
           return;
         }
+        if (
+          (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production') &&
+          isSupabaseConfigured()
+        ) {
+          await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
+        }
         const out = await electionEngine.recoverStudentPasswordByWord(parsed.data);
         res.json(out);
       } catch (err) {
@@ -747,7 +759,7 @@ export function createApp() {
     '/api/student/recovery-word',
     requireAuth(['student', 'candidate']),
     rateLimit(15, 5 * 60 * 1000),
-    (req: AuthedRequest, res: Response) => {
+    async (req: AuthedRequest, res: Response) => {
       try {
         res.setHeader('Cache-Control', 'no-store');
         const parsed = studentSetRecoveryWordSchema.safeParse(req.body);
@@ -756,6 +768,12 @@ export function createApp() {
             error: parsed.error.issues[0]?.message ?? 'Invalid recovery word details.',
           });
           return;
+        }
+        if (
+          (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production') &&
+          isSupabaseConfigured()
+        ) {
+          await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
         }
         const out = electionEngine.setStudentRecoveryWord(req.sessionUser!.id, parsed.data);
         res.json(out);
