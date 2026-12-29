@@ -147,6 +147,8 @@ export interface NormalizedVotingBackend {
     studentId: string;
     expiresAt: string;
   }): Promise<void>;
+  deleteBallotAuthorizationsByElection?(electionId: string): Promise<number>;
+  countBallotsForElection?(electionId: string): Promise<number>;
   hasStudentVoted(electionId: string, studentId: string): Promise<boolean>;
   submitBallotAtomic(params: AtomicBallotSubmitParams): Promise<AtomicBallotSubmitResult>;
   getElectionTally(electionId: string): Promise<TallyAggregateRow[]>;
@@ -673,6 +675,29 @@ export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
     if (error) throw mapRpcError(error);
   }
 
+  async deleteBallotAuthorizationsByElection(electionId: string): Promise<number> {
+    const client = getSupabaseAdminClient();
+    if (!client) return 0;
+    const { data, error } = await client
+      .from('dv_ballot_authorizations')
+      .delete()
+      .eq('election_id', electionId)
+      .select('token_hash');
+    if (error) throw mapRpcError(error);
+    return Array.isArray(data) ? data.length : 0;
+  }
+
+  async countBallotsForElection(electionId: string): Promise<number> {
+    const client = getSupabaseAdminClient();
+    if (!client) return 0;
+    const { count, error } = await client
+      .from('dv_anonymous_ballots')
+      .select('id', { count: 'exact', head: true })
+      .eq('election_id', electionId);
+    if (error) throw mapRpcError(error);
+    return count ?? 0;
+  }
+
   async hasStudentVoted(electionId: string, studentId: string): Promise<boolean> {
     const client = getSupabaseAdminClient();
     if (!client) return false;
@@ -947,6 +972,21 @@ export class InMemoryTransactionalVotingStore implements NormalizedVotingBackend
     return this.participations.some(
       (p) => p.election_id === electionId && p.student_id === studentId
     );
+  }
+
+  async deleteBallotAuthorizationsByElection(electionId: string): Promise<number> {
+    let removed = 0;
+    for (const [tokenHash, auth] of this.authorizations.entries()) {
+      if (auth.electionId === electionId) {
+        this.authorizations.delete(tokenHash);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  async countBallotsForElection(electionId: string): Promise<number> {
+    return this.anonymousBallots.filter((b) => b.election_id === electionId).length;
   }
 
   /** Simulates PostgreSQL BEFORE UPDATE OR DELETE trigger (dv_prevent_ballot_mutation). */

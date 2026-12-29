@@ -25,6 +25,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AdminAnnouncementsModule } from '../components/AdminAnnouncementsModule.tsx';
 import { AdminCandidatesModule } from '../components/AdminCandidatesModule.tsx';
 import { AdminCountdownControls } from '../components/AdminCountdownControls.tsx';
+import { AdminElectionLifecycleControls } from '../components/AdminElectionLifecycleControls.tsx';
 import {
   AdminPasswordChangeCard,
   AdminRolesTable,
@@ -183,12 +184,16 @@ export function AdminPortal({
   const perms = new Set(user.permissions ?? []);
   const can = (p: string) => perms.has(p);
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (overrideElectionId?: string) => {
+    const targetId = overrideElectionId ?? selectedElectionId;
     try {
       const data = await apiFetch<DashboardPayload>(
-        `/api/admin/dashboard?electionId=${encodeURIComponent(selectedElectionId)}`
+        `/api/admin/dashboard?electionId=${encodeURIComponent(targetId)}`
       );
       setDashboard(data);
+      if (data.election.id !== selectedElectionId) {
+        setSelectedElectionId(data.election.id);
+      }
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load dashboard.');
@@ -1326,6 +1331,20 @@ export function AdminPortal({
                       ))}
                     </div>
                   </div>
+
+                  <AdminElectionLifecycleControls
+                    election={dashboard.election}
+                    allElections={dashboard.allElections}
+                    canManage={can('manage_elections')}
+                    onElectionChanged={async (msg, nextElectionId) => {
+                      flash(msg);
+                      if (nextElectionId) {
+                        setSelectedElectionId(nextElectionId);
+                      }
+                      await loadDashboard(nextElectionId);
+                      onDataChanged();
+                    }}
+                  />
                 </div>
               )}
 

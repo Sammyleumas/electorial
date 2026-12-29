@@ -108,6 +108,14 @@ export function CandidatePortal({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  // Candidates can register & submit applications whenever student registration or voting is open.
+  const applicationsOpen =
+    activeElection.registrationStatus === 'open' ||
+    activeElection.status === 'voting_open' ||
+    activeElection.status === 'candidate_registration_open' ||
+    activeElection.status === 'accreditation_open' ||
+    !activeElection.candidateListLocked;
+
   // Withdraw modal
   const [withdrawTarget, setWithdrawTarget] = useState<CandidateApplication | null>(null);
   const [withdrawReason, setWithdrawReason] = useState('');
@@ -648,11 +656,11 @@ export function CandidatePortal({
             <span className="hidden md:inline text-xs text-[#5C5C58]">
               {activeElection.academicSession} ·{' '}
               <StatusText
-                tone={activeElection.candidateListLocked ? 'danger' : 'accent'}
+                tone={applicationsOpen ? 'success' : 'danger'}
                 label={
-                  activeElection.candidateListLocked
-                    ? 'List Locked'
-                    : ELECTION_STATUS_LABELS[activeElection.status]
+                  applicationsOpen
+                    ? 'Applications Open'
+                    : 'List Locked'
                 }
               />
             </span>
@@ -709,7 +717,7 @@ export function CandidatePortal({
                 </div>
                 <button
                   type="button"
-                  disabled={activeElection.candidateListLocked}
+                  disabled={!applicationsOpen}
                   onClick={resetWizardForNew}
                   className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-50 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -1300,9 +1308,9 @@ export function CandidatePortal({
                             I confirm that all information provided is accurate and agree to follow the NUESA Election Guidelines and Electoral Committee screening process.
                           </span>
                         </label>
-                        {activeElection.candidateListLocked && (
+                        {!applicationsOpen && (
                           <div className="p-3.5 bg-[#FFFBEB] border border-[#D97706]/40 rounded-md text-xs text-[#92400E]">
-                            <strong>Candidate list is currently locked.</strong> New applications and edits are paused until the Election Chairperson unlocks the candidate list.
+                            <strong>Candidate applications are currently closed.</strong> New applications and edits are paused until the Election Committee opens registration or voting.
                           </div>
                         )}
 
@@ -1343,7 +1351,7 @@ export function CandidatePortal({
                         {!isRevisionMode && (
                           <button
                             type="button"
-                            disabled={saving || activeElection.candidateListLocked}
+                            disabled={saving || !applicationsOpen}
                             onClick={() => handleSave(false)}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#E5E5E2] rounded-md hover:border-[#242424] disabled:opacity-50 cursor-pointer"
                           >
@@ -1363,7 +1371,7 @@ export function CandidatePortal({
                         ) : (
                           <button
                             type="button"
-                            disabled={saving || !allDeclarationsAccepted || activeElection.candidateListLocked}
+                            disabled={saving || !allDeclarationsAccepted || !applicationsOpen}
                             onClick={() => handleSave(true)}
                             className="px-5 py-2 text-xs sm:text-sm font-semibold text-white bg-[#E7742B] hover:bg-[#CF621E] disabled:opacity-50 rounded-md cursor-pointer"
                           >
@@ -1394,7 +1402,7 @@ export function CandidatePortal({
                 </div>
                 <button
                   type="button"
-                  disabled={activeElection.candidateListLocked}
+                  disabled={!applicationsOpen}
                   onClick={resetWizardForNew}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#E7742B] rounded-md disabled:opacity-50 cursor-pointer"
                 >
@@ -1453,7 +1461,7 @@ export function CandidatePortal({
                           >
                             View Details
                           </button>
-                          {(app.status === 'draft' || app.correctionRequested) && !activeElection.candidateListLocked && (
+                          {(app.status === 'draft' || app.correctionRequested) && applicationsOpen && (
                             <button
                               type="button"
                               onClick={() => loadApplicationIntoWizard(app)}
@@ -1462,7 +1470,7 @@ export function CandidatePortal({
                               {app.correctionRequested ? 'Submit Revision' : 'Edit Draft'}
                             </button>
                           )}
-                          {app.status !== 'withdrawn' && !activeElection.candidateListLocked && (
+                          {app.status !== 'withdrawn' && applicationsOpen && (
                             <button
                               type="button"
                               onClick={() => setWithdrawTarget(app)}
@@ -1534,7 +1542,7 @@ export function CandidatePortal({
                     </div>
                   </div>
                   {(selectedApp.status === 'draft' || selectedApp.correctionRequested) &&
-                    !activeElection.candidateListLocked && (
+                    applicationsOpen && (
                       <button
                         type="button"
                         onClick={() => loadApplicationIntoWizard(selectedApp)}

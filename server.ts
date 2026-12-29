@@ -64,6 +64,9 @@ import {
   candidatePublishSchema,
   candidateReviewSchema,
   departmentCreateSchema,
+  electionCreateSchema,
+  electionDeleteSchema,
+  electionResetVotesSchema,
   electionUpdateSchema,
   positionCreateSchema,
   pushSubscribeSchema,
@@ -1684,6 +1687,50 @@ export function createApp() {
       }
       const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
       res.json({ election: electionEngine.updateElection(req.sessionUser!, id, parsed.data) });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.post('/api/admin/elections', requireAuth(['admin']), (req: AuthedRequest, res) => {
+    try {
+      const parsed = electionCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid election input.' });
+        return;
+      }
+      const created = electionEngine.createNewElection(req.sessionUser!, parsed.data);
+      res.status(201).json(created);
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.post('/api/admin/elections/:id/reset-votes', requireAuth(['admin']), async (req: AuthedRequest, res) => {
+    try {
+      const parsed = electionResetVotesSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'A written reason (min 6 characters) is required.' });
+        return;
+      }
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const result = await electionEngine.resetElectionVotingRecords(req.sessionUser!, id, parsed.data);
+      res.json(result);
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.delete('/api/admin/elections/:id', requireAuth(['admin']), async (req: AuthedRequest, res) => {
+    try {
+      const parsed = electionDeleteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'A written reason (min 6 characters) is required.' });
+        return;
+      }
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const result = await electionEngine.deletePreviousElection(req.sessionUser!, id, parsed.data);
+      res.json(result);
     } catch (err) {
       handleError(res, err);
     }

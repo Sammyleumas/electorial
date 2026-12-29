@@ -308,6 +308,21 @@ export const electionUpdateSchema = z.object({
   }).optional(),
 });
 
+export const electionCreateSchema = z.object({
+  title: z.string().trim().min(4, 'Election title must be at least 4 characters.').max(160),
+  academicSession: z.string().trim().min(4, 'Academic session is required (e.g. 2026/2027).').max(32),
+  description: z.string().trim().max(2000).optional(),
+  copyPositionsFromElectionId: z.string().trim().optional(),
+});
+
+export const electionResetVotesSchema = z.object({
+  reason: z.string().trim().min(6, 'Please provide a written reason (at least 6 characters).').max(500),
+});
+
+export const electionDeleteSchema = z.object({
+  reason: z.string().trim().min(6, 'Please provide a written reason (at least 6 characters).').max(500),
+});
+
 export const studentImportRowSchema = z.object({
   fullName: z.string().trim().min(3),
   matricNumber: matricNumberSchema,

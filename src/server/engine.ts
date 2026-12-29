@@ -3143,6 +3143,15 @@ export class ElectionEngine {
   }
 
   private isRegistrationWindowOpen(election: Election): { open: boolean; reason: string } {
+    // Allow candidates to register and apply whenever either student registration is open
+    // OR the voting window is actively open (even if the list was previously auto-locked or dates elapsed).
+    const regOpen = this.getEffectiveRegistrationStatus(election.id) === 'open';
+    if (election.status === 'voting_open') {
+      return { open: true, reason: 'Voting window is open — candidate applications are accepted.' };
+    }
+    if (regOpen) {
+      return { open: true, reason: 'Registration window is open — candidate applications are accepted.' };
+    }
     if (election.candidateListLocked) {
       return { open: false, reason: 'Candidate list is locked by the Election Chairperson.' };
     }
@@ -3892,7 +3901,9 @@ export class ElectionEngine {
 
   getAdminDashboard(actor: AuthSessionUser, electionId?: string) {
     this.assertAdminPerm(actor, 'view_dashboard');
-    const election = this.elections.find((e) => e.id === (electionId || this.elections[0]?.id));
+    const election =
+      (electionId ? this.elections.find((e) => e.id === electionId) : undefined) ??
+      this.elections[0];
     if (!election) throw new DomainError('Election not found.', 404);
 
     const deptScopedId = actor.departmentId ?? null;
@@ -5596,6 +5607,370 @@ export class ElectionEngine {
       targetId: positionId,
       details: `Removed electoral position "${pos.title}".`,
     });
+  }
+
+  private buildDefaultPositionsForElection(electionId: string): Position[] {
+    const shortId = electionId.replace(/[^a-z0-9]/gi, '').slice(-8) || crypto.randomUUID().slice(0, 6);
+    const defs = [
+      { key: 'pres', title: 'Faculty President', description: 'Chief executive officer and primary student representative of NUESA Faculty Chapter.', displayOrder: 1, minLevel: 400 },
+      { key: 'vp', title: 'Vice President', description: 'Coordinates academic welfare, inter-departmental committees, and deputizes for the President.', displayOrder: 2, minLevel: 300 },
+      { key: 'gensec', title: 'General Secretary', description: 'Custodian of official records, minutes, correspondence, and secretariat operations.', displayOrder: 3, minLevel: 300 },
+      { key: 'finsec', title: 'Financial Secretary', description: 'Maintains dues ledger, vouchers, and transparent quarterly financial reporting.', displayOrder: 4, minLevel: 300 },
+      { key: 'treas', title: 'Treasurer', description: 'Safeguards faculty funds and co-signs approved expenditures with audit documentation.', displayOrder: 5, minLevel: 300 },
+      { key: 'pro', title: 'Public Relations Officer', description: 'Leads official communications, press releases, and industry liaison visibility.', displayOrder: 6, minLevel: 200 },
+      { key: 'welfare', title: 'Director of Technical Innovation', description: 'Coordinates student innovation labs, technical workshops, and engineering competitions.', displayOrder: 7, minLevel: 200 },
+    ];
+    return defs.map((d) => ({
+      id: `pos_${shortId}_${d.key}`,
+      electionId,
+      title: d.title,
+      description: d.description,
+      displayOrder: d.displayOrder,
+      minLevel: d.minLevel,
+    }));
+  }
+
+  private createFreshElectionRecord(input: {
+    title: string;
+    academicSession: string;
+    description?: string;
+    copyPositionsFromElectionId?: string;
+    actorName?: string;
+  }): { election: Election; positions: Position[] } {
+    const nowMs = this.now().getTime();
+    const nowIso = new Date(nowMs).toISOString();
+    const day = 24 * 60 * 60 * 1000;
+    const facId = this.faculties[0]?.id ?? 'fac_eng';
+    const template =
+      (input.copyPositionsFromElectionId
+        ? this.elections.find((e) => e.id === input.copyPositionsFromElectionId)
+        : undefined) ?? this.elections[0];
+
+    const electionId = `elec_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
+    const election: Election = {
+      id: electionId,
+      facultyId: facId,
+      title: sanitizePlainText(input.title, 160),
+      academicSession: sanitizePlainText(input.academicSession, 32),
+      description: sanitizePlainText(
+        input.description?.trim() ||
+          `Official faculty-wide executive election for ${input.academicSession} open to all verified undergraduate students across the participating engineering departments.`,
+        2000
+      ),
+      guidelines:
+        template?.guidelines ||
+        [
+          '1. Only students listed on the official Faculty of Engineering register submitted by Heads of Departments are eligible to accredit and vote.',
+          '2. Voter accreditation must be completed before the announced accreditation deadline.',
+          '3. Candidate nomination is separate from voter accreditation. Every candidate who wishes to vote must also accredit as a voter.',
+          '4. Contested positions permit selection of exactly one candidate; uncontested positions present YES and NO choices.',
+          '5. Each accepted ballot is immutable, stored without voter identity, and issues a non-revealing verification receipt.',
+        ].join('\n\n'),
+      eligibilityRules:
+        template?.eligibilityRules ||
+        `Bonafide full-time undergraduate students (100L–500L) appearing in the official ${input.academicSession} Faculty of Engineering student register who complete accreditation and identity verification.`,
+      status: 'accreditation_open',
+      registrationStatus: 'open',
+      registrationOpenedAt: nowIso,
+      registrationOpenedByName: input.actorName ?? 'System',
+      registrationClosedAt: null,
+      registrationClosedByName: null,
+      candidateRegOpensAt: nowIso,
+      candidateRegClosesAt: new Date(nowMs + 30 * day).toISOString(),
+      candidateApprovalDeadlineAt: new Date(nowMs + 31 * day).toISOString(),
+      accreditationOpensAt: nowIso,
+      accreditationClosesAt: new Date(nowMs + 30 * day).toISOString(),
+      votingOpensAt: nowIso,
+      votingClosesAt: new Date(nowMs + 45 * day).toISOString(),
+      votingOpenedAt: null,
+      votingOpenedByName: null,
+      votingClosedAt: null,
+      votingClosedByName: null,
+      candidateListLocked: false,
+      candidateListLockedAt: null,
+      participatingDepartmentIds: this.departments.map((d) => d.id),
+      settings: template?.settings
+        ? { ...template.settings }
+        : {
+            allowAbstention: true,
+            displayCandidateLevel: true,
+            requireBiometricAccreditation: true,
+            requireBiometricVoting: true,
+            requireDeviceBinding: true,
+            maxCodeAttempts: 5,
+            maxBiometricRetries: 3,
+            biometricRetentionDays: 30,
+            autoPublishApprovedCandidates: true,
+            maxCandidatePhotoKb: 10240,
+          },
+    };
+
+    let createdPositions: Position[];
+    if (input.copyPositionsFromElectionId) {
+      const sourcePositions = this.positions
+        .filter((p) => p.electionId === input.copyPositionsFromElectionId)
+        .sort((a, b) => a.displayOrder - b.displayOrder);
+      if (sourcePositions.length > 0) {
+        const shortId = electionId.replace(/[^a-z0-9]/gi, '').slice(-8);
+        createdPositions = sourcePositions.map((p, idx) => ({
+          id: `pos_${shortId}_${idx + 1}_${crypto.randomUUID().slice(0, 4)}`,
+          electionId,
+          title: p.title,
+          description: p.description,
+          displayOrder: p.displayOrder,
+          minLevel: p.minLevel,
+        }));
+      } else {
+        createdPositions = this.buildDefaultPositionsForElection(electionId);
+      }
+    } else {
+      createdPositions = this.buildDefaultPositionsForElection(electionId);
+    }
+
+    // Place new election at the front so public/default views immediately point to the fresh cycle.
+    this.elections.unshift(election);
+    this.positions.push(...createdPositions);
+    return { election, positions: createdPositions };
+  }
+
+  /** Creates a brand-new election with open registration and fresh positions so the app can be reused cleanly. */
+  createNewElection(
+    actor: AuthSessionUser,
+    input: {
+      title: string;
+      academicSession: string;
+      description?: string;
+      copyPositionsFromElectionId?: string;
+    }
+  ): { election: Election; positions: Position[] } {
+    this.assertAdminPerm(actor, 'manage_elections');
+    const result = this.createFreshElectionRecord({
+      ...input,
+      actorName: actor.fullName,
+    });
+    this.recordAudit({
+      electionId: result.election.id,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'election.created',
+      targetType: 'election',
+      targetId: result.election.id,
+      details: `Created new election "${result.election.title}" (${result.election.academicSession}) with ${result.positions.length} position(s) and open registration.`,
+    });
+    this.schedulePersist();
+    return result;
+  }
+
+  /**
+   * Resets/deletes local voting records for an election so voting can be re-run cleanly.
+   * Preserves official student register records, student login accounts, passwords, and candidates.
+   * Deletes mutable remote ballot authorization tokens and reports any immutable remote ballots.
+   */
+  async resetElectionVotingRecords(
+    actor: AuthSessionUser,
+    electionId: string,
+    input: { reason: string }
+  ): Promise<{
+    election: Election;
+    clearedParticipations: number;
+    clearedBallots: number;
+    clearedSelections: number;
+    clearedAuths: number;
+    clearedPublications: number;
+    deletedRemoteAuths: number;
+    remoteImmutableBallotsCount: number;
+  }> {
+    this.assertAdminPerm(actor, 'manage_elections');
+    const election = this.elections.find((e) => e.id === electionId);
+    if (!election) throw new DomainError('Election not found.', 404);
+    const reason = sanitizePlainText(input.reason, 500);
+    if (reason.length < 6) {
+      throw new DomainError('A documented reason (at least 6 characters) is required to reset voting records.', 400);
+    }
+
+    const clearedParticipations = this.participations.filter((p) => p.electionId === electionId).length;
+    const clearedBallots = this.anonymousBallots.filter((b) => b.electionId === electionId).length;
+    const clearedSelections = this.ballotSelections.filter((s) => s.electionId === electionId).length;
+    const clearedAuths = this.anonymousBallotAuths.filter((a) => a.electionId === electionId).length;
+    const clearedPublications =
+      (this.publications.has(electionId) ? 1 : 0) + (this.resultReviews.has(electionId) ? 1 : 0);
+
+    this.participations = this.participations.filter((p) => p.electionId !== electionId);
+    this.anonymousBallots = this.anonymousBallots.filter((b) => b.electionId !== electionId);
+    this.ballotSelections = this.ballotSelections.filter((s) => s.electionId !== electionId);
+    this.anonymousBallotAuths = this.anonymousBallotAuths.filter((a) => a.electionId !== electionId);
+    this.publications.delete(electionId);
+    this.resultReviews.delete(electionId);
+
+    const nowMs = this.now().getTime();
+    const nowIso = new Date(nowMs).toISOString();
+    for (const ent of this.entitlements) {
+      if (ent.electionId === electionId) {
+        ent.canVote = true;
+        ent.consumedAt = null;
+      }
+    }
+    for (const elig of this.electionEligibilities) {
+      if (elig.electionId === electionId) {
+        elig.participationStatus = 'not_yet_voted';
+        elig.votedAt = null;
+      }
+    }
+
+    election.status = 'accreditation_open';
+    election.registrationStatus = 'open';
+    election.registrationOpenedAt = nowIso;
+    election.registrationOpenedByName = actor.fullName;
+    election.candidateListLocked = false;
+    election.candidateListLockedAt = null;
+    election.votingOpenedAt = null;
+    election.votingOpenedByName = null;
+    election.votingClosedAt = null;
+    election.votingClosedByName = null;
+    if (new Date(election.votingClosesAt).getTime() <= nowMs) {
+      election.votingClosesAt = new Date(nowMs + 45 * 24 * 60 * 60 * 1000).toISOString();
+    }
+
+    let deletedRemoteAuths = 0;
+    let remoteImmutableBallotsCount = 0;
+    if (this.normalizedVotingStore?.deleteBallotAuthorizationsByElection) {
+      try {
+        deletedRemoteAuths = await this.normalizedVotingStore.deleteBallotAuthorizationsByElection(electionId);
+      } catch {
+        // Non-fatal if remote store is offline or unavailable in local mode
+      }
+    }
+    if (this.normalizedVotingStore?.countBallotsForElection) {
+      try {
+        remoteImmutableBallotsCount = await this.normalizedVotingStore.countBallotsForElection(electionId);
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    this.recordAudit({
+      electionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'election.voting_records_reset',
+      targetType: 'election',
+      targetId: electionId,
+      details: `Reset voting records for "${election.title}". Cleared ${clearedParticipations} participation(s), ${clearedBallots} ballot(s), ${clearedSelections} selection(s), ${clearedAuths} auth token(s), ${clearedPublications} publication/review record(s). Remote auths deleted: ${deletedRemoteAuths}. Immutable remote ballots remaining: ${remoteImmutableBallotsCount}. Reason: ${reason}`,
+    });
+    this.schedulePersist();
+    return {
+      election,
+      clearedParticipations,
+      clearedBallots,
+      clearedSelections,
+      clearedAuths,
+      clearedPublications,
+      deletedRemoteAuths,
+      remoteImmutableBallotsCount,
+    };
+  }
+
+  /**
+   * Deletes a previous election and all linked positions, candidates, applications, voting records,
+   * publications, and election-scoped announcements while preserving the official student register and login accounts.
+   * Auto-creates a fresh open election if the deleted election was the last remaining one.
+   */
+  async deletePreviousElection(
+    actor: AuthSessionUser,
+    electionId: string,
+    input: { reason: string }
+  ): Promise<{
+    deleted: true;
+    deletedElectionId: string;
+    deletedTitle: string;
+    nextActiveElectionId: string;
+    autoCreatedNewElection: boolean;
+    remoteImmutableBallotsCount: number;
+  }> {
+    this.assertAdminPerm(actor, 'manage_elections');
+    const target = this.elections.find((e) => e.id === electionId);
+    if (!target) throw new DomainError('Election not found.', 404);
+    const reason = sanitizePlainText(input.reason, 500);
+    if (reason.length < 6) {
+      throw new DomainError('A documented reason (at least 6 characters) is required to delete an election.', 400);
+    }
+
+    let remoteImmutableBallotsCount = 0;
+    if (this.normalizedVotingStore?.deleteBallotAuthorizationsByElection) {
+      try {
+        await this.normalizedVotingStore.deleteBallotAuthorizationsByElection(electionId);
+      } catch {
+        // Non-fatal
+      }
+    }
+    if (this.normalizedVotingStore?.countBallotsForElection) {
+      try {
+        remoteImmutableBallotsCount = await this.normalizedVotingStore.countBallotsForElection(electionId);
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const removedAppIds = new Set(
+      this.applications.filter((a) => a.electionId === electionId).map((a) => a.id)
+    );
+    const deletedTitle = target.title;
+
+    this.elections = this.elections.filter((e) => e.id !== electionId);
+    this.positions = this.positions.filter((p) => p.electionId !== electionId);
+    this.applications = this.applications.filter((a) => a.electionId !== electionId);
+    this.applicationRevisions = this.applicationRevisions.filter(
+      (r) => !removedAppIds.has(r.applicationId)
+    );
+    this.reviewRecords = this.reviewRecords.filter(
+      (r) => r.electionId !== electionId && !removedAppIds.has(r.applicationId)
+    );
+    this.candidates = this.candidates.filter((c) => c.electionId !== electionId);
+    this.candidateSnapshots = this.candidateSnapshots.filter((s) => s.electionId !== electionId);
+    this.participations = this.participations.filter((p) => p.electionId !== electionId);
+    this.anonymousBallots = this.anonymousBallots.filter((b) => b.electionId !== electionId);
+    this.ballotSelections = this.ballotSelections.filter((s) => s.electionId !== electionId);
+    this.anonymousBallotAuths = this.anonymousBallotAuths.filter((a) => a.electionId !== electionId);
+    this.entitlements = this.entitlements.filter((e) => e.electionId !== electionId);
+    this.accreditations = this.accreditations.filter((a) => a.electionId !== electionId);
+    this.electionEligibilities = this.electionEligibilities.filter((e) => e.electionId !== electionId);
+    this.publications.delete(electionId);
+    this.resultReviews.delete(electionId);
+    this.announcements = this.announcements.filter((a) => a.electionId !== electionId);
+
+    let autoCreatedNewElection = false;
+    if (this.elections.length === 0) {
+      const year = this.now().getFullYear();
+      this.createFreshElectionRecord({
+        title: `${year}/${year + 1} NUESA Faculty General Election`,
+        academicSession: `${year}/${year + 1}`,
+        actorName: actor.fullName,
+      });
+      autoCreatedNewElection = true;
+    }
+
+    const nextActiveElectionId = this.elections[0].id;
+    this.recordAudit({
+      electionId: nextActiveElectionId,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role!,
+      action: 'election.deleted',
+      targetType: 'election',
+      targetId: electionId,
+      details: `Deleted election "${deletedTitle}" (${electionId}) and all linked positions, candidates, applications, and voting records. Student register and login accounts preserved.${autoCreatedNewElection ? ` Auto-created fresh election ${nextActiveElectionId}.` : ''} Immutable remote ballots remaining for deleted ID: ${remoteImmutableBallotsCount}. Reason: ${reason}`,
+    });
+    this.schedulePersist();
+    return {
+      deleted: true,
+      deletedElectionId: electionId,
+      deletedTitle,
+      nextActiveElectionId,
+      autoCreatedNewElection,
+      remoteImmutableBallotsCount,
+    };
   }
 
   createDepartment(

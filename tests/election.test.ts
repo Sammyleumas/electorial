@@ -3175,5 +3175,168 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     });
     expect(reloggedIn.matricNumber).toBe('ENG/COE/22/008');
   });
+
+  it('45. candidate applications open during registration/voting, delete voting records, create new election, and delete previous election', async () => {
+    const { engine, chair } = setupClaimedEngine();
+    const { InMemoryTransactionalVotingStore } = await import('../src/server/providers/votingStore.ts');
+    const votingStore = new InMemoryTransactionalVotingStore();
+    engine.setNormalizedVotingBackend(votingStore);
+
+    // Seed two students
+    engine.registerStudentForTest({
+      id: 'stu_reuse_1',
+      matricNumber: 'ENG/COE/22/501',
+      fullName: 'Adaeze Reuse',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_cpe',
+      departmentCode: 'COE',
+      departmentName: 'Computer Engineering',
+      academicLevel: 400,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: 'adaeze.reuse@example.com',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+    const v1 = engine.verifyStudentForRegistration({
+      matricNumber: 'ENG/COE/22/501',
+      verificationName: 'Adaeze',
+    });
+    const reg1 = await engine.registerStudentAccount('candidate', {
+      matricNumber: v1.student.matricNumber,
+      fullName: 'Adaeze Reuse',
+      departmentId: v1.student.departmentId,
+      email: 'adaeze.reuse@example.com',
+      password: 'ReusePass#1',
+      confirmPassword: 'ReusePass#1',
+      verifiedStudentId: v1.student.id,
+    });
+
+    // Simulate list locked and expired reg date, while registrationStatus is still OPEN
+    engine.setCandidateListLocked(chair, 'elec_2026', true);
+    engine.updateElection(chair, 'elec_2026', {
+      candidateRegOpensAt: '2019-12-01T00:00:00.000Z',
+      candidateRegClosesAt: '2020-01-01T00:00:00.000Z',
+    });
+
+    // Candidate can still apply while registrationStatus is open
+    const eligOpenReg = engine.checkCandidateEligibility(v1.student.id, {
+      electionId: 'elec_2026',
+      matricNumber: 'ENG/COE/22/501',
+    });
+    expect(eligOpenReg.eligible).toBe(true);
+
+    // Close registration, open voting -> candidate can STILL apply while voting_open!
+    engine.closeRegistrationWindow(chair, 'elec_2026');
+    const eligClosedReg = engine.checkCandidateEligibility(v1.student.id, {
+      electionId: 'elec_2026',
+      matricNumber: 'ENG/COE/22/501',
+    });
+    expect(eligClosedReg.eligible).toBe(false);
+
+    engine.openVotingWindow(chair, 'elec_2026');
+    const eligDuringVoting = engine.checkCandidateEligibility(v1.student.id, {
+      electionId: 'elec_2026',
+      matricNumber: 'ENG/COE/22/501',
+    });
+    expect(eligDuringVoting.eligible).toBe(true);
+
+    const submittedDuringVoting = await engine.upsertCandidateApplication(v1.student.id, {
+      electionId: 'elec_2026',
+      positionId: 'pos_pres',
+      matricNumber: 'ENG/COE/22/501',
+      phone: '08012345678',
+      email: 'adaeze.reuse@example.com',
+      biography: 'Committed student leader applying during the active window.',
+      manifestoSummary: 'Practical reforms for laboratories and student representation.',
+      manifestoFull:
+        'Full manifesto focused on improving engineering labs, academic mentoring, transparent budgets, and responsive student leadership across all departments.',
+      proposedPlans: ['Upgrade computer engineering laboratory workstations'],
+      leadershipExperience: 'Class representative for two academic sessions.',
+      declarationAccepted: true,
+      submitNow: true,
+    });
+    expect(submittedDuringVoting.status).toBe('submitted');
+
+    // Approve & publish candidate, cast a ballot, then reset voting records
+    await engine.reviewCandidateApplication(chair, submittedDuringVoting.id, {
+      action: 'approved',
+      reason: 'Approved by committee after verification.',
+      overrideLock: true,
+    });
+    const auth = await engine.issueAnonymousBallotAuthorizationAsync(v1.student.id, 'elec_2026');
+    const selections = auth.ballot.map((pos) => ({
+      positionId: pos.positionId,
+      candidateId: pos.candidates[0]?.id ?? null,
+      choiceType: (pos.mode === 'uncontested' ? 'yes' : 'candidate') as 'yes' | 'candidate',
+    }));
+    await engine.submitAnonymousBallot({
+      authenticatedStudentId: v1.student.id,
+      electionId: 'elec_2026',
+      authorizationToken: auth.authorizationToken,
+      idempotencyKey: 'idem-reuse-1',
+      selections,
+    });
+
+    // Confirm student has voted before reset
+    expect(() => engine.issueAnonymousBallotAuthorization(v1.student.id, 'elec_2026')).toThrow(/already submitted/i);
+
+    // Reset voting records with mandatory reason
+    const resetRes = await engine.resetElectionVotingRecords(chair, 'elec_2026', {
+      reason: 'Clearing test election votes before reuse',
+    });
+    expect(resetRes.clearedParticipations).toBe(1);
+    expect(resetRes.clearedBallots).toBe(1);
+    expect(resetRes.election.registrationStatus).toBe('open');
+    expect(resetRes.election.candidateListLocked).toBe(false);
+    // Remote mock store records immutable ballot count accurately
+    expect(resetRes.remoteImmutableBallotsCount).toBe(1);
+
+    // Audit log records reason
+    expect(
+      engine.getAdminAuditLogs(chair).some((l) => l.action === 'election.voting_records_reset' && l.details.includes('Clearing test election votes'))
+    ).toBe(true);
+
+    // Create a brand new election reusing positions
+    const created = engine.createNewElection(chair, {
+      title: '2026/2027 NUESA General Election',
+      academicSession: '2026/2027',
+      copyPositionsFromElectionId: 'elec_2026',
+    });
+    expect(created.election.registrationStatus).toBe('open');
+    expect(created.positions.length).toBeGreaterThanOrEqual(7);
+    expect(created.positions.every((p) => p.electionId === created.election.id)).toBe(true);
+
+    // Delete the previous election while keeping student register & account intact
+    const delPrev = await engine.deletePreviousElection(chair, 'elec_2026', {
+      reason: 'Previous election completed and archived',
+    });
+    expect(delPrev.deleted).toBe(true);
+    expect(delPrev.nextActiveElectionId).toBe(created.election.id);
+    expect(delPrev.autoCreatedNewElection).toBe(false);
+    expect(engine.getPublicOverview().activeElection?.id).toBe(created.election.id);
+
+    // Student account still logs in cleanly!
+    const stillLogsIn = await engine.loginStudentWithPasswordAsync('student', {
+      matricNumber: 'ENG/COE/22/501',
+      password: 'ReusePass#1',
+    });
+    expect(stillLogsIn.matricNumber).toBe('ENG/COE/22/501');
+
+    // Delete any remaining seeded election(s) so we truly verify auto-create when 0 remain
+    const remainingIds = engine.getPublicOverview().elections.map((e) => e.id);
+    let delLast = await engine.deletePreviousElection(chair, remainingIds[0], {
+      reason: 'Starting completely fresh session cycle',
+    });
+    for (let i = 1; i < remainingIds.length; i++) {
+      delLast = await engine.deletePreviousElection(chair, remainingIds[i], {
+        reason: 'Removing previous archived election for reuse',
+      });
+    }
+    expect(delLast.autoCreatedNewElection).toBe(true);
+    expect(delLast.nextActiveElectionId).not.toBe(created.election.id);
+    expect(engine.getPublicOverview().activeElection?.id).toBe(delLast.nextActiveElectionId);
+    expect(engine.getPublicOverview().registrationStatus).toBe('open');
+  });
 });
 
