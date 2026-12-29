@@ -105,6 +105,8 @@ export function AdminCandidatesModule({
   const [overrideLock, setOverrideLock] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<ReviewActionType | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [modalNotice, setModalNotice] = useState<string | null>(null);
 
   // Publication & Lock preview
   const [lockPreview, setLockPreview] = useState<CandidateLockPreview | null>(null);
@@ -170,6 +172,9 @@ export function AdminCandidatesModule({
     setFeedbackText('');
     setInternalNoteText('');
     setStandaloneNote('');
+    setOverrideLock(false);
+    setModalError(null);
+    setModalNotice(null);
     try {
       const res = await apiFetch<{
         application: CandidateApplication;
@@ -179,7 +184,9 @@ export function AdminCandidatesModule({
       setRegCheck(res.registerVerification);
       setFlagNote(res.application.completenessFlagNote ?? '');
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to load application details.');
+      const msg = err instanceof Error ? err.message : 'Unable to load application details.';
+      setModalError(msg);
+      onError(msg);
     } finally {
       setLoadingDetail(false);
     }
@@ -187,6 +194,44 @@ export function AdminCandidatesModule({
 
   const executeReviewAction = async (action: ReviewActionType) => {
     if (!detailApp) return;
+    setModalError(null);
+    setModalNotice(null);
+    onError('');
+
+    const cleanReason = feedbackText.trim();
+    if (election.candidateListLocked) {
+      if (!can('override_locked_candidates')) {
+        const msg =
+          'Candidate list is locked. Post-lock changes require Election Chairperson or Super Admin override approval.';
+        setModalError(msg);
+        onError(msg);
+        return;
+      }
+      if (!overrideLock) {
+        const msg =
+          'The candidate list is locked. Check "Authorize Chairperson post-lock override" and enter a reason (at least 10 characters) to continue.';
+        setModalError(msg);
+        onError(msg);
+        return;
+      }
+      if (cleanReason.length < 10) {
+        const msg =
+          'Provide a written decision reason (minimum 10 characters) for any post-lock change.';
+        setModalError(msg);
+        onError(msg);
+        return;
+      }
+    } else if (
+      (action === 'rejected' || action === 'disqualified' || action === 'request_correction') &&
+      cleanReason.length < 5
+    ) {
+      const msg =
+        'Provide a clear written reason/feedback (minimum 5 characters) before completing this action.';
+      setModalError(msg);
+      onError(msg);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await apiFetch<{ application: CandidateApplication }>(
@@ -195,7 +240,7 @@ export function AdminCandidatesModule({
           method: 'POST',
           body: {
             action,
-            reason: feedbackText.trim(),
+            reason: cleanReason,
             internalNote: internalNoteText.trim(),
             overrideLock,
           },
@@ -205,21 +250,35 @@ export function AdminCandidatesModule({
       setPendingConfirm(null);
       setFeedbackText('');
       setInternalNoteText('');
-      onFlash(
+      setOverrideLock(false);
+      const okMsg =
         action === 'approved'
           ? `Approved and published ${res.application.fullName} (${res.application.applicationReference}) to the Candidates page.`
-          : `Updated ${res.application.applicationReference} -> ${action.replace(/_/g, ' ')}.`
-      );
-      await Promise.all([loadQueue(), onRefreshDashboard()]);
+          : action === 'rejected'
+            ? `Rejected ${res.application.fullName} (${res.application.applicationReference}) and removed from the public directory.`
+            : action === 'disqualified'
+              ? `Disqualified ${res.application.fullName} (${res.application.applicationReference}) and removed from the public directory.`
+              : `Updated ${res.application.applicationReference} → ${action.replace(/_/g, ' ')}.`;
+      setModalNotice(okMsg);
+      onFlash(okMsg);
+      await Promise.all([loadQueue(), loadLockPreview(), onRefreshDashboard()]);
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Review action failed.');
+      const msg = err instanceof Error ? err.message : 'Review action failed.';
+      setModalError(msg);
+      onError(msg);
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleAddInternalNote = async () => {
-    if (!detailApp || standaloneNote.trim().length < 3) return;
+    if (!detailApp) return;
+    if (standaloneNote.trim().length < 3) {
+      setModalError('Enter an internal note of at least 3 characters.');
+      return;
+    }
+    setModalError(null);
+    setModalNotice(null);
     setSubmitting(true);
     try {
       const res = await apiFetch<{ application: CandidateApplication }>(
@@ -231,9 +290,13 @@ export function AdminCandidatesModule({
       );
       setDetailApp(res.application);
       setStandaloneNote('');
-      onFlash('Internal reviewer note saved (never visible to candidate).');
+      const msg = 'Internal reviewer note saved (never visible to candidate).';
+      setModalNotice(msg);
+      onFlash(msg);
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to save internal note.');
+      const msg = err instanceof Error ? err.message : 'Unable to save internal note.';
+      setModalError(msg);
+      onError(msg);
     } finally {
       setSubmitting(false);
     }
@@ -241,6 +304,14 @@ export function AdminCandidatesModule({
 
   const handleToggleFlag = async (flagged: boolean) => {
     if (!detailApp) return;
+    setModalError(null);
+    setModalNotice(null);
+    if (flagged && flagNote.trim().length < 5) {
+      const msg = 'Enter a short note (at least 5 characters) explaining the missing information.';
+      setModalError(msg);
+      onError(msg);
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await apiFetch<{ application: CandidateApplication }>(
@@ -251,16 +322,22 @@ export function AdminCandidatesModule({
         }
       );
       setDetailApp(res.application);
-      onFlash(flagged ? 'Application flagged for missing information.' : 'Completeness flag cleared.');
+      const msg = flagged ? 'Application flagged for missing information.' : 'Completeness flag cleared.';
+      setModalNotice(msg);
+      onFlash(msg);
       await loadQueue();
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to update completeness flag.');
+      const msg = err instanceof Error ? err.message : 'Unable to update completeness flag.';
+      setModalError(msg);
+      onError(msg);
     } finally {
       setSubmitting(false);
     }
   };
 
   const handlePublishSingle = async (appId: string, published: boolean) => {
+    setModalError(null);
+    setModalNotice(null);
     setSubmitting(true);
     try {
       const res = await apiFetch<{ application: CandidateApplication }>(
@@ -273,14 +350,16 @@ export function AdminCandidatesModule({
       if (detailApp?.id === appId) {
         setDetailApp(res.application);
       }
-      onFlash(
-        published
-          ? `${res.application.fullName} is now published in the public Candidates Directory.`
-          : `${res.application.fullName} removed from the public Candidates Directory.`
-      );
+      const msg = published
+        ? `${res.application.fullName} is now published in the public Candidates Directory.`
+        : `${res.application.fullName} removed from the public Candidates Directory.`;
+      setModalNotice(msg);
+      onFlash(msg);
       await Promise.all([loadQueue(), loadLockPreview(), onRefreshDashboard()]);
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Publication update failed.');
+      const msg = err instanceof Error ? err.message : 'Publication update failed.';
+      setModalError(msg);
+      onError(msg);
     } finally {
       setSubmitting(false);
     }
@@ -789,12 +868,45 @@ export function AdminCandidatesModule({
                 onClick={() => {
                   setDetailApp(null);
                   setPendingConfirm(null);
+                  setModalError(null);
+                  setModalNotice(null);
                 }}
                 className="p-1.5 text-[#5C5C58] hover:text-[#242424] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {modalError && (
+              <div
+                role="alert"
+                className="mx-5 mt-4 p-3 text-xs font-medium text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/40 rounded-md flex items-start justify-between gap-3"
+              >
+                <span>{modalError}</span>
+                <button
+                  type="button"
+                  onClick={() => setModalError(null)}
+                  className="text-[#B91C1C] hover:underline shrink-0 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+            {modalNotice && (
+              <div
+                role="status"
+                className="mx-5 mt-4 p-3 text-xs font-medium text-[#1E822C] bg-[#F0FDF4] border border-[#25A937]/40 rounded-md flex items-start justify-between gap-3"
+              >
+                <span>{modalNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setModalNotice(null)}
+                  className="text-[#1E822C] hover:underline shrink-0 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
 
             {detailApp && (
               <div className="p-5 sm:p-6 space-y-6 text-xs">
@@ -973,16 +1085,27 @@ export function AdminCandidatesModule({
                       )}
                     </div>
 
-                    {election.candidateListLocked && can('override_locked_candidates') && (
-                      <label className="flex items-center gap-2 text-[#92400E]">
-                        <input
-                          type="checkbox"
-                          checked={overrideLock}
-                          onChange={(e) => setOverrideLock(e.target.checked)}
-                          className="accent-[#E7742B]"
-                        />
-                        Authorize Chairperson post-lock override (requires 10+ char reason)
-                      </label>
+                    {election.candidateListLocked && (
+                      can('override_locked_candidates') ? (
+                        <label className="flex items-start gap-2.5 p-3 bg-[#FFFBEB] border border-[#D97706]/50 rounded-md text-[#92400E] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={overrideLock}
+                            onChange={(e) => {
+                              setOverrideLock(e.target.checked);
+                              if (e.target.checked) setModalError(null);
+                            }}
+                            className="mt-0.5 accent-[#E7742B] cursor-pointer"
+                          />
+                          <span>
+                            <strong>Candidate list is locked.</strong> Check this box to authorize Chairperson post-lock override (requires a reason of at least 10 characters in the feedback box below).
+                          </span>
+                        </label>
+                      ) : (
+                        <div className="p-3 bg-[#FEF2F2] border border-[#B91C1C]/35 rounded-md text-[#991B1B]">
+                          <strong>Candidate list is locked.</strong> Only the Election Chairperson or Super Admin can approve, reject, or modify candidates after locking.
+                        </div>
+                      )
                     )}
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -993,8 +1116,15 @@ export function AdminCandidatesModule({
                         <textarea
                           rows={2}
                           value={feedbackText}
-                          onChange={(e) => setFeedbackText(e.target.value)}
-                          placeholder="Visible to the candidate. Required for Reject, Disqualify, or Request Corrections."
+                          onChange={(e) => {
+                            setFeedbackText(e.target.value);
+                            if (modalError) setModalError(null);
+                          }}
+                          placeholder={
+                            election.candidateListLocked
+                              ? 'Required for post-lock change (minimum 10 characters).'
+                              : 'Visible to the candidate. Required for Reject, Disqualify, or Request Corrections (min 5 chars).'
+                          }
                           className="w-full px-3 py-2 border border-[#E5E5E2] rounded-md"
                         />
                       </div>
@@ -1013,17 +1143,46 @@ export function AdminCandidatesModule({
                       </div>
                     </div>
 
+                    {modalError && (
+                      <div
+                        role="alert"
+                        className="p-3 text-xs font-medium text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/40 rounded-md"
+                      >
+                        {modalError}
+                      </div>
+                    )}
+
                     {pendingConfirm ? (
-                      <div className="p-3.5 bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-md flex flex-wrap items-center justify-between gap-3">
+                      <div className="p-3.5 bg-[#FEF2F2] border border-[#B91C1C]/40 rounded-md space-y-3">
                         <p className="text-[#242424]">
                           Confirm decision:{' '}
                           <strong className="uppercase">{pendingConfirm.replace(/_/g, ' ')}</strong> for{' '}
                           <strong>{detailApp.fullName}</strong>?
                         </p>
-                        <div className="flex gap-2">
+                        {election.candidateListLocked && can('override_locked_candidates') && !overrideLock && (
+                          <label className="flex items-start gap-2 p-2.5 bg-[#FFFBEB] border border-[#D97706]/50 rounded text-[#92400E] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={overrideLock}
+                              onChange={(e) => {
+                                setOverrideLock(e.target.checked);
+                                if (e.target.checked) setModalError(null);
+                              }}
+                              className="mt-0.5 accent-[#E7742B] cursor-pointer"
+                            />
+                            <span>
+                              Confirm post-lock override (required because the candidate list is locked; reason must be 10+ chars).
+                            </span>
+                          </label>
+                        )}
+                        <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
-                            onClick={() => setPendingConfirm(null)}
+                            disabled={submitting}
+                            onClick={() => {
+                              setPendingConfirm(null);
+                              setModalError(null);
+                            }}
                             className="px-3 py-1.5 bg-white border border-[#E5E5E2] rounded-md cursor-pointer"
                           >
                             Cancel
@@ -1031,10 +1190,24 @@ export function AdminCandidatesModule({
                           <button
                             type="button"
                             disabled={submitting}
-                            onClick={() => executeReviewAction(pendingConfirm)}
-                            className="px-4 py-1.5 font-semibold text-white bg-[#242424] rounded-md cursor-pointer"
+                            onClick={() => void executeReviewAction(pendingConfirm)}
+                            className={`px-4 py-1.5 font-semibold text-white disabled:opacity-60 rounded-md cursor-pointer ${
+                              pendingConfirm === 'rejected' || pendingConfirm === 'disqualified'
+                                ? 'bg-[#B91C1C] hover:bg-[#991B1B]'
+                                : pendingConfirm === 'approved'
+                                  ? 'bg-[#25A937] hover:bg-[#1E822C]'
+                                  : 'bg-[#242424] hover:bg-black'
+                            }`}
                           >
-                            {submitting ? 'Saving…' : 'Confirm Action'}
+                            {submitting
+                              ? 'Saving…'
+                              : pendingConfirm === 'rejected'
+                                ? 'Confirm Reject'
+                                : pendingConfirm === 'disqualified'
+                                  ? 'Confirm Disqualify'
+                                  : pendingConfirm === 'approved'
+                                    ? 'Confirm Approve & Publish'
+                                    : 'Confirm Action'}
                           </button>
                         </div>
                       </div>
@@ -1042,36 +1215,56 @@ export function AdminCandidatesModule({
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => setPendingConfirm('approved')}
-                          className="px-3.5 py-2 font-semibold text-white bg-[#25A937] rounded-md cursor-pointer"
+                          disabled={submitting}
+                          onClick={() => {
+                            setModalError(null);
+                            setPendingConfirm('approved');
+                          }}
+                          className="px-3.5 py-2 font-semibold text-white bg-[#25A937] hover:bg-[#1E822C] disabled:opacity-60 rounded-md cursor-pointer"
                         >
                           Approve &amp; Publish
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPendingConfirm('request_correction')}
-                          className="px-3.5 py-2 font-semibold text-[#92400E] border border-[#D97706]/50 bg-[#FFFBEB] rounded-md cursor-pointer"
+                          disabled={submitting}
+                          onClick={() => {
+                            setModalError(null);
+                            setPendingConfirm('request_correction');
+                          }}
+                          className="px-3.5 py-2 font-semibold text-[#92400E] border border-[#D97706]/50 bg-[#FFFBEB] disabled:opacity-60 rounded-md cursor-pointer"
                         >
                           Request Corrections
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPendingConfirm('pending_review')}
-                          className="px-3 py-2 font-medium border border-[#E5E5E2] rounded-md cursor-pointer"
+                          disabled={submitting}
+                          onClick={() => {
+                            setModalError(null);
+                            setPendingConfirm('pending_review');
+                          }}
+                          className="px-3 py-2 font-medium border border-[#E5E5E2] disabled:opacity-60 rounded-md cursor-pointer"
                         >
                           Mark Pending Review
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPendingConfirm('rejected')}
-                          className="px-3.5 py-2 font-semibold text-[#B91C1C] border border-[#B91C1C]/40 rounded-md cursor-pointer"
+                          disabled={submitting}
+                          onClick={() => {
+                            setModalError(null);
+                            setPendingConfirm('rejected');
+                          }}
+                          className="px-3.5 py-2 font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 rounded-md cursor-pointer"
                         >
                           Reject
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPendingConfirm('disqualified')}
-                          className="px-3 py-2 font-medium text-[#5C5C58] border border-[#E5E5E2] rounded-md cursor-pointer"
+                          disabled={submitting}
+                          onClick={() => {
+                            setModalError(null);
+                            setPendingConfirm('disqualified');
+                          }}
+                          className="px-3 py-2 font-semibold text-[#7F1D1D] border border-[#B91C1C]/40 hover:bg-[#FEF2F2] disabled:opacity-60 rounded-md cursor-pointer"
                         >
                           Disqualify
                         </button>

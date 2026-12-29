@@ -2934,5 +2934,46 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     });
     expect(reVerify.verified).toBe(true);
   });
+
+  it('41. enforces post-lock override rules when rejecting an approved candidate and removes them from public directory', async () => {
+    const { engine, chair } = setupClaimedEngine();
+    const apps = engine.getAdminApplications(chair, 'elec_2026');
+    const target = apps.find((a) => a.status === 'approved')!;
+    expect(target).toBeTruthy();
+
+    // Lock candidate list
+    const locked = engine.setCandidateListLocked(chair, 'elec_2026', true, 'Final locked list');
+    expect(locked.candidateListLocked).toBe(true);
+
+    // Reject without overrideLock -> 403
+    await expect(
+      engine.reviewCandidateApplication(chair, target.id, {
+        action: 'rejected',
+        reason: 'Just a demo candidate',
+        overrideLock: false,
+      })
+    ).rejects.toMatchObject({ statusCode: 403 });
+
+    // Reject with overrideLock but reason < 10 chars -> 400
+    await expect(
+      engine.reviewCandidateApplication(chair, target.id, {
+        action: 'rejected',
+        reason: 'Demo',
+        overrideLock: true,
+      })
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    // Reject with overrideLock + valid reason -> succeeds and removes from public directory
+    const rejected = await engine.reviewCandidateApplication(chair, target.id, {
+      action: 'rejected',
+      reason: 'Just a demo candidate',
+      overrideLock: true,
+    });
+    expect(rejected.status).toBe('rejected');
+    expect(rejected.isPublished).toBe(false);
+    expect(
+      engine.getPublicCandidates({ electionId: 'elec_2026' }).some((c) => c.id === target.publishedCandidateId)
+    ).toBe(false);
+  });
 });
 

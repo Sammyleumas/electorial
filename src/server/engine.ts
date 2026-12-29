@@ -4471,6 +4471,7 @@ export class ElectionEngine {
       targetId: app.id,
       details: `${app.applicationReference} (${app.fullName}): ${cleanNote || 'Cleared'}`,
     });
+    this.schedulePersist();
     return this.projectApplicationForAdmin(app, true);
   }
 
@@ -4507,6 +4508,7 @@ export class ElectionEngine {
       targetId: app.id,
       details: `Added internal committee note on ${app.applicationReference}.`,
     });
+    this.schedulePersist();
     return this.projectApplicationForAdmin(app, true);
   }
 
@@ -4598,6 +4600,7 @@ export class ElectionEngine {
         title: 'Additional Information Requested for Nomination',
         body: `The Election Committee requested corrections on ${app.applicationReference} (${app.positionTitle}): ${cleanReason}`,
       });
+      this.schedulePersist();
       return this.projectApplicationForAdmin(app, true);
     }
 
@@ -4723,6 +4726,7 @@ export class ElectionEngine {
       body: `Your nomination (${app.applicationReference}) for ${app.positionTitle} status is now "${input.action.replace(/_/g, ' ')}". ${app.reviewReason ?? ''}`,
     });
 
+    this.schedulePersist();
     return this.projectApplicationForAdmin(app, true);
   }
 
@@ -4816,6 +4820,7 @@ export class ElectionEngine {
       });
     }
 
+    this.schedulePersist();
     return this.projectApplicationForAdmin(app, true);
   }
 
@@ -5005,6 +5010,7 @@ export class ElectionEngine {
         ? `Locked approved candidate list prior to voting.${snapshotNote}`
         : `Unlocked candidate list with authorized executive action. ${sanitizePlainText(notes ?? '', 250)}`,
     });
+    this.schedulePersist();
     return election;
   }
 
