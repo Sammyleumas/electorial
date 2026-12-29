@@ -3032,5 +3032,54 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
     expect(delAudit?.details).toContain('Demo test candidate removed before voting');
     expect(delAudit?.details).toContain(target.applicationReference);
   });
+
+  it('43. verifies candidate/student account presence remotely while rejecting stale deleted session accountIds', async () => {
+    const { engine } = setupClaimedEngine();
+    const { InMemoryTransactionalVotingStore } = await import('../src/server/providers/votingStore.ts');
+    const votingStore = new InMemoryTransactionalVotingStore();
+    engine.setNormalizedVotingBackend(votingStore);
+
+    engine.registerStudentForTest({
+      id: 'stu_cand_sync_1',
+      matricNumber: 'ENG/COE/22/888',
+      fullName: 'Remote Sync Candidate',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_cpe',
+      departmentCode: 'COE',
+      departmentName: 'Computer Engineering',
+      academicLevel: 400,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: '',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+
+    await votingStore.upsertStudentAccounts([
+      {
+        id: 'acc_remote_live_1',
+        student_id: 'stu_cand_sync_1',
+        email: null,
+        phone: null,
+        password_hash: 'hash',
+        password_salt: 'salt',
+        account_status: 'approved',
+        email_verified: false,
+        phone_verified: false,
+        approved_by_id: null,
+        approved_at: null,
+      },
+    ]);
+
+    // Missing from local memory, but present remotely with matching accountId -> true
+    expect(engine.isStudentAccountPresent('stu_cand_sync_1', 'acc_remote_live_1')).toBe(false);
+    expect(await engine.isStudentAccountPresentAsync('stu_cand_sync_1', 'acc_remote_live_1')).toBe(true);
+
+    // Stale token from a deleted/older accountId -> false
+    expect(await engine.isStudentAccountPresentAsync('stu_cand_sync_1', 'acc_old_deleted')).toBe(false);
+
+    // Missing both locally and remotely -> false
+    expect(await engine.isStudentAccountPresentAsync('stu_missing_999', 'acc_missing_999')).toBe(false);
+  });
 });
 

@@ -244,7 +244,11 @@ function requireAuth(allowedKinds?: Array<AuthSessionUser['kind']>) {
       if (shouldSyncRemote) {
         await electionEngine.refreshRemoteSnapshotIfStale().catch(() => false);
       }
-      if (!electionEngine.isStudentAccountPresent(user.id, user.accountId)) {
+      const stillPresent = await electionEngine.isStudentAccountPresentAsync(
+        user.id,
+        user.accountId
+      );
+      if (!stillPresent) {
         res.status(401).json({
           error: 'This account is no longer active. Please register again or contact the Election Committee.',
         });

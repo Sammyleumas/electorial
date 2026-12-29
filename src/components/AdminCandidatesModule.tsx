@@ -663,6 +663,8 @@ export function AdminCandidatesModule({
                               name={app.fullName}
                               departmentCode={app.departmentCode}
                               photoUrl={app.photoUrl}
+                              aspect="square"
+                              size="xs"
                             />
                           </div>
                           <div>
@@ -1038,6 +1040,8 @@ export function AdminCandidatesModule({
                           name={detailApp.fullName}
                           departmentCode={detailApp.departmentCode}
                           photoUrl={null}
+                          aspect="square"
+                          size="md"
                         />
                       )}
                     </div>

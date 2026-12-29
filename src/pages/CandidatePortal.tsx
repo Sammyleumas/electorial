@@ -661,8 +661,23 @@ export function CandidatePortal({
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-5xl w-full mx-auto space-y-6">
           {error && (
-            <div className="p-3.5 text-xs sm:text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-md flex items-start justify-between gap-3">
-              <span>{error}</span>
+            <div
+              role="alert"
+              className="p-3.5 text-xs sm:text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-md flex items-start justify-between gap-3"
+            >
+              <div className="space-y-2">
+                <p>{error}</p>
+                {/no longer active|session expired|authentication required/i.test(error) && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-md cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out &amp; Sign In Again
+                  </button>
+                )}
+              </div>
               <button type="button" onClick={() => setError(null)} className="shrink-0 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -1065,6 +1080,8 @@ export function CandidatePortal({
                                 name={user.fullName}
                                 departmentCode={user.departmentCode ?? 'ENG'}
                                 photoUrl={null}
+                                aspect="square"
+                                size="lg"
                               />
                             )}
                           </div>
@@ -1228,6 +1245,8 @@ export function CandidatePortal({
                                   name={user.fullName}
                                   departmentCode={user.departmentCode ?? 'ENG'}
                                   photoUrl={null}
+                                  aspect="square"
+                                  size="sm"
                                 />
                               )}
                             </div>
@@ -1281,6 +1300,30 @@ export function CandidatePortal({
                             I confirm that all information provided is accurate and agree to follow the NUESA Election Guidelines and Electoral Committee screening process.
                           </span>
                         </label>
+                        {activeElection.candidateListLocked && (
+                          <div className="p-3.5 bg-[#FFFBEB] border border-[#D97706]/40 rounded-md text-xs text-[#92400E]">
+                            <strong>Candidate list is currently locked.</strong> New applications and edits are paused until the Election Chairperson unlocks the candidate list.
+                          </div>
+                        )}
+
+                        {error && (
+                          <div
+                            role="alert"
+                            className="p-3 text-xs font-medium text-[#B91C1C] bg-[#FEF2F2] border border-[#B91C1C]/30 rounded-md space-y-2"
+                          >
+                            <p>{error}</p>
+                            {/no longer active|session expired|authentication required/i.test(error) && (
+                              <button
+                                type="button"
+                                onClick={onLogout}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-md cursor-pointer"
+                              >
+                                <LogOut className="w-3.5 h-3.5" />
+                                Sign Out &amp; Sign In Again
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 

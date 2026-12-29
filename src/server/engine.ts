@@ -2187,6 +2187,21 @@ export class ElectionEngine {
     );
   }
 
+  async isStudentAccountPresentAsync(studentId: string, accountId?: string): Promise<boolean> {
+    if (this.isStudentAccountPresent(studentId, accountId)) return true;
+    if (!this.normalizedVotingStore?.listRegisteredStudentAccounts) return false;
+    try {
+      const remoteMap = await this.normalizedVotingStore.listRegisteredStudentAccounts();
+      const remote = remoteMap.get(studentId);
+      if (!remote) return false;
+      if (accountId && remote.id !== accountId) return false;
+      if (remote.accountStatus === 'revoked') return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   authenticateAdmin(email: string, passcode: string): AuthSessionUser {
     this.syncSuperAdminEmailFromEnv();
     const normalizedEmail = email.trim().toLowerCase();
@@ -3732,6 +3747,7 @@ export class ElectionEngine {
         });
       }
 
+      this.schedulePersist();
       return this.projectApplicationForCandidate(existing, true);
     }
 
@@ -3820,6 +3836,7 @@ export class ElectionEngine {
       });
     }
 
+    this.schedulePersist();
     return this.projectApplicationForCandidate(created, true);
   }
 
@@ -3860,6 +3877,7 @@ export class ElectionEngine {
       targetId: app.id,
       details: `Withdrew nomination ${app.applicationReference} for ${app.positionTitle}. Reason: ${cleanReason}`,
     });
+    this.schedulePersist();
     return this.projectApplicationForCandidate(app, true);
   }
 
@@ -7802,6 +7820,7 @@ export class ElectionEngine {
         accountStatus: account.accountStatus,
       };
 
+      this.schedulePersist();
       return {
         user,
         accountStatus: account.accountStatus,

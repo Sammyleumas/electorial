@@ -41,12 +41,14 @@ export function CandidatePortrait({
   departmentCode,
   photoUrl,
   aspect = 'portrait',
+  size = 'lg',
   className = '',
 }: {
   name: string;
   departmentCode: string;
   photoUrl: string | null;
   aspect?: 'portrait' | 'square';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
   className?: string;
 }) {
   const [failed, setFailed] = useState(false);
@@ -73,15 +75,28 @@ export function CandidatePortrait({
     );
   }
 
+  const initialsCls = {
+    xs: 'text-xs font-bold',
+    sm: 'text-xl font-bold',
+    md: 'text-2xl font-bold',
+    lg: 'text-3xl sm:text-4xl font-bold',
+  }[size];
+  const deptCls = {
+    xs: 'hidden',
+    sm: 'mt-0.5 font-mono text-[9px] leading-tight text-[#5C5C58] tracking-wide truncate max-w-full px-1',
+    md: 'mt-1 font-mono text-[10px] text-[#5C5C58] tracking-wider truncate max-w-full px-2',
+    lg: 'mt-2 font-mono text-xs text-[#5C5C58] tracking-wider truncate max-w-full px-2',
+  }[size];
+
   return (
     <div
-      className={`flex flex-col items-center justify-center bg-[#F7F7F5] border-b border-[#E5E5E2] select-none ${aspectCls} ${className}`}
+      className={`w-full h-full flex flex-col items-center justify-center bg-[#F7F7F5] border-b border-[#E5E5E2] select-none overflow-hidden ${aspectCls} ${className}`}
       aria-label={`Monogram portrait for ${name}`}
     >
-      <span className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#242424]">
+      <span className={`font-display tracking-tight text-[#242424] leading-none ${initialsCls}`}>
         {initials || 'NV'}
       </span>
-      <span className="mt-2 font-mono text-xs text-[#5C5C58] tracking-wider">
+      <span className={deptCls}>
         {departmentCode} · NUESA
       </span>
     </div>
