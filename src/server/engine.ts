@@ -3975,9 +3975,23 @@ export class ElectionEngine {
     };
   }
 
+  async getRemoteStudentAccountsMap(): Promise<
+    Map<string, { id: string; accountStatus: StudentAccountStatus; email: string | null }>
+  > {
+    if (!this.normalizedVotingStore?.listRegisteredStudentAccounts) {
+      return new Map();
+    }
+    try {
+      return await this.normalizedVotingStore.listRegisteredStudentAccounts();
+    } catch {
+      return new Map();
+    }
+  }
+
   getAdminStudents(
     actor: AuthSessionUser,
-    filters: { electionId?: string; departmentId?: string; level?: number; q?: string }
+    filters: { electionId?: string; departmentId?: string; level?: number; q?: string },
+    remoteAccounts?: Map<string, { id: string; accountStatus: StudentAccountStatus; email: string | null }>
   ): StudentRecord[] {
     this.assertAdminPerm(actor, 'view_students');
     const electionId = filters.electionId || this.elections[0]?.id;
@@ -3994,6 +4008,8 @@ export class ElectionEngine {
         return true;
       })
       .map((s) => {
+        const localAccount = this.studentAccounts.find((a) => a.studentId === s.id);
+        const remoteAccount = !localAccount ? remoteAccounts?.get(s.id) : undefined;
         const acc = this.accreditations.find(
           (a) => a.electionId === electionId && a.studentId === s.id
         );
@@ -4002,6 +4018,8 @@ export class ElectionEngine {
         );
         return {
           ...s,
+          accountStatus: localAccount?.accountStatus ?? remoteAccount?.accountStatus ?? 'unregistered',
+          hasAccount: Boolean(localAccount || remoteAccount),
           accreditationStatus: acc?.status ?? 'not_accredited',
           hasVoted: voted,
         };
@@ -8731,15 +8749,17 @@ export class ElectionEngine {
 
   private buildStudentVerificationRow(
     stu: StudentRecord,
-    election: Election
+    election: Election,
+    remoteAccounts?: Map<string, { id: string; accountStatus: StudentAccountStatus; email: string | null }>
   ): StudentVerificationRowView {
     const acc = this.studentAccounts.find((a) => a.studentId === stu.id) ?? null;
+    const remote = !acc ? remoteAccounts?.get(stu.id) ?? null : null;
     const access = this.evaluateElectionAccess(stu.id, election.id);
     const fac = this.faculties.find((f) => f.id === stu.facultyId);
 
     return {
       studentId: stu.id,
-      accountId: acc?.id ?? null,
+      accountId: acc?.id ?? remote?.id ?? null,
       fullName: stu.fullName,
       matricNumber: stu.matricNumber,
       facultyCode: fac?.code ?? 'ENG',
@@ -8751,18 +8771,28 @@ export class ElectionEngine {
       studentStatus: stu.studentStatus ?? 'active',
       officialEmailMasked: maskEmail(stu.verifiedEmail),
       officialPhoneMasked: maskPhone(stu.verifiedPhone),
-      registeredEmailMasked: acc ? maskEmail(acc.email) : '—',
+      registeredEmailMasked: acc
+        ? maskEmail(acc.email)
+        : remote?.email && !remote.email.endsWith('@no-email.dept-vote.local')
+          ? maskEmail(remote.email)
+          : '—',
       registeredPhoneMasked: acc ? maskPhone(acc.phone) : '—',
       emailVerified: acc?.emailVerified ?? false,
       phoneVerified: acc?.phoneVerified ?? false,
       registeredAt: acc?.registeredAt ?? null,
-      accountStatus: acc?.accountStatus ?? 'unregistered',
-      registerMatchStatus: acc?.registerMatchStatus ?? null,
-      matchLabel: acc?.matchLabel ?? 'Not yet registered',
+      accountStatus: acc?.accountStatus ?? remote?.accountStatus ?? 'unregistered',
+      registerMatchStatus: acc?.registerMatchStatus ?? (remote ? 'manual_review' : null),
+      matchLabel:
+        acc?.matchLabel ??
+        (remote ? 'Account Found in Database (Not Synced Locally)' : 'Not yet registered'),
       discrepancies: acc?.discrepancies ?? [],
       submittedSnapshot: acc ? { ...acc.submittedSnapshot } : null,
       assignedReviewerName: acc?.assignedReviewerName ?? null,
-      latestDecisionReason: acc?.latestDecisionReason ?? null,
+      latestDecisionReason:
+        acc?.latestDecisionReason ??
+        (remote
+          ? 'This account exists in the persistent database. Delete it to allow the student to re-register.'
+          : null),
       approvedByName: acc?.approvedByName ?? null,
       approvedAt: acc?.approvedAt ?? null,
       eligibilityStatus: access.eligibilityStatus,
@@ -8787,7 +8817,8 @@ export class ElectionEngine {
       level?: string;
       accountStatus?: string;
       matchStatus?: string;
-    }
+    },
+    remoteAccounts?: Map<string, { id: string; accountStatus: StudentAccountStatus; email: string | null }>
   ): AdminStudentVerificationDashboardPayload {
     this.assertAdminPerm(actor, 'view_student_verification');
     const election = this.elections.find((e) => e.id === (electionId || this.elections[0]?.id));
@@ -8801,7 +8832,9 @@ export class ElectionEngine {
       ? this.departments.filter((d) => d.id === actor.departmentId)
       : this.departments;
 
-    const allRows = scopedStudents.map((s) => this.buildStudentVerificationRow(s, election));
+    const allRows = scopedStudents.map((s) =>
+      this.buildStudentVerificationRow(s, election, remoteAccounts)
+    );
 
     const totalOfficialStudents = allRows.length;
     const totalRegisteredAccounts = allRows.filter((r) => r.accountStatus !== 'unregistered').length;
@@ -9213,22 +9246,36 @@ export class ElectionEngine {
     }
 
     const accountIdx = this.studentAccounts.findIndex((a) => a.studentId === student.id);
-    if (accountIdx === -1) {
+    const localAccount = accountIdx !== -1 ? this.studentAccounts[accountIdx] : null;
+
+    let remoteExists = false;
+    if (!localAccount && this.normalizedVotingStore?.hasStudentAccountByStudentId) {
+      remoteExists = await this.normalizedVotingStore
+        .hasStudentAccountByStudentId(student.id)
+        .catch(() => false);
+    }
+
+    if (!localAccount && !remoteExists) {
       throw new DomainError('This student does not have a registered account to delete.', 404);
     }
-    const account = this.studentAccounts[accountIdx];
-    const prevStatus = account.accountStatus;
+
+    const prevStatus: StudentAccountStatus = localAccount?.accountStatus ?? 'registered';
+    const deletedAccountId = localAccount?.id ?? `remote_${student.id}`;
 
     const election = this.elections.find((e) => e.id === (input.electionId || this.elections[0]?.id));
     if (!election) throw new DomainError('Election not found.', 404);
 
-    // Remove only the login account in memory (rollback if remote delete fails).
-    this.studentAccounts.splice(accountIdx, 1);
+    // Remove local login account in memory (rollback if remote delete fails).
+    if (localAccount && accountIdx !== -1) {
+      this.studentAccounts.splice(accountIdx, 1);
+    }
     if (this.normalizedVotingStore?.deleteStudentAccount) {
       try {
-        await this.normalizedVotingStore.deleteStudentAccount(account.id, student.id);
+        await this.normalizedVotingStore.deleteStudentAccount(localAccount?.id ?? '', student.id);
       } catch (err) {
-        this.studentAccounts.splice(accountIdx, 0, account);
+        if (localAccount && accountIdx !== -1) {
+          this.studentAccounts.splice(accountIdx, 0, localAccount);
+        }
         if (err instanceof NormalizedStoreError) {
           throw new DomainError(err.message, err.statusCode);
         }
@@ -9239,8 +9286,13 @@ export class ElectionEngine {
     // Clear any stale login/recovery lockouts so the student can immediately re-register and sign in.
     const normMatric = normalizeMatricNumber(student.matricNumber);
     this.loginFailedBuckets.delete(normMatric);
-    this.loginFailedBuckets.delete(`acct:${account.id}`);
-    if (account.email) this.loginFailedBuckets.delete(account.email.toLowerCase());
+    if (localAccount) {
+      this.loginFailedBuckets.delete(`acct:${localAccount.id}`);
+      if (localAccount.email) this.loginFailedBuckets.delete(localAccount.email.toLowerCase());
+    }
+    if (student.verifiedEmail) {
+      this.loginFailedBuckets.delete(student.verifiedEmail.trim().toLowerCase());
+    }
     this.recoveryFailedBuckets.delete(`rec:${normMatric}`);
 
     const hadVoted = this.participations.some(
@@ -9248,7 +9300,7 @@ export class ElectionEngine {
     );
 
     this.appendApprovalHistory({
-      studentAccountId: account.id,
+      studentAccountId: deletedAccountId,
       student,
       officerId: actor.id,
       officerName: actor.fullName,
@@ -9266,8 +9318,8 @@ export class ElectionEngine {
       actorRole: actor.role,
       action: 'student_account.deleted',
       targetType: 'student_account',
-      targetId: account.id,
-      details: `${student.matricNumber}: login account deleted (${prevStatus} -> unregistered) so student can re-register. Register record preserved. Prior vote preserved: ${hadVoted ? 'yes' : 'no'}. Reason: ${reasonClean}`,
+      targetId: deletedAccountId,
+      details: `${student.matricNumber}: ${localAccount ? 'login account' : 'orphaned database login account'} deleted (${prevStatus} -> unregistered) so student can re-register. Register record preserved. Prior vote preserved: ${hadVoted ? 'yes' : 'no'}. Reason: ${reasonClean}`,
     });
 
     this.schedulePersist();

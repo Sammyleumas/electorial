@@ -1209,15 +1209,20 @@ export function createApp() {
     }
   });
 
-  app.get('/api/admin/students', requireAuth(['admin']), (req: AuthedRequest, res) => {
+  app.get('/api/admin/students', requireAuth(['admin']), async (req: AuthedRequest, res) => {
     try {
       const level = req.query.level ? Number(req.query.level) : undefined;
-      const students = electionEngine.getAdminStudents(req.sessionUser!, {
-        electionId: typeof req.query.electionId === 'string' ? req.query.electionId : undefined,
-        departmentId: typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined,
-        level: level && !Number.isNaN(level) ? level : undefined,
-        q: typeof req.query.q === 'string' ? req.query.q : undefined,
-      });
+      const remoteAccounts = await electionEngine.getRemoteStudentAccountsMap();
+      const students = electionEngine.getAdminStudents(
+        req.sessionUser!,
+        {
+          electionId: typeof req.query.electionId === 'string' ? req.query.electionId : undefined,
+          departmentId: typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined,
+          level: level && !Number.isNaN(level) ? level : undefined,
+          q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        },
+        remoteAccounts
+      );
       res.json({ students });
     } catch (err) {
       handleError(res, err);
@@ -1974,10 +1979,11 @@ export function createApp() {
   // Least-privilege RBAC: only registration_officer, election_chairperson, super_admin.
   // Technical, Candidate, and Results officers have ZERO student approval privileges.
   // ==========================================================================
-  const handleAdminVerificationDashboard = (req: AuthedRequest, res: Response) => {
+  const handleAdminVerificationDashboard = async (req: AuthedRequest, res: Response) => {
     try {
       const electionId =
         typeof req.query.electionId === 'string' ? req.query.electionId : undefined;
+      const remoteAccounts = await electionEngine.getRemoteStudentAccountsMap();
       const payload = electionEngine.getAdminStudentVerificationDashboard(
         req.sessionUser!,
         electionId,
@@ -1994,7 +2000,8 @@ export function createApp() {
                 : undefined,
           matchStatus:
             typeof req.query.matchStatus === 'string' ? req.query.matchStatus : undefined,
-        }
+        },
+        remoteAccounts
       );
       res.setHeader('Cache-Control', 'no-store');
       res.json(payload);

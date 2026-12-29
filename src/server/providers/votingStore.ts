@@ -129,6 +129,9 @@ export interface NormalizedVotingBackend {
   upsertStudents(rows: NormalizedStudentRow[]): Promise<void>;
   findStudentByMatric?(matricNumber: string): Promise<NormalizedStudentRow | null>;
   hasStudentAccountByStudentId?(studentId: string): Promise<boolean>;
+  listRegisteredStudentAccounts?(): Promise<
+    Map<string, { id: string; accountStatus: StudentAccountStatus; email: string | null }>
+  >;
   listExistingStudentMatrics(): Promise<Set<string>>;
   insertStudentsSkipDuplicates(
     rows: NormalizedStudentRow[]
@@ -368,6 +371,51 @@ export class SupabaseNormalizedVotingStore implements NormalizedVotingBackend {
       throw mapRpcError(error);
     }
     return Boolean(data?.id);
+  }
+
+  async listRegisteredStudentAccounts(): Promise<
+    Map<string, { id: string; accountStatus: StudentAccountStatus; email: string | null }>
+  > {
+    const out = new Map<
+      string,
+      { id: string; accountStatus: StudentAccountStatus; email: string | null }
+    >();
+    const client = getSupabaseAdminClient();
+    if (!client) return out;
+
+    const pageSize = 1000;
+    let from = 0;
+    while (true) {
+      const { data, error } = await client
+        .from('dv_student_accounts')
+        .select('id,student_id,account_status,email')
+        .range(from, from + pageSize - 1);
+      if (error) {
+        if (isSchemaMissingError(error)) {
+          this.schemaAvailable = false;
+          return out;
+        }
+        throw mapRpcError(error);
+      }
+      if (!data || data.length === 0) break;
+      for (const row of data) {
+        const studentId = typeof row.student_id === 'string' ? row.student_id : '';
+        const id = typeof row.id === 'string' ? row.id : '';
+        if (!studentId || !id) continue;
+        const rawStatus =
+          typeof row.account_status === 'string'
+            ? (row.account_status as StudentAccountStatus)
+            : 'registered';
+        out.set(studentId, {
+          id,
+          accountStatus: rawStatus,
+          email: typeof row.email === 'string' ? row.email : null,
+        });
+      }
+      if (data.length < pageSize) break;
+      from += pageSize;
+    }
+    return out;
   }
 
   async listExistingStudentMatrics(): Promise<Set<string>> {
@@ -765,9 +813,32 @@ export class InMemoryTransactionalVotingStore implements NormalizedVotingBackend
 
   async deleteStudentAccount(accountId: string, studentId: string): Promise<void> {
     this.accounts.delete(studentId);
-    for (const [k, row] of this.accounts.entries()) {
-      if (row.id === accountId) this.accounts.delete(k);
+    if (accountId) {
+      for (const [k, row] of this.accounts.entries()) {
+        if (row.id === accountId) this.accounts.delete(k);
+      }
     }
+  }
+
+  async hasStudentAccountByStudentId(studentId: string): Promise<boolean> {
+    return this.accounts.has(studentId);
+  }
+
+  async listRegisteredStudentAccounts(): Promise<
+    Map<string, { id: string; accountStatus: StudentAccountStatus; email: string | null }>
+  > {
+    const out = new Map<
+      string,
+      { id: string; accountStatus: StudentAccountStatus; email: string | null }
+    >();
+    for (const [studentId, row] of this.accounts.entries()) {
+      out.set(studentId, {
+        id: row.id,
+        accountStatus: row.account_status,
+        email: row.email,
+      });
+    }
+    return out;
   }
 
   async upsertEligibilities(rows: NormalizedEligibilityRow[]): Promise<void> {

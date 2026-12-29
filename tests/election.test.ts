@@ -2865,6 +2865,74 @@ describe('DEPT-VOTE Master Architecture & Security Suite', () => {
         retryAfterSeconds: 300,
       });
     }
+
+    // Verify orphaned database-only account (missing from local memory, e.g. ENG/COE/21/029)
+    // is surfaced in both Student Register and Verification Dashboard, and can be deleted so they can re-register.
+    engine.registerStudentForTest({
+      id: 'stu_orphan_029',
+      matricNumber: 'ENG/COE/21/029',
+      fullName: 'JONAH, Audu Ishaku',
+      facultyId: 'fac_eng',
+      departmentId: 'dept_cpe',
+      departmentCode: 'COE',
+      departmentName: 'Computer Engineering',
+      academicLevel: 500,
+      academicSession: '2025/2026',
+      studentStatus: 'active',
+      verifiedEmail: '',
+      verifiedPhone: null,
+      isEligible: true,
+    });
+    await votingStore.upsertStudentAccounts([
+      {
+        id: 'acc_orphan_remote_029',
+        student_id: 'stu_orphan_029',
+        email: null,
+        phone: null,
+        password_hash: 'hash',
+        password_salt: 'salt',
+        account_status: 'pending_admin_approval',
+        email_verified: false,
+        phone_verified: false,
+        approved_by_id: null,
+        approved_at: null,
+      },
+    ]);
+
+    // Blocks re-registration before cleanup
+    await expect(
+      engine.verifyStudentForRegistrationAsync({
+        matricNumber: 'ENG/COE/21/029',
+        verificationName: 'Audu',
+      })
+    ).rejects.toThrow(/already exists/i);
+
+    const remoteMap = await engine.getRemoteStudentAccountsMap();
+    const stuList = engine.getAdminStudents(chair, { q: 'ENG/COE/21/029' }, remoteMap);
+    expect(stuList[0]?.hasAccount).toBe(true);
+    expect(stuList[0]?.accountStatus).toBe('pending_admin_approval');
+
+    const verDash = engine.getAdminStudentVerificationDashboard(
+      chair,
+      election.id,
+      { q: 'ENG/COE/21/029' },
+      remoteMap
+    );
+    expect(verDash.records[0]?.accountId).toBe('acc_orphan_remote_029');
+    expect(verDash.records[0]?.accountStatus).toBe('pending_admin_approval');
+
+    const orphanDel = await engine.adminDeleteStudentAccount(chair, 'stu_orphan_029', {
+      reason: 'Forgot password and recovery word',
+    });
+    expect(orphanDel.deleted).toBe(true);
+    expect(votingStore.accounts.has('stu_orphan_029')).toBe(false);
+
+    // Student can now immediately re-verify and register again
+    const reVerify = await engine.verifyStudentForRegistrationAsync({
+      matricNumber: 'ENG/COE/21/029',
+      verificationName: 'Audu',
+    });
+    expect(reVerify.verified).toBe(true);
   });
 });
 

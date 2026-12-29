@@ -146,6 +146,9 @@ export function AdminPortal({
   const [stuLevel, setStuLevel] = useState('');
   const [csvText, setCsvText] = useState(SAMPLE_CSV);
   const [csvPreview, setCsvPreview] = useState<CsvPreview | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<StudentRecord | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   // Candidates
   const [applications, setApplications] = useState<CandidateApplication[]>([]);
@@ -209,6 +212,40 @@ export function AdminPortal({
       // handled per-role
     }
   }, [selectedElectionId, stuQuery, stuDept, stuLevel]);
+
+  const canDeleteStudentAccounts = can('approve_students') || can('suspend_student_accounts');
+
+  const handleDeleteStudentAccountFromRegister = async () => {
+    if (!deleteTarget) return;
+    if (deleteReason.trim().length < 6) {
+      setError('Provide a clear audit reason (minimum 6 characters) before deleting this account.');
+      return;
+    }
+    setError(null);
+    setDeleteBusy(true);
+    try {
+      const res = await apiFetch<{
+        deleted: boolean;
+        matricNumber: string;
+        hadVoted: boolean;
+      }>(`/api/admin/student-verification/${encodeURIComponent(deleteTarget.id)}/account`, {
+        method: 'DELETE',
+        body: { reason: deleteReason.trim(), electionId: selectedElectionId },
+      });
+      setDeleteTarget(null);
+      setDeleteReason('');
+      setNotice(
+        res.hadVoted
+          ? `Login account for ${res.matricNumber} deleted so they can re-register. Their official student record and submitted vote remain permanently preserved.`
+          : `Login account for ${res.matricNumber} deleted. Their official student register record is kept intact so they can re-register immediately.`
+      );
+      await loadStudents();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete student account.');
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (section === 'students') {
@@ -953,6 +990,46 @@ export function AdminPortal({
                         ))}
                       </select>
                     </div>
+                    {deleteTarget && (
+                      <div className="p-4 bg-[#FEF2F2] border-b border-[#B91C1C]/30 space-y-2.5 text-xs">
+                        <p className="font-bold text-[#991B1B] flex items-center gap-1.5">
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete Login Account for {deleteTarget.fullName} ({deleteTarget.matricNumber})
+                        </p>
+                        <p className="text-[#7F1D1D] leading-relaxed">
+                          This deletes only the login account (including any password/recovery word) so this student can re-register immediately. Their official register record and any previously submitted ballot stay permanently preserved.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={deleteReason}
+                            onChange={(e) => setDeleteReason(e.target.value)}
+                            placeholder="Audit reason (min 6 chars), e.g. Forgot password and recovery word"
+                            className="flex-1 min-w-[240px] px-3 py-2 text-xs bg-white border border-[#B91C1C]/40 rounded-md"
+                          />
+                          <button
+                            type="button"
+                            disabled={deleteBusy}
+                            onClick={() => void handleDeleteStudentAccountFromRegister()}
+                            className="px-3.5 py-2 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 rounded-md cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {deleteBusy ? 'Deleting…' : 'Confirm Delete'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deleteBusy}
+                            onClick={() => {
+                              setDeleteTarget(null);
+                              setDeleteReason('');
+                            }}
+                            className="px-3.5 py-2 text-xs font-medium text-[#242424] bg-white border border-[#D4D4D0] rounded-md cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs text-left">
                         <thead className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[#5C5C58]">
@@ -961,8 +1038,12 @@ export function AdminPortal({
                             <th className="py-2.5 px-4 font-semibold">Full Name</th>
                             <th className="py-2.5 px-4 font-semibold">Dept</th>
                             <th className="py-2.5 px-4 font-semibold">Level</th>
+                            <th className="py-2.5 px-4 font-semibold">Account</th>
                             <th className="py-2.5 px-4 font-semibold">Accreditation</th>
                             <th className="py-2.5 px-4 font-semibold">Voted</th>
+                            {canDeleteStudentAccounts && (
+                              <th className="py-2.5 px-4 font-semibold text-right">Action</th>
+                            )}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#E5E5E2]">
@@ -972,6 +1053,16 @@ export function AdminPortal({
                               <td className="py-2.5 px-4 font-medium text-[#242424]">{s.fullName}</td>
                               <td className="py-2.5 px-4 font-mono">{s.departmentCode}</td>
                               <td className="py-2.5 px-4 font-mono tabular-nums">{s.academicLevel}L</td>
+                              <td className="py-2.5 px-4">
+                                {s.hasAccount ? (
+                                  <StatusText
+                                    tone={s.accountStatus === 'approved' ? 'success' : 'warning'}
+                                    label="Registered"
+                                  />
+                                ) : (
+                                  <span className="text-[#5C5C58]">Not registered</span>
+                                )}
+                              </td>
                               <td className="py-2.5 px-4">
                                 {s.accreditationStatus === 'accredited' ? (
                                   <StatusText tone="success" label="Accredited" />
@@ -986,6 +1077,26 @@ export function AdminPortal({
                                   <span className="text-[#5C5C58]">No</span>
                                 )}
                               </td>
+                              {canDeleteStudentAccounts && (
+                                <td className="py-2.5 px-4 text-right">
+                                  {s.hasAccount ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setDeleteTarget(s);
+                                        setDeleteReason('Resetting account so student can re-register');
+                                        setError(null);
+                                      }}
+                                      className="px-2.5 py-1 text-[11px] font-semibold text-[#B91C1C] border border-[#B91C1C]/40 hover:bg-[#FEF2F2] rounded inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      Delete Account
+                                    </button>
+                                  ) : (
+                                    <span className="text-[11px] text-[#5C5C58]">—</span>
+                                  )}
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>

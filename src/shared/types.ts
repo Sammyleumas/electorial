@@ -115,6 +115,7 @@ export interface StudentRecord {
   verifiedPhone: string | null;
   isEligible: boolean;
   accountStatus?: StudentAccountStatus;
+  hasAccount?: boolean;
   accreditationStatus?: AccreditationStatus;
   hasVoted?: boolean;
 }
