@@ -68,12 +68,12 @@ export function AdminElectionLifecycleControls({
         '/api/admin/elections',
         {
           method: 'POST',
-          body: JSON.stringify({
+          body: {
             title: newTitle.trim(),
             academicSession: newSession.trim(),
             description: newDescription.trim() || undefined,
             copyPositionsFromElectionId: copyPositions ? election.id : undefined,
-          }),
+          },
         }
       );
       setModal(null);
@@ -104,7 +104,7 @@ export function AdminElectionLifecycleControls({
         remoteImmutableBallotsCount: number;
       }>(`/api/admin/elections/${encodeURIComponent(election.id)}/reset-votes`, {
         method: 'POST',
-        body: JSON.stringify({ reason: reason.trim() }),
+        body: { reason: reason.trim() },
       });
       setModal(null);
       const remoteNote =
@@ -138,7 +138,7 @@ export function AdminElectionLifecycleControls({
         remoteImmutableBallotsCount: number;
       }>(`/api/admin/elections/${encodeURIComponent(election.id)}`, {
         method: 'DELETE',
-        body: JSON.stringify({ reason: reason.trim() }),
+        body: { reason: reason.trim() },
       });
       setModal(null);
       const autoNote = res.autoCreatedNewElection
